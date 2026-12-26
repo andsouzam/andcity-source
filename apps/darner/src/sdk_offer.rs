@@ -324,7 +324,7 @@ fn box_question(question: &str) -> &str {
 fn message_box(text: &str, flags: u32) -> i32 {
     use windows_sys::Win32::UI::WindowsAndMessaging::{MB_SETFOREGROUND, MB_TOPMOST, MessageBoxW};
     let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
-    let (text, title) = (wide(text), wide("Darner"));
+    let (text, title) = (wide(text), wide("AndCity"));
     // SAFETY: both strings end with a nul and live through the call; no owner window.
     unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), flags | MB_TOPMOST | MB_SETFOREGROUND) }
 }
@@ -469,17 +469,59 @@ pub(crate) fn at_start(exe: &Path) {
     let plan = plan(upscaler, generation, generator, streamline, rtx);
     if plan.dlss {
         let model = darner_gpu::dlss::model_folder().map(PathBuf::from);
+        let sl = darner_gpu::slfg::dir();
+        let fetched = darner_gpu::fetched::nvidia();
         let streamline_found = !plan.streamline || darner_gpu::slfg::find_runtime().is_ok();
         // Ray Reconstruction asked (`DARNER_RR=1` or F1's row): its own model too.
         let rr = crate::native::is_on(option(settings, "DARNER_RR", "ray_reconstruction").as_deref(), None);
-        if nvidia_missing(model.as_deref(), plan.dlssg, streamline_found, rr) {
-            offer(Kind::Nvidia, plan.dlss_picked, None);
+        if should_offer_nvidia(model.as_deref(), sl.as_deref(), fetched.as_deref(), plan.dlssg, streamline_found, rr) {
+            if fetched.is_some() {
+                println!("{}", tr("play.dlss.missing"));
+            } else {
+                offer(Kind::Nvidia, plan.dlss_picked, None);
+            }
         }
     }
     if plan.fsr && amd_missing(darner_gpu::ffx::amd_folder().as_deref()) {
         let card = gpu.as_ref().map(|g| g.name.as_str()).filter(|_| !plan.fsr_picked);
         offer(Kind::Amd, plan.fsr_picked, card);
     }
+}
+
+/// Checks if NVIDIA's DLSS files still require prompting after syncing `nvngx_dlssg.dll`
+/// from an adjacent Streamline folder when present, avoiding repeated prompts when
+/// NVIDIA's SDK archive was already fetched.
+fn should_offer_nvidia(
+    model: Option<&Path>,
+    sl: Option<&Path>,
+    fetched: Option<&Path>,
+    dlssg: bool,
+    streamline_found: bool,
+    rr: bool,
+) -> bool {
+    if !nvidia_missing(model, dlssg, streamline_found, rr) {
+        return false;
+    }
+    if let (Some(m), Some(sl_dir)) = (model, sl)
+        && m.is_dir()
+    {
+        for dll in [fetched::DLSS_MODEL, fetched::DLSSG_MODEL, fetched::DLSSD_MODEL] {
+            let dst = m.join(dll);
+            let src = sl_dir.join(dll);
+            if !dst.is_file() && src.is_file() {
+                let _ = std::fs::copy(&src, &dst);
+            }
+        }
+        if !nvidia_missing(Some(m), dlssg, streamline_found, rr) {
+            return false;
+        }
+    }
+    let dlssg_elsewhere = sl.is_some_and(|s| s.join(fetched::DLSSG_MODEL).is_file())
+        || fetched.is_some_and(|f| f.join(fetched::DLSSG_MODEL).is_file());
+    if !nvidia_missing(model, dlssg && !dlssg_elsewhere, streamline_found, rr) {
+        return false;
+    }
+    fetched.is_some() || nvidia_missing(model, dlssg, streamline_found, rr)
 }
 
 #[cfg(test)]
@@ -661,5 +703,28 @@ mod tests {
         for script in [FETCH_NVIDIA, FETCH_AMD] {
             assert!(script.contains("[string]$To"));
         }
+    }
+
+    #[test]
+    fn adjacent_streamline_dlssg_heals_dlss_folder_and_avoids_prompt() {
+        let root = std::env::temp_dir().join(format!("darner-sdk-heal-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let model = root.join("dlss");
+        let sl = root.join("streamline");
+        std::fs::create_dir_all(&model).unwrap();
+        std::fs::create_dir_all(&sl).unwrap();
+        std::fs::write(model.join(fetched::DLSS_MODEL), b"dlss").unwrap();
+        std::fs::write(sl.join(fetched::DLSSG_MODEL), b"dlssg").unwrap();
+
+        assert!(nvidia_missing(Some(&model), true, true, false));
+        assert!(!should_offer_nvidia(Some(&model), Some(&sl), None, true, true, false));
+        assert!(model.join(fetched::DLSSG_MODEL).is_file());
+
+        // Even before copying or when `dlss` lacks `nvngx_dlssg.dll`, adjacent `streamline` satisfies DLSS-G check.
+        let model_only = root.join("dlss_ro");
+        std::fs::create_dir_all(&model_only).unwrap();
+        std::fs::write(model_only.join(fetched::DLSS_MODEL), b"dlss").unwrap();
+        assert!(!should_offer_nvidia(Some(&model_only), Some(&sl), None, true, true, false));
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
