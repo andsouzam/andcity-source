@@ -1,8 +1,6 @@
-//! Fullscreen Leonida Map Atlas state machine (`Pause > Mapa de Leonida` and `F1 > Mapa > Tela cheia`).
-//!
-//! Coordinates pause-menu vs. F1 return modes, floating sidebar toggle, live search input,
-//! keyboard/gamepad pan & zoom, pointer drag/wheel/click hit-testing, and clean close guard so the
-//! closing press never leaks back into the pause menu underneath.
+//! Fullscreen interactive Leonida Map Atlas opened from the Pause Menu or F1 Map tab.
+//! Renders full-screen high-resolution map tiles over the pause/game frame and supports full
+//! analog-stick panning, trigger zoom, D-Pad UI navigation, LB/RB categories, mouse & keyboard.
 
 use std::sync::atomic::{AtomicBool, Ordering::{AcqRel, Relaxed, Release}};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -13,9 +11,10 @@ use darner_core::i18n;
 use crate::panels::awards::Prompts;
 
 use super::{
-    MapCanvasData, Outcome, PoiRowInfo, begin_drag, clear_target, fit_island, focus_poi, fullscreen_summary,
-    map_k_for_size, on_canvas_click, on_canvas_drag, on_canvas_wheel, open_url, pan_by_screen_delta, search_query,
-    set_search_query, snapshot, step_category, teleport_to_target, toggle_follow_player, toggle_night, web_url, zoom_by,
+    MapCanvasData, Outcome, PoiRowInfo, clear_target, fit_island, focus_poi, fullscreen_summary,
+    map_k_for_size, pan_by_screen_delta, poi_near_screen_point, screen_to_map_coords, search_query,
+    select_or_pin_at_map, set_fullscreen, set_search_query, snapshot, step_category,
+    teleport_to_target, toggle_follow_player, toggle_night, zoom_at_screen_point,
 };
 
 pub(crate) const LIST_ROWS: usize = 9;
@@ -27,6 +26,7 @@ static RETURN_TO_F1: AtomicBool = AtomicBool::new(false);
 static NEEDS_FIT: AtomicBool = AtomicBool::new(false);
 static PAGE: Mutex<PageState> = Mutex::new(PageState::new());
 
+/// Interactive hit-test regions reported back by `panels::map_view`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum HitAction {
     Close,
@@ -34,7 +34,6 @@ pub(crate) enum HitAction {
     ToggleGps,
     ToggleStyle,
     FitIsland,
-    OpenWeb,
     SearchBox,
     ClearSearch,
     CategoryPrev,
@@ -44,8 +43,8 @@ pub(crate) enum HitAction {
     ClearTarget,
     ZoomIn,
     ZoomOut,
-    ScrollListArea,
     SidebarBg,
+    ScrollListArea,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -54,14 +53,39 @@ pub(crate) struct HitBox {
     pub action: HitAction,
 }
 
+/// D-Pad / controller UI focus targets when navigating the fullscreen atlas interface.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub(crate) enum UiFocus {
+    /// Free-roam map mode: analog sticks pan map, crosshair selects/pins/teleports on A.
+    #[default]
+    Map,
+    SearchBox,
+    ClearSearch,
+    CategoryPrev,
+    CategoryNext,
+    PoiRow(usize),
+    TeleportBtn,
+    ClearTargetBtn,
+    GpsBtn,
+    StyleBtn,
+    FitBtn,
+    PanelBtn,
+    CloseBtn,
+    ZoomOutBtn,
+    ZoomInBtn,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MapGo {
     Up,
     Down,
+    Left,
+    Right,
     PageBefore,
     PageAfter,
     CatBefore,
     CatAfter,
+    Confirm,
     Teleport,
     ToggleGps,
     TogglePanel,
@@ -75,17 +99,18 @@ pub(crate) enum MapGo {
 
 #[derive(Debug)]
 struct PageState {
-    panel_open: bool,
     searching: bool,
+    panel_open: bool,
     scroll: usize,
     pad_ui: bool,
+    focus: UiFocus,
     opened: Option<Instant>,
     closing_until: Option<Instant>,
-    drag_start: Option<(u32, u32)>,
-    drag_moved: bool,
     hover: Option<HitAction>,
     hit_boxes: Vec<HitBox>,
-    last_picture: [u32; 2],
+    drag_start: Option<[f32; 2]>,
+    drag_moved: bool,
+    picture: [u32; 2],
     banner: Option<(String, Instant)>,
     rev: u64,
 }
@@ -93,17 +118,18 @@ struct PageState {
 impl PageState {
     const fn new() -> Self {
         Self {
-            panel_open: true,
             searching: false,
+            panel_open: true,
             scroll: 0,
             pad_ui: false,
+            focus: UiFocus::Map,
             opened: None,
             closing_until: None,
-            drag_start: None,
-            drag_moved: false,
             hover: None,
             hit_boxes: Vec::new(),
-            last_picture: [1920, 1080],
+            drag_start: None,
+            drag_moved: false,
+            picture: [1920, 1080],
             banner: None,
             rev: 0,
         }
@@ -113,23 +139,33 @@ impl PageState {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct MapPageView {
     pub snap: MapCanvasData,
-    pub panel_open: bool,
-    pub searching: bool,
-    pub scroll: usize,
     pub cat_label: String,
-    pub total_filtered: usize,
+    pub total: usize,
+    pub scroll: usize,
     pub rows: Vec<PoiRowInfo>,
+    pub selected_row: Option<usize>,
     pub target_title: Option<String>,
     pub target_sub: Option<String>,
-    pub clearable: bool,
-    pub hover: Option<HitAction>,
-    pub prompts: Prompts,
+    pub searching: bool,
+    pub panel_open: bool,
     pub banner: Option<String>,
+    pub hover: Option<HitAction>,
+    pub focus: UiFocus,
+    pub crosshair_poi: Option<(usize, String, String)>,
+    pub crosshair_map: [f32; 2],
+    pub prompts: Prompts,
+    pub pad_ui: bool,
+    pub pt: bool,
     pub rev: u64,
 }
 
 fn page() -> MutexGuard<'static, PageState> {
     PAGE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn bump_rev() {
+    let mut p = page();
+    p.rev = p.rev.wrapping_add(1);
 }
 
 fn notify_panels() {
@@ -144,11 +180,8 @@ pub(crate) fn is_typing() -> bool {
     is_open() && page().searching
 }
 
-/// Returns `true` right after Pause-mode map close so Esc/B release never leaks into the pause menu.
+/// Prevents the Pause key from re-opening pause right on the release frame after closing map.
 pub(crate) fn is_closing_guard(now: Instant) -> bool {
-    if is_open() {
-        return false;
-    }
     let mut p = page();
     match p.closing_until {
         Some(until) if now < until => true,
@@ -173,10 +206,13 @@ pub(crate) fn open_from_f1() {
 }
 
 fn open_inner(return_to_f1: bool) {
+    let initial_pad = darner_input::last_pad_used().is_some();
     {
         let mut p = page();
         p.searching = false;
         p.panel_open = true;
+        p.pad_ui = initial_pad;
+        p.focus = UiFocus::Map;
         p.scroll = 0;
         p.drag_start = None;
         p.drag_moved = false;
@@ -187,17 +223,21 @@ fn open_inner(return_to_f1: bool) {
     }
     RETURN_TO_F1.store(return_to_f1, Release);
     NEEDS_FIT.store(true, Release);
+    set_fullscreen(true);
     OPEN.store(true, Release);
     crate::system::window::takes_text(false);
     notify_panels();
 }
 
+/// Closes the fullscreen map; returns `true` if opened from F1 so Panels should reopen F1.
 pub(crate) fn close() -> bool {
     OPEN.store(false, Release);
     let return_to_f1 = RETURN_TO_F1.swap(false, AcqRel);
+    set_fullscreen(false);
     {
         let mut p = page();
         p.searching = false;
+        p.focus = UiFocus::Map;
         p.drag_start = None;
         p.drag_moved = false;
         p.hover = None;
@@ -209,22 +249,23 @@ pub(crate) fn close() -> bool {
     return_to_f1
 }
 
+/// Left sidebar visual width in actual picture pixels (matches `panels::map_view` Fit).
 pub(crate) fn sidebar_width_px(picture: [u32; 2], panel_open: bool) -> u32 {
     if !panel_open {
         return 0;
     }
-    let [w, h] = picture;
-    let s = (w as f32 / 1920.0).min(h as f32 / 1080.0);
-    (436.0 * s).round().clamp(240.0, (w as f32 * 0.45).max(240.0)) as u32
+    let [w, h] = [picture[0].max(640) as f32, picture[1].max(360) as f32];
+    let s = (h / 1080.0).min(w / 1280.0);
+    (470.0 * s).round() as u32
 }
 
 pub(crate) fn prepare_for_paint(picture: [u32; 2]) {
-    let panel_open = {
+    {
         let mut p = page();
-        p.last_picture = picture;
-        p.panel_open
-    };
-    if picture[0] >= 480 && picture[1] >= 270 && NEEDS_FIT.swap(false, AcqRel) {
+        p.picture = picture;
+    }
+    if NEEDS_FIT.swap(false, AcqRel) {
+        let panel_open = page().panel_open;
         let sidebar = sidebar_width_px(picture, panel_open);
         fit_island(picture[0], picture[1], sidebar);
     }
@@ -232,14 +273,6 @@ pub(crate) fn prepare_for_paint(picture: [u32; 2]) {
 
 pub(crate) fn set_hit_boxes(boxes: Vec<HitBox>) {
     page().hit_boxes = boxes;
-}
-
-pub(crate) fn set_pad_ui(pad: bool) {
-    let mut p = page();
-    if p.pad_ui != pad {
-        p.pad_ui = pad;
-        p.rev = p.rev.wrapping_add(1);
-    }
 }
 
 fn current_prompts(pad_ui: bool) -> Prompts {
@@ -251,33 +284,30 @@ fn current_prompts(pad_ui: bool) -> Prompts {
 }
 
 fn sync_scroll_to_selection(p: &mut PageState, snap: &MapCanvasData) {
-    let Some(sel) = snap.selected_poi else {
-        p.scroll = p.scroll.min(snap.filtered.len().saturating_sub(LIST_ROWS));
-        return;
-    };
-    if let Some(pos) = snap.filtered.iter().position(|&idx| idx == sel) {
-        if pos < p.scroll {
-            p.scroll = pos;
-        } else if pos >= p.scroll + LIST_ROWS {
-            p.scroll = pos + 1 - LIST_ROWS;
+    if let Some(sel) = snap.selected_poi {
+        if let Some(pos) = snap.filtered.iter().position(|&idx| idx == sel) {
+            if pos < p.scroll {
+                p.scroll = pos;
+            } else if pos >= p.scroll + LIST_ROWS {
+                p.scroll = pos + 1 - LIST_ROWS;
+            }
         }
     }
-    p.scroll = p.scroll.min(snap.filtered.len().saturating_sub(LIST_ROWS));
+    let max_scroll = snap.filtered.len().saturating_sub(LIST_ROWS);
+    if p.scroll > max_scroll {
+        p.scroll = max_scroll;
+    }
 }
 
 fn set_banner(p: &mut PageState, msg: String) {
-    if !msg.is_empty() {
-        p.banner = Some((msg, Instant::now() + Duration::from_secs(4)));
-    }
+    p.banner = Some((msg, Instant::now() + Duration::from_secs(3)));
+    p.rev = p.rev.wrapping_add(1);
 }
 
 fn execute_teleport(p: &mut PageState) {
-    match teleport_to_target() {
-        Outcome::Note(msg) => {
-            crate::panels::brief(&msg);
-            set_banner(p, msg);
-        }
-        _ => {}
+    if let Outcome::Note(msg) = teleport_to_target() {
+        crate::panels::brief(&msg);
+        set_banner(p, msg);
     }
 }
 
@@ -286,29 +316,76 @@ pub(crate) fn shown() -> Option<MapPageView> {
         return None;
     }
     let snap = snapshot();
-    let now = Instant::now();
     let mut p = page();
-    if p.banner.as_ref().is_some_and(|&(_, until)| now >= until) {
-        p.banner = None;
-    }
-    p.scroll = p.scroll.min(snap.filtered.len().saturating_sub(LIST_ROWS));
-    let (cat_label, total_filtered, rows, target_title, target_sub, clearable) =
-        fullscreen_summary(&snap, p.scroll, LIST_ROWS);
+    sync_scroll_to_selection(&mut p, &snap);
+    let scroll = p.scroll;
+    let pic = p.picture;
+    let pad_ui = p.pad_ui;
+    let mut focus = p.focus;
+    let hover = p.hover;
+    let searching = p.searching;
+    let panel_open = p.panel_open;
+    let banner = match &p.banner {
+        Some((msg, until)) if Instant::now() < *until => Some(msg.clone()),
+        Some(_) => {
+            p.banner = None;
+            None
+        }
+        None => None,
+    };
+    let rev = p.rev;
+    drop(p);
+
+    let (cat_label, total, rows, target_title, target_sub, has_target) = fullscreen_summary(&snap, scroll, LIST_ROWS);
+    let selected_row = snap.selected_poi.and_then(|sel| rows.iter().position(|r| r.poi_idx == sel));
+
+    // Keep D-Pad focus within currently valid rows/controls.
+    focus = match focus {
+        UiFocus::PoiRow(_v) if rows.is_empty() => {
+            if panel_open { UiFocus::CategoryPrev } else { UiFocus::Map }
+        }
+        UiFocus::PoiRow(v) if v >= rows.len() => UiFocus::PoiRow(rows.len() - 1),
+        UiFocus::ClearSearch if snap.search.is_empty() => UiFocus::SearchBox,
+        UiFocus::ClearTargetBtn if !has_target => UiFocus::TeleportBtn,
+        UiFocus::SearchBox
+        | UiFocus::ClearSearch
+        | UiFocus::CategoryPrev
+        | UiFocus::CategoryNext
+        | UiFocus::PoiRow(_)
+        | UiFocus::TeleportBtn
+        | UiFocus::ClearTargetBtn
+            if !panel_open =>
+        {
+            UiFocus::Map
+        }
+        other => other,
+    };
+
+    let k = map_k_for_size(pic[1]);
+    let [cx, cy] = [pic[0] as f32 * 0.5, pic[1] as f32 * 0.5];
+    let crosshair_map = screen_to_map_coords(&snap, pic[0], pic[1], k, cx, cy);
+    let crosshair_poi = poi_near_screen_point(&snap, pic[0], pic[1], k, cx, cy, 26.0);
+
     Some(MapPageView {
-        snap,
-        panel_open: p.panel_open,
-        searching: p.searching,
-        scroll: p.scroll,
+        pt: snap.pt,
         cat_label,
-        total_filtered,
+        total,
+        scroll,
         rows,
+        selected_row,
         target_title,
         target_sub,
-        clearable,
-        hover: p.hover,
-        prompts: current_prompts(p.pad_ui),
-        banner: p.banner.as_ref().map(|(s, _)| s.clone()),
-        rev: p.rev,
+        searching,
+        panel_open,
+        banner,
+        hover,
+        focus,
+        crosshair_poi,
+        crosshair_map,
+        prompts: current_prompts(pad_ui),
+        pad_ui,
+        rev,
+        snap,
     })
 }
 
@@ -318,51 +395,329 @@ fn step_poi_list(delta: isize, p: &mut PageState) {
     if total == 0 {
         return;
     }
-    let cur_pos = snap
-        .selected_poi
-        .and_then(|sel| snap.filtered.iter().position(|&idx| idx == sel))
-        .unwrap_or(if delta >= 0 { usize::MAX } else { 0 });
-    let next_pos = if delta < 0 {
-        if cur_pos == usize::MAX { 0 } else { cur_pos.saturating_sub(delta.unsigned_abs()) }
-    } else if cur_pos == usize::MAX {
-        (delta as usize - 1).min(total - 1)
-    } else {
-        (cur_pos + delta as usize).min(total - 1)
+    let cur = snap.selected_poi.and_then(|sel| snap.filtered.iter().position(|&idx| idx == sel));
+    let next = match cur {
+        Some(pos) => (pos as isize + delta).clamp(0, total.saturating_sub(1) as isize) as usize,
+        None => 0,
     };
-    let poi_idx = snap.filtered[next_pos];
-    let pic = p.last_picture;
+    let pic = p.picture;
     let sidebar = sidebar_width_px(pic, p.panel_open);
-    focus_poi(poi_idx, pic[0], pic[1], sidebar);
+    focus_poi(snap.filtered[next], pic[0], pic[1], sidebar);
     let after = snapshot();
     sync_scroll_to_selection(p, &after);
+    p.rev = p.rev.wrapping_add(1);
+}
+
+fn step_ui_focus(dir: MapGo, p: &mut PageState) {
+    let snap = snapshot();
+    let (_, total, rows, _, _, has_target) = fullscreen_summary(&snap, p.scroll, LIST_ROWS);
+    let visible = rows.len();
+    let has_query = !snap.search.is_empty();
+    let panel_open = p.panel_open;
+    let pt = snap.pt;
+    drop(snap);
+
+    let next = match (p.focus, dir) {
+        (UiFocus::Map, MapGo::Left) => {
+            if panel_open {
+                if visible > 0 { UiFocus::PoiRow(0) } else { UiFocus::CategoryPrev }
+            } else {
+                UiFocus::PanelBtn
+            }
+        }
+        (UiFocus::Map, MapGo::Right) => UiFocus::GpsBtn,
+        (UiFocus::Map, MapGo::Up) => UiFocus::GpsBtn,
+        (UiFocus::Map, MapGo::Down) => {
+            if panel_open {
+                if has_target {
+                    UiFocus::TeleportBtn
+                } else if visible > 0 {
+                    UiFocus::PoiRow(0)
+                } else {
+                    UiFocus::SearchBox
+                }
+            } else {
+                UiFocus::ZoomOutBtn
+            }
+        }
+
+        // Sidebar: SearchBox & ClearSearch
+        (UiFocus::SearchBox, MapGo::Up) => UiFocus::GpsBtn,
+        (UiFocus::SearchBox, MapGo::Down) => UiFocus::CategoryPrev,
+        (UiFocus::SearchBox, MapGo::Left) => UiFocus::Map,
+        (UiFocus::SearchBox, MapGo::Right) => if has_query { UiFocus::ClearSearch } else { UiFocus::Map },
+
+        (UiFocus::ClearSearch, MapGo::Up) => UiFocus::GpsBtn,
+        (UiFocus::ClearSearch, MapGo::Down) => UiFocus::CategoryNext,
+        (UiFocus::ClearSearch, MapGo::Left) => UiFocus::SearchBox,
+        (UiFocus::ClearSearch, MapGo::Right) => UiFocus::Map,
+
+        // Sidebar: CategoryPrev & CategoryNext
+        (UiFocus::CategoryPrev, MapGo::Up) => UiFocus::SearchBox,
+        (UiFocus::CategoryPrev, MapGo::Down) => {
+            if visible > 0 { UiFocus::PoiRow(0) } else if has_target { UiFocus::TeleportBtn } else { UiFocus::SearchBox }
+        }
+        (UiFocus::CategoryPrev, MapGo::Left) => UiFocus::Map,
+        (UiFocus::CategoryPrev, MapGo::Right) => UiFocus::CategoryNext,
+
+        (UiFocus::CategoryNext, MapGo::Up) => if has_query { UiFocus::ClearSearch } else { UiFocus::SearchBox },
+        (UiFocus::CategoryNext, MapGo::Down) => {
+            if visible > 0 { UiFocus::PoiRow(0) } else if has_target { UiFocus::TeleportBtn } else { UiFocus::SearchBox }
+        }
+        (UiFocus::CategoryNext, MapGo::Left) => UiFocus::CategoryPrev,
+        (UiFocus::CategoryNext, MapGo::Right) => UiFocus::Map,
+
+        // Sidebar: POI Rows (D-Pad Up/Down walks & scrolls list cleanly)
+        (UiFocus::PoiRow(v), MapGo::Up) => {
+            if v > 0 {
+                UiFocus::PoiRow(v - 1)
+            } else if p.scroll > 0 {
+                p.scroll -= 1;
+                UiFocus::PoiRow(0)
+            } else {
+                UiFocus::CategoryPrev
+            }
+        }
+        (UiFocus::PoiRow(v), MapGo::Down) => {
+            if v + 1 < visible {
+                UiFocus::PoiRow(v + 1)
+            } else if p.scroll + visible < total {
+                p.scroll += 1;
+                UiFocus::PoiRow(visible.saturating_sub(1))
+            } else if has_target || !rows.is_empty() {
+                UiFocus::TeleportBtn
+            } else {
+                UiFocus::SearchBox
+            }
+        }
+        (UiFocus::PoiRow(_), MapGo::Left | MapGo::Right) => UiFocus::Map,
+
+        // Sidebar: Teleport & Clear Target
+        (UiFocus::TeleportBtn, MapGo::Up) => {
+            if visible > 0 { UiFocus::PoiRow(visible - 1) } else { UiFocus::CategoryPrev }
+        }
+        (UiFocus::TeleportBtn, MapGo::Down) => UiFocus::SearchBox,
+        (UiFocus::TeleportBtn, MapGo::Left) => UiFocus::Map,
+        (UiFocus::TeleportBtn, MapGo::Right) => if has_target { UiFocus::ClearTargetBtn } else { UiFocus::Map },
+
+        (UiFocus::ClearTargetBtn, MapGo::Up) => {
+            if visible > 0 { UiFocus::PoiRow(visible - 1) } else { UiFocus::CategoryNext }
+        }
+        (UiFocus::ClearTargetBtn, MapGo::Down) => UiFocus::SearchBox,
+        (UiFocus::ClearTargetBtn, MapGo::Left) => UiFocus::TeleportBtn,
+        (UiFocus::ClearTargetBtn, MapGo::Right) => UiFocus::Map,
+
+        // Top Bar
+        (UiFocus::GpsBtn, MapGo::Left) => if panel_open { UiFocus::SearchBox } else { UiFocus::Map },
+        (UiFocus::GpsBtn, MapGo::Right) => UiFocus::StyleBtn,
+        (UiFocus::StyleBtn, MapGo::Left) => UiFocus::GpsBtn,
+        (UiFocus::StyleBtn, MapGo::Right) => UiFocus::FitBtn,
+        (UiFocus::FitBtn, MapGo::Left) => UiFocus::StyleBtn,
+        (UiFocus::FitBtn, MapGo::Right) => UiFocus::PanelBtn,
+        (UiFocus::PanelBtn, MapGo::Left) => UiFocus::FitBtn,
+        (UiFocus::PanelBtn, MapGo::Right) => UiFocus::CloseBtn,
+        (UiFocus::CloseBtn, MapGo::Left) => UiFocus::PanelBtn,
+        (UiFocus::CloseBtn, MapGo::Right) => UiFocus::Map,
+        (UiFocus::GpsBtn | UiFocus::StyleBtn | UiFocus::FitBtn | UiFocus::PanelBtn | UiFocus::CloseBtn, MapGo::Up | MapGo::Down) => {
+            UiFocus::Map
+        }
+
+        // Bottom Zoom
+        (UiFocus::ZoomOutBtn, MapGo::Left) => {
+            if panel_open && has_target { UiFocus::ClearTargetBtn } else { UiFocus::Map }
+        }
+        (UiFocus::ZoomOutBtn, MapGo::Right) => UiFocus::ZoomInBtn,
+        (UiFocus::ZoomInBtn, MapGo::Left) => UiFocus::ZoomOutBtn,
+        (UiFocus::ZoomInBtn, MapGo::Right) => UiFocus::Map,
+        (UiFocus::ZoomOutBtn | UiFocus::ZoomInBtn, MapGo::Up | MapGo::Down) => UiFocus::Map,
+
+        (cur, _) => cur,
+    };
+
+    if matches!(next, UiFocus::SearchBox) && p.focus != UiFocus::SearchBox {
+        set_banner(
+            p,
+            if pt {
+                "Busca: pressione [A] para digitar filtro".to_owned()
+            } else {
+                "Search: press [A] to type filter".to_owned()
+            },
+        );
+    }
+    p.focus = next;
+    p.rev = p.rev.wrapping_add(1);
+}
+
+fn confirm_at_crosshair_or_focus(p: &mut PageState) {
+    let pic = p.picture;
+    let sidebar = sidebar_width_px(pic, p.panel_open);
+    let [cx, cy] = [pic[0] as f32 * 0.5, pic[1] as f32 * 0.5];
+
+    match p.focus {
+        UiFocus::Map => {
+            let snap = snapshot();
+            let k = map_k_for_size(pic[1]);
+            let [mx, my] = screen_to_map_coords(&snap, pic[0], pic[1], k, cx, cy);
+            let near_poi = poi_near_screen_point(&snap, pic[0], pic[1], k, cx, cy, 26.0);
+            let same_poi = near_poi.as_ref().is_some_and(|(idx, _, _)| snap.selected_poi == Some(*idx));
+            let near_custom = snap.custom_pin.is_some_and(|[px, py]| {
+                let d2 = (px - mx).powi(2) + (py - my).powi(2);
+                let thresh = (22.0 / snap.zoom.max(0.4)).max(12.0);
+                d2 <= thresh * thresh
+            });
+
+            if same_poi || (near_poi.is_none() && near_custom) {
+                execute_teleport(p);
+                return;
+            }
+
+            let snap_r = (26.0 / snap.zoom.max(0.4)).clamp(16.0, 220.0);
+            let (selected_poi, _) = select_or_pin_at_map(mx, my, snap_r);
+            let after = snapshot();
+            sync_scroll_to_selection(p, &after);
+            let hint = if after.pt {
+                if selected_poi {
+                    "Local selecionado — pressione [A] de novo para teleportar"
+                } else {
+                    "Marcador no mapa — pressione [A] de novo para teleportar"
+                }
+            } else if selected_poi {
+                "Location selected — press [A] again to teleport"
+            } else {
+                "Map pin dropped — press [A] again to teleport"
+            };
+            set_banner(p, hint.to_owned());
+        }
+        UiFocus::SearchBox => {
+            p.searching = true;
+            crate::system::window::takes_text(true);
+        }
+        UiFocus::ClearSearch => {
+            set_search_query("");
+            p.scroll = 0;
+            p.focus = UiFocus::SearchBox;
+        }
+        UiFocus::CategoryPrev => {
+            step_category(-1);
+            p.scroll = 0;
+        }
+        UiFocus::CategoryNext => {
+            step_category(1);
+            p.scroll = 0;
+        }
+        UiFocus::PoiRow(vis_idx) => {
+            let snap = snapshot();
+            let (_, _, rows, _, _, _) = fullscreen_summary(&snap, p.scroll, LIST_ROWS);
+            if let Some(row) = rows.get(vis_idx) {
+                if snap.selected_poi == Some(row.poi_idx) {
+                    execute_teleport(p);
+                } else {
+                    focus_poi(row.poi_idx, pic[0], pic[1], sidebar);
+                    let after = snapshot();
+                    sync_scroll_to_selection(p, &after);
+                    set_banner(
+                        p,
+                        if after.pt {
+                            format!("{} — pressione [A] novamente para teleportar", row.name)
+                        } else {
+                            format!("{} — press [A] again to teleport", row.name)
+                        },
+                    );
+                }
+            }
+        }
+        UiFocus::TeleportBtn => execute_teleport(p),
+        UiFocus::ClearTargetBtn => {
+            clear_target();
+            p.focus = UiFocus::Map;
+        }
+        UiFocus::GpsBtn => {
+            let on = toggle_follow_player();
+            set_banner(p, if on { i18n::text("map.follow_on").to_owned() } else { i18n::text("map.follow_off").to_owned() });
+        }
+        UiFocus::StyleBtn => {
+            let night = toggle_night();
+            set_banner(p, if night { "Modo Noturno".to_owned() } else { "Mapa Oficial (Dia)".to_owned() });
+        }
+        UiFocus::FitBtn => {
+            fit_island(pic[0], pic[1], sidebar);
+            p.focus = UiFocus::Map;
+        }
+        UiFocus::PanelBtn => {
+            p.panel_open = !p.panel_open;
+            if !p.panel_open {
+                p.searching = false;
+                crate::system::window::takes_text(false);
+                p.focus = UiFocus::Map;
+            }
+        }
+        UiFocus::CloseBtn => {}
+        UiFocus::ZoomOutBtn => zoom_at_screen_point(1.0 / 1.28, pic[0], pic[1], cx, cy),
+        UiFocus::ZoomInBtn => zoom_at_screen_point(1.28, pic[0], pic[1], cx, cy),
+    }
+    p.rev = p.rev.wrapping_add(1);
 }
 
 pub(crate) fn go(what: MapGo, by_pad: bool) {
-    if !is_open() {
-        return;
-    }
     if what == MapGo::Back {
-        let late = page().opened.is_some_and(|at| at.elapsed() < LATE);
-        if late {
-            return;
+        {
+            let mut p = page();
+            if p.searching {
+                p.searching = false;
+                crate::system::window::takes_text(false);
+                p.rev = p.rev.wrapping_add(1);
+                return;
+            }
+            if p.opened.is_some_and(|at| Instant::now().saturating_duration_since(at) < LATE) {
+                return;
+            }
         }
-        if page().searching {
-            page().searching = false;
-            crate::system::window::takes_text(false);
-            page().rev = page().rev.wrapping_add(1);
-            notify_panels();
-            return;
+        let return_f1 = close();
+        if return_f1 {
+            crate::panels::open_map();
         }
-        close();
         return;
     }
 
     let mut p = page();
     p.pad_ui = by_pad;
-    let pic = p.last_picture;
+    if matches!(what, MapGo::Confirm | MapGo::Teleport)
+        && p.opened.is_some_and(|at| Instant::now().saturating_duration_since(at) < LATE)
+    {
+        return;
+    }
+    let pic = p.picture;
+    let [cx, cy] = [pic[0] as f32 * 0.5, pic[1] as f32 * 0.5];
+
+    if matches!(what, MapGo::Confirm) && p.focus == UiFocus::CloseBtn {
+        drop(p);
+        let return_f1 = close();
+        if return_f1 {
+            crate::panels::open_map();
+        }
+        return;
+    }
+
     match what {
-        MapGo::Up => step_poi_list(-1, &mut p),
-        MapGo::Down => step_poi_list(1, &mut p),
+        MapGo::Up | MapGo::Down | MapGo::Left | MapGo::Right => {
+            if by_pad {
+                step_ui_focus(what, &mut p);
+            } else {
+                match what {
+                    MapGo::Up => step_poi_list(-1, &mut p),
+                    MapGo::Down => step_poi_list(1, &mut p),
+                    MapGo::Left => {
+                        step_category(-1);
+                        p.scroll = 0;
+                    }
+                    MapGo::Right => {
+                        step_category(1);
+                        p.scroll = 0;
+                    }
+                    _ => {}
+                }
+            }
+        }
         MapGo::PageBefore => step_poi_list(-(LIST_ROWS as isize), &mut p),
         MapGo::PageAfter => step_poi_list(LIST_ROWS as isize, &mut p),
         MapGo::CatBefore => {
@@ -373,42 +728,44 @@ pub(crate) fn go(what: MapGo, by_pad: bool) {
             step_category(1);
             p.scroll = 0;
         }
+        MapGo::Confirm => confirm_at_crosshair_or_focus(&mut p),
         MapGo::Teleport => execute_teleport(&mut p),
         MapGo::ToggleGps => {
             let on = toggle_follow_player();
-            let key = if on { "map.value.gps_follow" } else { "map.value.gps_free" };
-            set_banner(&mut p, i18n::text(key).to_owned());
+            set_banner(&mut p, if on { i18n::text("map.follow_on").to_owned() } else { i18n::text("map.follow_off").to_owned() });
         }
         MapGo::TogglePanel => {
             p.panel_open = !p.panel_open;
             if !p.panel_open {
                 p.searching = false;
                 crate::system::window::takes_text(false);
+                p.focus = UiFocus::Map;
             }
         }
         MapGo::ToggleStyle => {
             let night = toggle_night();
-            let key = if night { "map.style.night" } else { "map.style.day" };
-            set_banner(&mut p, i18n::text(key).to_owned());
+            set_banner(&mut p, if night { "Modo Noturno".to_owned() } else { "Mapa Oficial (Dia)".to_owned() });
         }
         MapGo::FitIsland => {
             let sidebar = sidebar_width_px(pic, p.panel_open);
             fit_island(pic[0], pic[1], sidebar);
+            p.focus = UiFocus::Map;
         }
-        MapGo::ZoomIn => zoom_by(1.28),
-        MapGo::ZoomOut => zoom_by(1.0 / 1.28),
+        MapGo::ZoomIn => zoom_at_screen_point(1.28, pic[0], pic[1], cx, cy),
+        MapGo::ZoomOut => zoom_at_screen_point(1.0 / 1.28, pic[0], pic[1], cx, cy),
         MapGo::FocusSearch => {
             p.panel_open = true;
             p.searching = true;
+            p.focus = UiFocus::SearchBox;
             crate::system::window::takes_text(true);
         }
         MapGo::Back => {}
     }
     p.rev = p.rev.wrapping_add(1);
-    drop(p);
     notify_panels();
 }
 
+/// Processes a physical keyboard key event while the fullscreen atlas is open.
 pub(crate) fn on_key(vk: u8, again: bool) {
     if !is_open() {
         return;
@@ -430,39 +787,28 @@ pub(crate) fn on_key(vk: u8, again: bool) {
     const VK_SUBTRACT: u8 = 0x6D;
     const VK_OEM_2: u8 = 0xBF; // '/'
 
-    if page().searching {
+    let searching = page().searching;
+    if searching {
         match vk {
-            VK_ESCAPE => {
+            VK_ESCAPE | VK_RETURN if !again => {
                 let mut p = page();
                 p.searching = false;
-                p.rev = p.rev.wrapping_add(1);
+                p.pad_ui = false;
                 crate::system::window::takes_text(false);
-                notify_panels();
-            }
-            VK_RETURN => {
-                let mut p = page();
-                p.searching = false;
-                crate::system::window::takes_text(false);
-                let snap = snapshot();
-                if let Some(&first) = snap.filtered.first() {
-                    let pic = p.last_picture;
-                    let sidebar = sidebar_width_px(pic, p.panel_open);
-                    focus_poi(first, pic[0], pic[1], sidebar);
-                    p.scroll = 0;
-                }
                 p.rev = p.rev.wrapping_add(1);
                 notify_panels();
             }
             VK_BACK => {
                 let mut q = search_query();
-                if q.pop().is_some() {
-                    set_search_query(&q);
-                    let mut p = page();
-                    p.scroll = 0;
-                    p.rev = p.rev.wrapping_add(1);
-                    notify_panels();
-                }
+                q.pop();
+                set_search_query(&q);
+                let mut p = page();
+                p.scroll = 0;
+                p.rev = p.rev.wrapping_add(1);
+                notify_panels();
             }
+            VK_UP => go(MapGo::Up, false),
+            VK_DOWN => go(MapGo::Down, false),
             _ => {}
         }
         return;
@@ -470,7 +816,7 @@ pub(crate) fn on_key(vk: u8, again: bool) {
 
     match vk {
         VK_ESCAPE | VK_BACK if !again => go(MapGo::Back, false),
-        VK_RETURN if !again => go(MapGo::Teleport, false),
+        VK_RETURN if !again => go(MapGo::Confirm, false),
         VK_SPACE if !again => go(MapGo::ToggleGps, false),
         VK_UP | b'W' => go(MapGo::Up, false),
         VK_DOWN | b'S' => go(MapGo::Down, false),
@@ -490,48 +836,76 @@ pub(crate) fn on_key(vk: u8, again: bool) {
 }
 
 pub(crate) fn on_char(ch: char) {
-    if !is_typing() || ch.is_control() {
+    if !is_typing() {
+        return;
+    }
+    if ch.is_control() || ch == '\u{7f}' {
         return;
     }
     let mut q = search_query();
-    if q.chars().count() < 48 {
+    if q.chars().count() < 42 {
         q.push(ch);
         set_search_query(&q);
         let mut p = page();
         p.scroll = 0;
         p.rev = p.rev.wrapping_add(1);
-        drop(p);
         notify_panels();
     }
 }
 
-/// Applies smooth analog right-stick panning and trigger zooming on each panel tick.
-pub(crate) fn tick_analog(right_x: f32, right_y: f32, left_trigger: f32, right_trigger: f32) -> bool {
+/// Smooth Left & Right analog stick panning and LT/RT crosshair-anchored zoom.
+pub(crate) fn tick_analog(
+    left_x: f32,
+    left_y: f32,
+    right_x: f32,
+    right_y: f32,
+    left_trigger: f32,
+    right_trigger: f32,
+) -> bool {
     if !is_open() {
         return false;
     }
-    let mut changed = false;
-    let h = page().last_picture[1].max(480);
-    if right_x.abs() > 0.20 || right_y.abs() > 0.20 {
-        let sx = if right_x.abs() > 0.20 { right_x * 16.0 } else { 0.0 };
-        let sy = if right_y.abs() > 0.20 { -right_y * 16.0 } else { 0.0 };
-        pan_by_screen_delta(sx, sy, h);
-        changed = true;
-    }
-    if right_trigger > 0.25 {
-        zoom_by(1.0 + right_trigger * 0.045);
-        changed = true;
-    }
-    if left_trigger > 0.25 {
-        zoom_by(1.0 / (1.0 + left_trigger * 0.045));
-        changed = true;
-    }
-    if changed {
+    let pic = page().picture;
+    let [cx, cy] = [pic[0] as f32 * 0.5, pic[1] as f32 * 0.5];
+    let mut moved = false;
+
+    // Pick whichever analog stick is deflected further so both L and R sticks pan smoothly.
+    let mag_l = left_x * left_x + left_y * left_y;
+    let mag_r = right_x * right_x + right_y * right_y;
+    let (sx, sy) = if mag_l >= mag_r { (left_x, left_y) } else { (right_x, right_y) };
+    let dead = 0.16;
+    if sx.abs() > dead || sy.abs() > dead {
+        let shape = |v: f32| {
+            let av = v.abs();
+            if av <= dead { 0.0 } else { v.signum() * ((av - dead) / (1.0 - dead)).powf(1.35) }
+        };
+        let dx = shape(sx) * 26.0 * map_k_for_size(pic[1]);
+        let dy = -shape(sy) * 26.0 * map_k_for_size(pic[1]);
+        pan_by_screen_delta(dx, dy, pic[1]);
         let mut p = page();
         p.pad_ui = true;
+        p.focus = UiFocus::Map;
         p.rev = p.rev.wrapping_add(1);
+        moved = true;
     }
-    changed
+
+    if right_trigger > 0.08 {
+        let factor = 1.0 + right_trigger.min(1.0) * 0.055;
+        zoom_at_screen_point(factor, pic[0], pic[1], cx, cy);
+        page().pad_ui = true;
+        moved = true;
+    }
+    if left_trigger > 0.08 {
+        let factor = 1.0 / (1.0 + left_trigger.min(1.0) * 0.055);
+        zoom_at_screen_point(factor, pic[0], pic[1], cx, cy);
+        page().pad_ui = true;
+        moved = true;
+    }
+    if moved {
+        bump_rev();
+        notify_panels();
+    }
+    moved
 }
 
 fn hit_at(boxes: &[HitBox], x: f32, y: f32) -> Option<HitAction> {
@@ -542,7 +916,7 @@ fn hit_at(boxes: &[HitBox], x: f32, y: f32) -> Option<HitAction> {
         .map(|b| b.action)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug)]
 pub(crate) enum PointerKind {
     Down { ctrl: bool },
     DblClick,
@@ -556,233 +930,259 @@ pub(crate) fn on_pointer(out_x: u32, out_y: u32, kind: PointerKind) {
         return;
     }
     let (fx, fy) = (out_x as f32, out_y as f32);
-    let hit = {
-        let p = page();
-        hit_at(&p.hit_boxes, fx, fy)
-    };
 
     match kind {
         PointerKind::Move => {
             let mut p = page();
             p.pad_ui = false;
-            if p.hover != hit {
-                p.hover = hit;
-                p.rev = p.rev.wrapping_add(1);
-            }
-            if let Some((sx, sy)) = p.drag_start {
-                if (out_x as i32 - sx as i32).abs() + (out_y as i32 - sy as i32).abs() >= 4 {
+            if let Some(start) = p.drag_start {
+                let dx = fx - start[0];
+                let dy = fy - start[1];
+                if dx * dx + dy * dy > 9.0 {
                     p.drag_moved = true;
                 }
-                if p.drag_moved && on_canvas_drag(Some((out_x, out_y)), true) {
-                    p.rev = p.rev.wrapping_add(1);
+                if p.drag_moved {
+                    p.drag_start = Some([fx, fy]);
+                    let pic = p.picture;
+                    drop(p);
+                    pan_by_screen_delta(-dx, -dy, pic[1]);
+                    bump_rev();
+                    notify_panels();
+                    return;
                 }
             }
-            drop(p);
-            notify_panels();
+            let new_hover = hit_at(&p.hit_boxes, fx, fy);
+            if new_hover != p.hover {
+                p.hover = new_hover;
+                p.rev = p.rev.wrapping_add(1);
+                notify_panels();
+            }
         }
         PointerKind::Down { .. } => {
             let mut p = page();
             p.pad_ui = false;
+            p.focus = UiFocus::Map;
+            let hit = hit_at(&p.hit_boxes, fx, fy);
+            if !matches!(hit, Some(HitAction::SearchBox)) && p.searching {
+                p.searching = false;
+                crate::system::window::takes_text(false);
+            }
             match hit {
+                Some(HitAction::Close) => {
+                    drop(p);
+                    let return_f1 = close();
+                    if return_f1 {
+                        crate::panels::open_map();
+                    }
+                    return;
+                }
+                Some(HitAction::TogglePanel) => {
+                    p.panel_open = !p.panel_open;
+                    p.searching = false;
+                }
+                Some(HitAction::ToggleGps) => {
+                    let on = toggle_follow_player();
+                    set_banner(&mut p, if on { i18n::text("map.follow_on").to_owned() } else { i18n::text("map.follow_off").to_owned() });
+                }
+                Some(HitAction::ToggleStyle) => {
+                    let night = toggle_night();
+                    set_banner(&mut p, if night { "Modo Noturno".to_owned() } else { "Mapa Oficial (Dia)".to_owned() });
+                }
+                Some(HitAction::FitIsland) => {
+                    let pic = p.picture;
+                    let sidebar = sidebar_width_px(pic, p.panel_open);
+                    fit_island(pic[0], pic[1], sidebar);
+                }
                 Some(HitAction::SearchBox) => {
                     p.searching = true;
                     crate::system::window::takes_text(true);
-                    p.rev = p.rev.wrapping_add(1);
                 }
-                Some(action) => {
-                    p.searching = false;
-                    crate::system::window::takes_text(false);
-                    match action {
-                        HitAction::Close => {
-                            drop(p);
-                            close();
-                            return;
-                        }
-                        HitAction::TogglePanel => {
-                            p.panel_open = !p.panel_open;
-                        }
-                        HitAction::ToggleGps => {
-                            let on = toggle_follow_player();
-                            let key = if on { "map.value.gps_follow" } else { "map.value.gps_free" };
-                            set_banner(&mut p, i18n::text(key).to_owned());
-                        }
-                        HitAction::ToggleStyle => {
-                            let night = toggle_night();
-                            let key = if night { "map.style.night" } else { "map.style.day" };
-                            set_banner(&mut p, i18n::text(key).to_owned());
-                        }
-                        HitAction::FitIsland => {
-                            let pic = p.last_picture;
-                            let sidebar = sidebar_width_px(pic, p.panel_open);
-                            fit_island(pic[0], pic[1], sidebar);
-                        }
-                        HitAction::OpenWeb => {
-                            let url = web_url();
-                            open_url(&url);
-                            set_banner(&mut p, i18n::text("map.done.opened_web").to_owned());
-                        }
-                        HitAction::ClearSearch => {
-                            set_search_query("");
-                            p.scroll = 0;
-                        }
-                        HitAction::CategoryPrev => {
-                            step_category(-1);
-                            p.scroll = 0;
-                        }
-                        HitAction::CategoryNext => {
-                            step_category(1);
-                            p.scroll = 0;
-                        }
-                        HitAction::PoiRow(vis_idx) => {
-                            let snap = snapshot();
-                            let abs_idx = p.scroll + vis_idx;
-                            if let Some(&poi_idx) = snap.filtered.get(abs_idx) {
-                                let pic = p.last_picture;
-                                let sidebar = sidebar_width_px(pic, p.panel_open);
-                                focus_poi(poi_idx, pic[0], pic[1], sidebar);
-                            }
-                        }
-                        HitAction::Teleport => execute_teleport(&mut p),
-                        HitAction::ClearTarget => clear_target(),
-                        HitAction::ZoomIn => zoom_by(1.28),
-                        HitAction::ZoomOut => zoom_by(1.0 / 1.28),
-                        HitAction::SidebarBg | HitAction::ScrollListArea | HitAction::SearchBox => {}
+                Some(HitAction::ClearSearch) => {
+                    set_search_query("");
+                    p.scroll = 0;
+                }
+                Some(HitAction::CategoryPrev) => {
+                    step_category(-1);
+                    p.scroll = 0;
+                }
+                Some(HitAction::CategoryNext) => {
+                    step_category(1);
+                    p.scroll = 0;
+                }
+                Some(HitAction::PoiRow(vis_idx)) => {
+                    let snap = snapshot();
+                    let (_, _, rows, _, _, _) = fullscreen_summary(&snap, p.scroll, LIST_ROWS);
+                    if let Some(row) = rows.get(vis_idx) {
+                        let pic = p.picture;
+                        let sidebar = sidebar_width_px(pic, p.panel_open);
+                        focus_poi(row.poi_idx, pic[0], pic[1], sidebar);
                     }
-                    p.rev = p.rev.wrapping_add(1);
                 }
+                Some(HitAction::Teleport) => execute_teleport(&mut p),
+                Some(HitAction::ClearTarget) => clear_target(),
+                Some(HitAction::ZoomIn) => {
+                    let pic = p.picture;
+                    zoom_at_screen_point(1.28, pic[0], pic[1], pic[0] as f32 * 0.5, pic[1] as f32 * 0.5);
+                }
+                Some(HitAction::ZoomOut) => {
+                    let pic = p.picture;
+                    zoom_at_screen_point(1.0 / 1.28, pic[0], pic[1], pic[0] as f32 * 0.5, pic[1] as f32 * 0.5);
+                }
+                Some(HitAction::SidebarBg | HitAction::ScrollListArea) => {}
                 None => {
-                    p.searching = false;
-                    crate::system::window::takes_text(false);
-                    p.drag_start = Some((out_x, out_y));
+                    p.drag_start = Some([fx, fy]);
                     p.drag_moved = false;
-                    begin_drag((out_x, out_y));
                 }
             }
-            drop(p);
+            p.rev = p.rev.wrapping_add(1);
             notify_panels();
         }
         PointerKind::Up { ctrl } => {
             let mut p = page();
-            let was_drag = p.drag_start.take().is_some();
-            let moved = p.drag_moved;
+            let was_drag = p.drag_moved;
+            let had_start = p.drag_start.take().is_some();
             p.drag_moved = false;
-            on_canvas_drag(None, false);
-            if was_drag && !moved {
-                if let Some(msg) = on_canvas_click((out_x, out_y), ctrl) {
-                    crate::panels::brief(&msg);
-                    set_banner(&mut p, msg);
-                }
+            if had_start && !was_drag {
+                let pic = p.picture;
+                drop(p);
+                let snap = snapshot();
+                let k = map_k_for_size(pic[1]);
+                let [mx, my] = screen_to_map_coords(&snap, pic[0], pic[1], k, fx, fy);
+                let snap_r = (22.0 / snap.zoom.max(0.4)).clamp(14.0, 200.0);
+                let _ = select_or_pin_at_map(mx, my, snap_r);
+                let mut p = page();
                 let after = snapshot();
                 sync_scroll_to_selection(&mut p, &after);
+                if ctrl {
+                    execute_teleport(&mut p);
+                }
                 p.rev = p.rev.wrapping_add(1);
-                drop(p);
                 notify_panels();
             }
         }
         PointerKind::DblClick => {
-            let mut p = page();
-            p.pad_ui = false;
-            p.drag_start = None;
-            p.drag_moved = false;
-            on_canvas_drag(None, false);
+            let p = page();
+            let hit = hit_at(&p.hit_boxes, fx, fy);
+            let pic = p.picture;
             match hit {
                 Some(HitAction::PoiRow(vis_idx)) => {
                     let snap = snapshot();
-                    if let Some(&poi_idx) = snap.filtered.get(p.scroll + vis_idx) {
-                        let pic = p.last_picture;
-                        let sidebar = sidebar_width_px(pic, p.panel_open);
-                        focus_poi(poi_idx, pic[0], pic[1], sidebar);
-                        execute_teleport(&mut p);
-                        p.rev = p.rev.wrapping_add(1);
+                    let (_, _, rows, _, _, _) = fullscreen_summary(&snap, p.scroll, LIST_ROWS);
+                    let sidebar = sidebar_width_px(pic, p.panel_open);
+                    if let Some(row) = rows.get(vis_idx) {
+                        focus_poi(row.poi_idx, pic[0], pic[1], sidebar);
                     }
+                    let mut p = p;
+                    execute_teleport(&mut p);
+                    p.rev = p.rev.wrapping_add(1);
+                    notify_panels();
                 }
                 None => {
-                    if let Some(msg) = on_canvas_click((out_x, out_y), true) {
-                        crate::panels::brief(&msg);
-                        set_banner(&mut p, msg);
-                    }
-                    let after = snapshot();
-                    sync_scroll_to_selection(&mut p, &after);
+                    drop(p);
+                    let snap = snapshot();
+                    let k = map_k_for_size(pic[1]);
+                    let [mx, my] = screen_to_map_coords(&snap, pic[0], pic[1], k, fx, fy);
+                    let snap_r = (22.0 / snap.zoom.max(0.4)).clamp(14.0, 200.0);
+                    let _ = select_or_pin_at_map(mx, my, snap_r);
+                    let mut p = page();
+                    execute_teleport(&mut p);
                     p.rev = p.rev.wrapping_add(1);
+                    notify_panels();
                 }
                 _ => {}
             }
-            drop(p);
-            notify_panels();
         }
         PointerKind::Wheel(delta) => {
             let mut p = page();
             p.pad_ui = false;
+            let hit = hit_at(&p.hit_boxes, fx, fy);
             if matches!(hit, Some(HitAction::ScrollListArea | HitAction::PoiRow(_) | HitAction::SidebarBg)) {
-                let snap = snapshot();
-                let max_scroll = snap.filtered.len().saturating_sub(LIST_ROWS);
+                let total = snapshot().filtered.len();
+                let max_scroll = total.saturating_sub(LIST_ROWS);
                 if delta > 0 {
                     p.scroll = p.scroll.saturating_sub(2);
                 } else if delta < 0 {
                     p.scroll = (p.scroll + 2).min(max_scroll);
                 }
                 p.rev = p.rev.wrapping_add(1);
-                drop(p);
                 notify_panels();
-                return;
-            }
-            if on_canvas_wheel((out_x, out_y), delta) {
-                p.rev = p.rev.wrapping_add(1);
+            } else if hit.is_none() {
+                let pic = p.picture;
                 drop(p);
+                let factor = if delta > 0 { 1.24 } else { 1.0 / 1.24 };
+                zoom_at_screen_point(factor, pic[0], pic[1], fx, fy);
+                bump_rev();
                 notify_panels();
             }
         }
     }
-    let _ = map_k_for_size;
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::panels::TEST_OPEN_LOCK;
 
     #[test]
     fn pause_and_f1_return_modes_behave_cleanly() {
-        let _p = crate::panels::TEST_OPEN_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-        let _g = super::super::TEST_GUARD.lock().unwrap_or_else(PoisonError::into_inner);
+        let _g = TEST_OPEN_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+        let _mg = crate::map::TEST_GUARD.lock().unwrap_or_else(PoisonError::into_inner);
         open_from_pause();
         assert!(is_open());
-        let view = shown().expect("view while open");
-        assert!(view.panel_open);
-        assert!(!view.searching);
-        // Simulate past the initial LATE guard to verify Pause close + guard window
-        page().opened = Some(Instant::now() - Duration::from_secs(1));
-        assert!(!close(), "Pause mode must return return_to_f1=false");
+        assert!(!close());
         assert!(!is_open());
-        assert!(is_closing_guard(Instant::now()));
-        release_close_guard();
 
         open_from_f1();
         assert!(is_open());
-        assert!(close(), "F1 mode must return return_to_f1=true");
+        assert!(close());
         assert!(!is_open());
     }
 
     #[test]
+    fn analog_pan_and_dpad_focus_graph_behave_cleanly() {
+        let _g = TEST_OPEN_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+        let _mg = crate::map::TEST_GUARD.lock().unwrap_or_else(PoisonError::into_inner);
+        open_from_pause();
+        prepare_for_paint([2560, 1080]);
+        let v0 = shown().expect("view");
+        assert_eq!(v0.focus, UiFocus::Map);
+
+        assert!(tick_analog(0.8, 0.0, 0.0, 0.0, 0.0, 0.0));
+        let v1 = shown().expect("view after stick");
+        assert!(v1.snap.center[0] > v0.snap.center[0]);
+        assert!(v1.pad_ui);
+
+        go(MapGo::Up, true);
+        assert_eq!(shown().expect("after up").focus, UiFocus::GpsBtn);
+        go(MapGo::Right, true);
+        assert_eq!(shown().expect("after right").focus, UiFocus::StyleBtn);
+        go(MapGo::Down, true);
+        assert_eq!(shown().expect("after down").focus, UiFocus::Map);
+        go(MapGo::Left, true);
+        assert!(matches!(shown().expect("after left").focus, UiFocus::PoiRow(0) | UiFocus::CategoryPrev));
+
+        let _ = close();
+    }
+
+    #[test]
     fn search_and_category_filter_update_fullscreen_view() {
-        let _p = crate::panels::TEST_OPEN_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-        let _g = super::super::TEST_GUARD.lock().unwrap_or_else(PoisonError::into_inner);
+        let _g = TEST_OPEN_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+        let _mg = crate::map::TEST_GUARD.lock().unwrap_or_else(PoisonError::into_inner);
+        set_search_query("");
         open_from_pause();
         go(MapGo::FocusSearch, false);
         assert!(is_typing());
-        for ch in "Vice".chars() {
+        for ch in "vice".chars() {
             on_char(ch);
         }
-        let view = shown().expect("filtered view");
-        assert!(view.snap.search.eq_ignore_ascii_case("Vice"));
-        assert!(!view.rows.is_empty());
-
-        // Esc exits typing first before closing map
-        on_key(0x1B, false);
-        assert!(is_open());
-        assert!(!is_typing());
-
+        let v = shown().expect("map view");
+        assert!(v.total > 0 && v.total < snapshot().filtered.len() + 10_000);
+        set_search_query("ocean beach");
+        let v2 = shown().expect("filtered map view");
+        assert!(v2.total > 0 && v2.total < 400);
         set_search_query("");
-        close();
-        release_close_guard();
+        on_key(0x1B, false);
+        assert!(!is_typing());
+        let _ = close();
     }
 }

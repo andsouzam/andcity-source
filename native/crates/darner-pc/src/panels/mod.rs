@@ -686,7 +686,7 @@ impl Panels {
     /// Keyboard and gamepad navigation on the fullscreen Leonida atlas page.
     fn ask_map(&mut self, key: Option<(u8, bool)>, now: Instant) {
         use crate::map::page::{self, MapGo};
-        const AROUND: u32 = f1::UP | f1::DOWN | f1::LEFT | f1::RIGHT;
+        const DPAD: u32 = pad::UP | pad::DOWN | pad::LEFT | pad::RIGHT;
         const REPEATABLE_VKS: &[u8] = &[0x08, 0x26, 0x28, 0x21, 0x22, b'W', b'S', 0xBB, 0xBD, 0x6B, 0x6D];
 
         if let Some((vk, again)) = key {
@@ -713,9 +713,8 @@ impl Panels {
         }
 
         let pads = darner_input::pads_now();
-        let held = wanted_of_pad(&pads);
-        let before = if self.map.is_none() { held } else { self.held };
-        self.held = held;
+        let before_pad = if self.map.is_none() { pads.buttons } else { self.pad };
+        self.held = wanted_of_pad(&pads);
         self.pad = pads.buttons;
 
         // Avoid double-firing fallback keyboard->pad bindings while physical keys are held.
@@ -723,41 +722,56 @@ impl Panels {
             return;
         }
 
-        let mut what = held & !before;
-        if what & AROUND != 0 {
-            self.again = Some(now + Duration::from_millis(320));
-        } else if held & AROUND == 0 {
+        let mut what_pad = pads.buttons & !before_pad;
+        if what_pad & DPAD != 0 {
+            self.again = Some(now + Duration::from_millis(300));
+        } else if pads.buttons & DPAD == 0 {
             self.again = None;
         } else if self.again.is_some_and(|at| now >= at) {
             self.again = Some(now + Duration::from_millis(85));
-            what |= held & AROUND;
+            what_pad |= pads.buttons & DPAD;
         }
 
-        let map_go = if what & f1::BACK != 0 {
+        let map_go = if what_pad & (pad::B | pad::MENU) != 0 {
             Some(MapGo::Back)
-        } else if what & f1::CONFIRM != 0 {
-            Some(MapGo::Teleport)
-        } else if what & f1::UP != 0 {
+        } else if what_pad & pad::A != 0 {
+            Some(MapGo::Confirm)
+        } else if what_pad & pad::UP != 0 {
             Some(MapGo::Up)
-        } else if what & f1::DOWN != 0 {
+        } else if what_pad & pad::DOWN != 0 {
             Some(MapGo::Down)
-        } else if what & f1::PREV_PAGE != 0 || what & f1::LEFT != 0 {
+        } else if what_pad & pad::LEFT != 0 {
+            Some(MapGo::Left)
+        } else if what_pad & pad::RIGHT != 0 {
+            Some(MapGo::Right)
+        } else if what_pad & pad::LEFT_SHOULDER != 0 {
             Some(MapGo::CatBefore)
-        } else if what & f1::NEXT_PAGE != 0 || what & f1::RIGHT != 0 {
+        } else if what_pad & pad::RIGHT_SHOULDER != 0 {
             Some(MapGo::CatAfter)
-        } else if what & f1::RESET != 0 {
+        } else if what_pad & pad::X != 0 {
             Some(MapGo::ToggleGps)
-        } else if what & f1::RESET_ALL != 0 {
+        } else if what_pad & pad::Y != 0 {
             Some(MapGo::TogglePanel)
-        } else if pads.buttons & pad::RIGHT_STICK != 0 && before == held {
-            None
+        } else if what_pad & pad::LEFT_STICK != 0 {
+            Some(MapGo::FitIsland)
+        } else if what_pad & pad::RIGHT_STICK != 0 {
+            Some(MapGo::ToggleStyle)
+        } else if what_pad & pad::VIEW != 0 {
+            Some(MapGo::FocusSearch)
         } else {
             None
         };
         if let Some(g) = map_go {
             page::go(g, true);
         }
-        let _ = page::tick_analog(pads.right_x, pads.right_y, pads.left_trigger, pads.right_trigger);
+        let _ = page::tick_analog(
+            pads.left_x,
+            pads.left_y,
+            pads.right_x,
+            pads.right_y,
+            pads.left_trigger,
+            pads.right_trigger,
+        );
     }
 
     /// A panel for the picture as it is; `scale`: of the usual size of its text.

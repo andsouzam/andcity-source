@@ -461,7 +461,13 @@ impl Feature {
 /// The file Darner's releases come with, where Darner looks for it. It has the library's name but another size than NVIDIA's own, and Darner calls
 /// it past NGX.
 fn beside(program: &Path) -> Option<PathBuf> {
-    [program.join(LIBRARY), program.join("dlss5-compat").join(LIBRARY)].into_iter().find(|p| darner_s(p))
+    [
+        program.join(LIBRARY),
+        program.join("dlss5-compat").join(LIBRARY),
+        program.join("dlss-nr-compat").join(LIBRARY),
+    ]
+    .into_iter()
+    .find(|p| darner_s(p))
 }
 
 fn darner_s(file: &Path) -> bool {
@@ -471,7 +477,19 @@ fn darner_s(file: &Path) -> bool {
 /// Where players put it: beside `darner.exe`, which lies in the game's folder, or this program, which has one of its own there.
 fn homes() -> impl Iterator<Item = PathBuf> {
     let program = std::env::current_exe().ok().and_then(|exe| exe.parent().map(PathBuf::from));
-    [std::env::var_os("DARNER_GAME_DIR").map(PathBuf::from), program].into_iter().flatten()
+    let root = program.as_ref().and_then(|p| p.parent().map(PathBuf::from));
+    let home = std::env::var_os("DARNER_HOME").map(PathBuf::from);
+    [
+        std::env::var_os("DARNER_DLSS_PATH").map(PathBuf::from),
+        std::env::var_os("DARNER_GAME_DIR").map(PathBuf::from),
+        crate::mods::darners_folder(),
+        program,
+        root,
+        home.clone(),
+        home.and_then(|h| h.parent().map(PathBuf::from)),
+    ]
+    .into_iter()
+    .flatten()
 }
 
 /// It, wherever it is found.
@@ -491,7 +509,9 @@ fn missing(there: &[(PathBuf, u64)]) -> String {
 
 /// Files that have its name and lie where it would, but are not it.
 fn others() -> Vec<(PathBuf, u64)> {
-    let named = homes().flat_map(|at| [at.join(LIBRARY), at.join("dlss5-compat").join(LIBRARY)]);
+    let named = homes().flat_map(|at| {
+        [at.join(LIBRARY), at.join("dlss5-compat").join(LIBRARY), at.join("dlss-nr-compat").join(LIBRARY)]
+    });
     named.filter_map(|f| std::fs::metadata(&f).ok().filter(|m| m.is_file()).map(|m| (f, m.len()))).collect()
 }
 

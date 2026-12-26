@@ -6,6 +6,9 @@
 //! live web atlas.
 
 use std::collections::HashSet;
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use darner_core::i18n;
@@ -18,18 +21,19 @@ const POIS_ZLIB: &[u8] = include_bytes!("map_pois.tsv.z");
 
 pub(crate) const WEB_BASE_URL: &str = "https://andsouzam.github.io/vice-mapa/";
 
-/// Tile coverage in map units (`coords.ts`: `160..832 x 160..800`), stitched at `3 px / unit` (`2016 x 1920`).
+/// Tile coverage in map units (`coords.ts`: `160..832 x 160..800`), stitched at `4 px / unit` (`2688 x 2560`).
 const TILE_MIN_X: f32 = 160.0;
 const TILE_MAX_X: f32 = 832.0;
 const TILE_MIN_Y: f32 = 160.0;
 const TILE_MAX_Y: f32 = 800.0;
-const IMG_SCALE: f32 = 3.0;
+const IMG_SCALE: f32 = 4.0;
+const TILE_IMG_PX: f32 = 1024.0;
 
 const DEFAULT_CENTER: [f32; 2] = [496.0, 480.0];
 const DEFAULT_ZOOM: f32 = 1.0;
 const MIN_ZOOM: f32 = 0.55;
-const MAX_ZOOM: f32 = 16.0;
-const ZOOM_STEPS: [f32; 7] = [0.7, 1.0, 1.6, 2.8, 4.5, 8.0, 13.0];
+const MAX_ZOOM: f32 = 36.0;
+const ZOOM_STEPS: [f32; 8] = [0.7, 1.0, 1.6, 2.8, 5.0, 9.0, 16.0, 28.0];
 
 const POI_LIST_CAP: usize = 160;
 
@@ -285,6 +289,151 @@ fn base_image(night: bool) -> Option<&'static BaseImage> {
         }
     })
     .as_ref()
+}
+
+// --- Multi-Zoom High-Resolution Tile Pack (`leonida_map.pak`, z=1..4 up to 64 px/unit) -------------------------
+
+#[derive(Clone, Copy, Debug)]
+struct PakEntry {
+    style: u8,
+    z: u8,
+    tx: u16,
+    ty: u16,
+    flags: u16,
+    solid_or_offset: u64,
+    len: u32,
+}
+
+#[derive(Clone)]
+enum CachedTile {
+    Bitmap(Arc<BaseImage>),
+    Flat([u8; 3]), // BGR
+}
+
+struct TilePack {
+    file: File,
+    entries: Vec<PakEntry>,
+    lru: Vec<((u8, u8, u16, u16), CachedTile)>,
+}
+
+impl TilePack {
+    const LRU_CAP: usize = 48;
+
+    fn candidates() -> Vec<PathBuf> {
+        let mut dirs = Vec::new();
+        // 1. Directory containing `darner_native.dll`
+        unsafe {
+            use windows_sys::Win32::Foundation::HMODULE;
+            use windows_sys::Win32::System::LibraryLoader::{
+                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                GetModuleFileNameW, GetModuleHandleExW,
+            };
+            let mut hmod: HMODULE = std::ptr::null_mut();
+            let addr = Self::open as *const () as *const u16;
+            if GetModuleHandleExW(
+                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                addr,
+                &mut hmod,
+            ) != 0
+            {
+                let mut buf = [0u16; 1024];
+                let n = GetModuleFileNameW(hmod, buf.as_mut_ptr(), buf.len() as u32) as usize;
+                if n > 0 && n < buf.len() {
+                    if let Some(p) = PathBuf::from(String::from_utf16_lossy(&buf[..n])).parent() {
+                        dirs.push(p.join("leonida_map.pak"));
+                    }
+                }
+            }
+        }
+        if let Ok(exe) = std::env::current_exe()
+            && let Some(dir) = exe.parent()
+        {
+            dirs.push(dir.join("native").join("leonida_map.pak"));
+            dirs.push(dir.join("leonida_map.pak"));
+        }
+        dirs
+    }
+
+    fn open() -> Option<Self> {
+        for path in Self::candidates() {
+            let Ok(mut f) = File::open(&path) else { continue };
+            let mut hdr = [0u8; 12];
+            if f.read_exact(&mut hdr).is_err() || &hdr[..8] != b"LDMP0001" {
+                continue;
+            }
+            let count = u32::from_le_bytes([hdr[8], hdr[9], hdr[10], hdr[11]]) as usize;
+            if count == 0 || count > 200_000 {
+                continue;
+            }
+            let mut raw = vec![0u8; count * 20];
+            if f.read_exact(&mut raw).is_err() {
+                continue;
+            }
+            let mut entries = Vec::with_capacity(count);
+            for chunk in raw.chunks_exact(20) {
+                entries.push(PakEntry {
+                    style: chunk[0],
+                    z: chunk[1],
+                    tx: u16::from_le_bytes([chunk[2], chunk[3]]),
+                    ty: u16::from_le_bytes([chunk[4], chunk[5]]),
+                    flags: u16::from_le_bytes([chunk[6], chunk[7]]),
+                    solid_or_offset: u64::from_le_bytes([
+                        chunk[8], chunk[9], chunk[10], chunk[11], chunk[12], chunk[13], chunk[14], chunk[15],
+                    ]),
+                    len: u32::from_le_bytes([chunk[16], chunk[17], chunk[18], chunk[19]]),
+                });
+            }
+            tracing::info!(path = %path.display(), tiles = count, "map: loaded high-res leonida_map.pak");
+            return Some(Self { file: f, entries, lru: Vec::with_capacity(Self::LRU_CAP) });
+        }
+        None
+    }
+
+    fn find(&self, style: u8, z: u8, tx: u16, ty: u16) -> Option<PakEntry> {
+        let key = (style, z, ty, tx);
+        let idx = self
+            .entries
+            .binary_search_by_key(&key, |e| (e.style, e.z, e.ty, e.tx))
+            .ok()?;
+        Some(self.entries[idx])
+    }
+
+    fn get_tile(&mut self, style: u8, z: u8, tx: i32, ty: i32) -> Option<CachedTile> {
+        if tx < 0 || ty < 0 || tx > u16::MAX as i32 || ty > u16::MAX as i32 {
+            return None;
+        }
+        let key = (style, z, tx as u16, ty as u16);
+        if let Some(pos) = self.lru.iter().position(|(k, _)| *k == key) {
+            let entry = self.lru.remove(pos);
+            let tile = entry.1.clone();
+            self.lru.push(entry);
+            return Some(tile);
+        }
+        let meta = self.find(style, z, tx as u16, ty as u16)?;
+        let tile = if meta.flags == 1 {
+            let r = (meta.solid_or_offset & 0xFF) as u8;
+            let g = ((meta.solid_or_offset >> 8) & 0xFF) as u8;
+            let b = ((meta.solid_or_offset >> 16) & 0xFF) as u8;
+            CachedTile::Flat([b, g, r])
+        } else {
+            let mut jpg = vec![0u8; meta.len as usize];
+            self.file.seek(SeekFrom::Start(meta.solid_or_offset)).ok()?;
+            self.file.read_exact(&mut jpg).ok()?;
+            let img = decode_jpeg_bgra(&jpg).ok()?;
+            CachedTile::Bitmap(Arc::new(img))
+        };
+        if self.lru.len() >= Self::LRU_CAP {
+            self.lru.remove(0);
+        }
+        self.lru.push((key, tile.clone()));
+        Some(tile)
+    }
+}
+
+static TILE_PACK: OnceLock<Option<Mutex<TilePack>>> = OnceLock::new();
+
+fn tile_pack() -> Option<&'static Mutex<TilePack>> {
+    TILE_PACK.get_or_init(|| TilePack::open().map(Mutex::new)).as_ref()
 }
 
 fn decode_jpeg_bgra(bytes: &[u8]) -> windows::core::Result<BaseImage> {
@@ -989,6 +1138,98 @@ pub(crate) fn set_search_query(q: &str) {
     apply_search(q);
 }
 
+#[inline]
+pub(crate) fn screen_to_map_coords(snap: &MapCanvasData, dst_w: u32, dst_h: u32, k: f32, sx: f32, sy: f32) -> [f32; 2] {
+    let px_per_unit = (snap.zoom * k).max(0.4);
+    let mid_x = dst_w as f32 * 0.5;
+    let mid_y = dst_h as f32 * 0.5;
+    [snap.center[0] + (sx - mid_x) / px_per_unit, snap.center[1] + (sy - mid_y) / px_per_unit]
+}
+
+pub(crate) fn zoom_at_screen_point(factor: f32, dst_w: u32, dst_h: u32, sx: f32, sy: f32) {
+    let k = map_k_for_size(dst_h);
+    let mid_x = dst_w as f32 * 0.5;
+    let mid_y = dst_h as f32 * 0.5;
+    with_state(|st| {
+        let old_ppu = (st.zoom * k).max(0.4);
+        let anchor_mx = st.center[0] + (sx - mid_x) / old_ppu;
+        let anchor_my = st.center[1] + (sy - mid_y) / old_ppu;
+        st.zoom = (st.zoom * factor).clamp(MIN_ZOOM, MAX_ZOOM);
+        let new_ppu = (st.zoom * k).max(0.4);
+        st.center = clamp_center([anchor_mx - (sx - mid_x) / new_ppu, anchor_my - (sy - mid_y) / new_ppu]);
+    });
+}
+
+/// Returns `(poi_idx, name, kind_name)` if a filtered POI pin sits within `radius_px` of screen `(sx, sy)`.
+pub(crate) fn poi_near_screen_point(
+    snap: &MapCanvasData,
+    dst_w: u32,
+    dst_h: u32,
+    k: f32,
+    sx: f32,
+    sy: f32,
+    radius_px: f32,
+) -> Option<(usize, String, String)> {
+    let ppu = (snap.zoom * k).max(0.4);
+    let [mx, my] = screen_to_map_coords(snap, dst_w, dst_h, k, sx, sy);
+    let r_map = (radius_px * k) / ppu;
+    let r2 = r_map * r_map;
+    let cat = catalog();
+    let best = snap
+        .filtered
+        .iter()
+        .filter_map(|&idx| {
+            let p = cat.pois.get(idx)?;
+            let d2 = (p.x - mx).powi(2) + (p.y - my).powi(2);
+            (d2 <= r2).then_some((idx, d2))
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(idx, _)| idx);
+    let idx = best?;
+    let p = cat.pois.get(idx)?;
+    let name = if snap.pt { p.name_pt.clone() } else { p.name_en.clone() };
+    let kind_name = if snap.pt { p.type_pt.clone() } else { p.type_en.clone() };
+    Some((idx, name, kind_name))
+}
+
+/// Selects a POI near `[mx, my]` or places a custom pin at `[mx, my]`. Returns `(is_poi, was_already_active)`.
+pub(crate) fn select_or_pin_at_map(mx: f32, my: f32, snap_radius_units: f32) -> (bool, bool) {
+    let cat = catalog();
+    let snap = snapshot();
+    let r2 = snap_radius_units * snap_radius_units;
+    let near_poi = snap
+        .filtered
+        .iter()
+        .filter_map(|&idx| {
+            let p = cat.pois.get(idx)?;
+            let d2 = (p.x - mx).powi(2) + (p.y - my).powi(2);
+            (d2 <= r2).then_some((idx, d2))
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(idx, _)| idx);
+
+    with_state(|st| {
+        st.follow_player = false;
+        if let Some(idx) = near_poi {
+            if st.selected_poi == Some(idx) {
+                return (true, true);
+            }
+            st.selected_poi = Some(idx);
+            st.custom_pin = None;
+            return (true, false);
+        }
+        let target_pin = [mx.clamp(0.0, 1024.0), my.clamp(0.0, 1024.0)];
+        if let Some([cx, cy]) = st.custom_pin
+            && (cx - target_pin[0]).hypot(cy - target_pin[1]) <= (2.5 / st.zoom.max(0.5)).max(0.45)
+        {
+            return (false, true);
+        }
+        st.selected_poi = None;
+        st.custom_pin = Some(target_pin);
+        (false, false)
+    })
+}
+
 pub(crate) fn focus_poi(poi_idx: usize, dst_w: u32, dst_h: u32, left_panel_px: u32) {
     let Some(p) = catalog().pois.get(poi_idx) else { return };
     let k = map_k_for_size(dst_h);
@@ -1315,81 +1556,237 @@ pub(crate) fn rasterize_into(
     let px_per_unit = (snap.zoom * k).max(0.4);
     let mid_x = (x0 + x1) as f32 * 0.5;
     let mid_y = (y0 + y1) as f32 * 0.5;
-    let ocean = if snap.night { [9, 24, 45] } else { [1, 91, 144] };
 
-    // 1. Base map satellite imagery (`map_day.jpg` or `map_night.jpg`)
-    if let Some(img) = base_image(snap.night) {
-        let iw = img.width as i32;
-        let ih = img.height as i32;
-        let inv_scale = IMG_SCALE / px_per_unit;
-        let origin_ix = (snap.center[0] - TILE_MIN_X) * IMG_SCALE - (mid_x - x0 as f32) * inv_scale;
-        let bilinear = px_per_unit > IMG_SCALE * 1.15;
+    let overview = base_image(snap.night);
+    let ocean = if let Some(img) = overview {
+        let p = (4 * img.width as usize + 4) * 4;
+        if p + 2 < img.bgra.len() {
+            [img.bgra[p + 2], img.bgra[p + 1], img.bgra[p]]
+        } else if snap.night {
+            [5, 12, 26]
+        } else {
+            [26, 82, 112]
+        }
+    } else if snap.night {
+        [5, 12, 26]
+    } else {
+        [26, 82, 112]
+    };
 
-        for y in y0..y1 {
-            let my = snap.center[1] + (y as f32 + 0.5 - mid_y) / px_per_unit;
-            let fiy = (my - TILE_MIN_Y) * IMG_SCALE;
-            let row_out = (y * w) as usize * 4;
-            if fiy < 0.0 || fiy >= (ih - 1) as f32 {
-                for x in x0..x1 {
-                    let at = row_out + (x as usize) * 4;
-                    dst_bgra[at] = ocean[2];
-                    dst_bgra[at + 1] = ocean[1];
-                    dst_bgra[at + 2] = ocean[0];
-                    dst_bgra[at + 3] = 255;
-                }
-                continue;
-            }
-            let iy0 = fiy as i32;
-            let wy = fiy - iy0 as f32;
-            let row_src0 = (iy0 * iw) as usize * 4;
-            let row_src1 = ((iy0 + 1).min(ih - 1) * iw) as usize * 4;
+    // 1. Base map satellite imagery: multi-zoom high-res `leonida_map.pak` (up to z=4 = 64 px/unit) or `2688x2560` overview
+    let target_z: u8 = if px_per_unit > 34.0 {
+        4
+    } else if px_per_unit > 17.5 {
+        3
+    } else if px_per_unit > 8.8 {
+        2
+    } else if px_per_unit > 4.4 {
+        1
+    } else {
+        0
+    };
 
-            for x in x0..x1 {
-                let fix = origin_ix + (x - x0) as f32 * inv_scale;
-                let at = row_out + (x as usize) * 4;
-                if fix < 0.0 || fix >= (iw - 1) as f32 {
-                    dst_bgra[at] = ocean[2];
-                    dst_bgra[at + 1] = ocean[1];
-                    dst_bgra[at + 2] = ocean[0];
-                    dst_bgra[at + 3] = 255;
-                    continue;
-                }
-                let ix0 = fix as i32;
-                let si00 = row_src0 + (ix0 as usize) * 4;
-                if !bilinear {
-                    dst_bgra[at] = img.bgra[si00];
-                    dst_bgra[at + 1] = img.bgra[si00 + 1];
-                    dst_bgra[at + 2] = img.bgra[si00 + 2];
-                    dst_bgra[at + 3] = 255;
-                } else {
-                    let wx = fix - ix0 as f32;
-                    let ix1 = (ix0 + 1).min(iw - 1) as usize * 4;
-                    let si01 = row_src0 + ix1;
-                    let si10 = row_src1 + (ix0 as usize) * 4;
-                    let si11 = row_src1 + ix1;
-                    let w00 = (1.0 - wx) * (1.0 - wy);
-                    let w01 = wx * (1.0 - wy);
-                    let w10 = (1.0 - wx) * wy;
-                    let w11 = wx * wy;
-                    for c in 0..3 {
-                        dst_bgra[at + c] = (img.bgra[si00 + c] as f32 * w00
-                            + img.bgra[si01 + c] as f32 * w01
-                            + img.bgra[si10 + c] as f32 * w10
-                            + img.bgra[si11 + c] as f32 * w11)
-                            .round() as u8;
+    let mut used_tiles = false;
+    if target_z > 0
+        && let Some(pack_lock) = tile_pack()
+    {
+        let tile_units = 256.0 / f32::from(1u16 << target_z);
+        let tile_scale = TILE_IMG_PX / tile_units;
+        let map_left = snap.center[0] + (x0 as f32 + 0.5 - mid_x) / px_per_unit;
+        let map_right = snap.center[0] + (x1 as f32 - 0.5 - mid_x) / px_per_unit;
+        let map_top = snap.center[1] + (y0 as f32 + 0.5 - mid_y) / px_per_unit;
+        let map_bot = snap.center[1] + (y1 as f32 - 0.5 - mid_y) / px_per_unit;
+        let tx0 = (map_left / tile_units).floor() as i32;
+        let tx1 = (map_right / tile_units).floor() as i32;
+        let ty0 = (map_top / tile_units).floor() as i32;
+        let ty1 = (map_bot / tile_units).floor() as i32;
+        let cols = (tx1 - tx0 + 1).max(0) as usize;
+        let rows_cnt = (ty1 - ty0 + 1).max(0) as usize;
+
+        if cols > 0 && rows_cnt > 0 && cols * rows_cnt <= 36 {
+            let style = u8::from(snap.night);
+            let mut grid: Vec<Option<CachedTile>> = vec![None; cols * rows_cnt];
+            let mut any_tile = false;
+            {
+                let mut pack = pack_lock.lock().unwrap_or_else(PoisonError::into_inner);
+                for r_i in 0..rows_cnt {
+                    for c_i in 0..cols {
+                        if let Some(t) = pack.get_tile(style, target_z, tx0 + c_i as i32, ty0 + r_i as i32) {
+                            grid[r_i * cols + c_i] = Some(t);
+                            any_tile = true;
+                        }
                     }
-                    dst_bgra[at + 3] = 255;
+                }
+            }
+            if any_tile {
+                used_tiles = true;
+                let bilinear = px_per_unit > tile_scale * 1.15;
+                let overview_img = overview;
+                for y in y0..y1 {
+                    let my = snap.center[1] + (y as f32 + 0.5 - mid_y) / px_per_unit;
+                    let ty_cur = (my / tile_units).floor() as i32;
+                    let row_idx = ty_cur - ty0;
+                    let fiy = ((my / tile_units) - ty_cur as f32) * TILE_IMG_PX;
+                    let row_out = (y * w) as usize * 4;
+                    let mut cached_tx = i32::MIN;
+                    let mut cached_tile: Option<&CachedTile> = None;
+
+                    for x in x0..x1 {
+                        let mx = snap.center[0] + (x as f32 + 0.5 - mid_x) / px_per_unit;
+                        let tx_cur = (mx / tile_units).floor() as i32;
+                        if tx_cur != cached_tx {
+                            cached_tx = tx_cur;
+                            let col_idx = tx_cur - tx0;
+                            cached_tile = if row_idx >= 0
+                                && (row_idx as usize) < rows_cnt
+                                && col_idx >= 0
+                                && (col_idx as usize) < cols
+                            {
+                                grid[row_idx as usize * cols + col_idx as usize].as_ref()
+                            } else {
+                                None
+                            };
+                        }
+                        let at = row_out + (x as usize) * 4;
+                        match cached_tile {
+                            Some(CachedTile::Flat(bgr)) => {
+                                dst_bgra[at] = bgr[0];
+                                dst_bgra[at + 1] = bgr[1];
+                                dst_bgra[at + 2] = bgr[2];
+                                dst_bgra[at + 3] = 255;
+                            }
+                            Some(CachedTile::Bitmap(timg)) => {
+                                let iw = timg.width as i32;
+                                let ih = timg.height as i32;
+                                let fix = (((mx / tile_units) - tx_cur as f32) * TILE_IMG_PX).clamp(0.0, (iw - 1) as f32);
+                                let clamped_y = fiy.clamp(0.0, (ih - 1) as f32);
+                                let iy0 = clamped_y as i32;
+                                let ix0 = fix as i32;
+                                let si00 = (iy0 * iw + ix0) as usize * 4;
+                                if !bilinear {
+                                    dst_bgra[at] = timg.bgra[si00];
+                                    dst_bgra[at + 1] = timg.bgra[si00 + 1];
+                                    dst_bgra[at + 2] = timg.bgra[si00 + 2];
+                                    dst_bgra[at + 3] = 255;
+                                } else {
+                                    let wx = fix - ix0 as f32;
+                                    let wy = clamped_y - iy0 as f32;
+                                    let ix1 = (ix0 + 1).min(iw - 1);
+                                    let iy1 = (iy0 + 1).min(ih - 1);
+                                    let si01 = (iy0 * iw + ix1) as usize * 4;
+                                    let si10 = (iy1 * iw + ix0) as usize * 4;
+                                    let si11 = (iy1 * iw + ix1) as usize * 4;
+                                    let w00 = (1.0 - wx) * (1.0 - wy);
+                                    let w01 = wx * (1.0 - wy);
+                                    let w10 = (1.0 - wx) * wy;
+                                    let w11 = wx * wy;
+                                    for c in 0..3 {
+                                        dst_bgra[at + c] = (timg.bgra[si00 + c] as f32 * w00
+                                            + timg.bgra[si01 + c] as f32 * w01
+                                            + timg.bgra[si10 + c] as f32 * w10
+                                            + timg.bgra[si11 + c] as f32 * w11)
+                                            .round() as u8;
+                                    }
+                                    dst_bgra[at + 3] = 255;
+                                }
+                            }
+                            None => {
+                                if mx >= TILE_MIN_X && mx < TILE_MAX_X && my >= TILE_MIN_Y && my < TILE_MAX_Y
+                                    && let Some(ov) = overview_img
+                                {
+                                    let ox = (((mx - TILE_MIN_X) * IMG_SCALE) as i32).clamp(0, ov.width as i32 - 1);
+                                    let oy = (((my - TILE_MIN_Y) * IMG_SCALE) as i32).clamp(0, ov.height as i32 - 1);
+                                    let si = (oy * ov.width as i32 + ox) as usize * 4;
+                                    dst_bgra[at..at + 3].copy_from_slice(&ov.bgra[si..si + 3]);
+                                    dst_bgra[at + 3] = 255;
+                                } else {
+                                    dst_bgra[at] = ocean[2];
+                                    dst_bgra[at + 1] = ocean[1];
+                                    dst_bgra[at + 2] = ocean[0];
+                                    dst_bgra[at + 3] = 255;
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
-    } else {
-        for y in y0..y1 {
-            for x in x0..x1 {
-                let at = ((y * w + x) as usize) * 4;
-                dst_bgra[at] = ocean[2];
-                dst_bgra[at + 1] = ocean[1];
-                dst_bgra[at + 2] = ocean[0];
-                dst_bgra[at + 3] = 255;
+    }
+
+    if !used_tiles {
+        if let Some(img) = overview {
+            let iw = img.width as i32;
+            let ih = img.height as i32;
+            let inv_scale = IMG_SCALE / px_per_unit;
+            let origin_ix = (snap.center[0] - TILE_MIN_X) * IMG_SCALE - (mid_x - x0 as f32) * inv_scale;
+            let bilinear = px_per_unit > IMG_SCALE * 1.15;
+
+            for y in y0..y1 {
+                let my = snap.center[1] + (y as f32 + 0.5 - mid_y) / px_per_unit;
+                let fiy = (my - TILE_MIN_Y) * IMG_SCALE;
+                let row_out = (y * w) as usize * 4;
+                if fiy < 0.0 || fiy >= (ih - 1) as f32 {
+                    for x in x0..x1 {
+                        let at = row_out + (x as usize) * 4;
+                        dst_bgra[at] = ocean[2];
+                        dst_bgra[at + 1] = ocean[1];
+                        dst_bgra[at + 2] = ocean[0];
+                        dst_bgra[at + 3] = 255;
+                    }
+                    continue;
+                }
+                let iy0 = fiy as i32;
+                let wy = fiy - iy0 as f32;
+                let row_src0 = (iy0 * iw) as usize * 4;
+                let row_src1 = ((iy0 + 1).min(ih - 1) * iw) as usize * 4;
+
+                for x in x0..x1 {
+                    let fix = origin_ix + (x - x0) as f32 * inv_scale;
+                    let at = row_out + (x as usize) * 4;
+                    if fix < 0.0 || fix >= (iw - 1) as f32 {
+                        dst_bgra[at] = ocean[2];
+                        dst_bgra[at + 1] = ocean[1];
+                        dst_bgra[at + 2] = ocean[0];
+                        dst_bgra[at + 3] = 255;
+                        continue;
+                    }
+                    let ix0 = fix as i32;
+                    let si00 = row_src0 + (ix0 as usize) * 4;
+                    if !bilinear {
+                        dst_bgra[at] = img.bgra[si00];
+                        dst_bgra[at + 1] = img.bgra[si00 + 1];
+                        dst_bgra[at + 2] = img.bgra[si00 + 2];
+                        dst_bgra[at + 3] = 255;
+                    } else {
+                        let wx = fix - ix0 as f32;
+                        let ix1 = (ix0 + 1).min(iw - 1) as usize * 4;
+                        let si01 = row_src0 + ix1;
+                        let si10 = row_src1 + (ix0 as usize) * 4;
+                        let si11 = row_src1 + ix1;
+                        let w00 = (1.0 - wx) * (1.0 - wy);
+                        let w01 = wx * (1.0 - wy);
+                        let w10 = (1.0 - wx) * wy;
+                        let w11 = wx * wy;
+                        for c in 0..3 {
+                            dst_bgra[at + c] = (img.bgra[si00 + c] as f32 * w00
+                                + img.bgra[si01 + c] as f32 * w01
+                                + img.bgra[si10 + c] as f32 * w10
+                                + img.bgra[si11 + c] as f32 * w11)
+                                .round() as u8;
+                        }
+                        dst_bgra[at + 3] = 255;
+                    }
+                }
+            }
+        } else {
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let at = ((y * w + x) as usize) * 4;
+                    dst_bgra[at] = ocean[2];
+                    dst_bgra[at + 1] = ocean[1];
+                    dst_bgra[at + 2] = ocean[0];
+                    dst_bgra[at + 3] = 255;
+                }
             }
         }
     }
@@ -1512,7 +1909,7 @@ pub(crate) fn rasterize_into(
 }
 
 #[cfg(test)]
-pub(super) static TEST_GUARD: Mutex<()> = Mutex::new(());
+pub(crate) static TEST_GUARD: Mutex<()> = Mutex::new(());
 
 #[cfg(test)]
 mod tests {
@@ -1546,8 +1943,8 @@ mod tests {
     fn embedded_day_and_night_jpegs_decode_and_rasterize() {
         let day = base_image(false).expect("day JPEG");
         let night = base_image(true).expect("night JPEG");
-        assert_eq!((day.width, day.height), (2016, 1920));
-        assert_eq!((night.width, night.height), (2016, 1920));
+        assert_eq!((day.width, day.height), (2688, 2560));
+        assert_eq!((night.width, night.height), (2688, 2560));
         let mut buf = vec![0u8; 320 * 240 * 4];
         let snap = snapshot();
         rasterize_into(&mut buf, 320, 240, [0, 0, 320, 240], (0, 0), 1.0, &snap);
