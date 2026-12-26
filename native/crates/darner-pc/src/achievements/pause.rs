@@ -106,6 +106,7 @@ const RESET_LEAF_CODE: &str = "48 8D 05 D9 C9 63 04 48 8D 15 6A CA 63 04 4C 8D 0
 const ACH_LABEL: u32 = 0x4D52_4C41;
 const MENU_LABEL: u32 = 0x4452_4E52;
 const MAP_LABEL: u32 = 0x4D41_505F;
+const HOMESTEAD_LABEL: u32 = 0x484D_5354;
 const IMPORT_LABEL: u32 = 0x494D_5053;
 /// How many times a page is looked at before giving up on it.
 const MAX_TRIES: usize = 24;
@@ -116,6 +117,7 @@ enum Entry {
     Achievements,
     AndCityMenu,
     LeonidaMap,
+    Homestead,
     ImportSaves,
 }
 
@@ -125,9 +127,15 @@ impl Entry {
             Entry::Achievements => ACH_LABEL,
             Entry::AndCityMenu => MENU_LABEL,
             Entry::LeonidaMap => MAP_LABEL,
+            Entry::Homestead => HOMESTEAD_LABEL,
             Entry::ImportSaves => IMPORT_LABEL,
         }
     }
+}
+
+/// Whether the game's Pause Menu landing page is currently active.
+pub(crate) fn is_landing_active() -> bool {
+    ACTIVE.load(O) != 0
 }
 
 static BASE: AtomicUsize = AtomicUsize::new(0);
@@ -392,13 +400,14 @@ unsafe extern "system" fn exit(p: *mut c_void, a: usize, b: usize, c: usize) -> 
 
 /// Our texts in the player's language, with a nought at the end; kept for good.
 fn label_text(label: u32) -> *const c_char {
-    static TEXTS: OnceLock<[CString; 4]> = OnceLock::new();
+    static TEXTS: OnceLock<[CString; 5]> = OnceLock::new();
     let of = |key: &str| CString::new(super::text(key).replace('\0', "")).unwrap_or_default();
     let texts = TEXTS.get_or_init(|| {
         [
             "achievements.pause_entry",
             "achievements.pause_menu_entry",
             "achievements.pause_map_entry",
+            "achievements.pause_homestead_entry",
             "achievements.pause_import_entry",
         ]
         .map(of)
@@ -409,14 +418,16 @@ fn label_text(label: u32) -> *const c_char {
         1
     } else if label == MAP_LABEL {
         2
-    } else {
+    } else if label == HOMESTEAD_LABEL {
         3
+    } else {
+        4
     };
     texts[idx].as_ptr()
 }
 
 unsafe extern "system" fn text_lookup(ctx: *mut c_void, key: u32, flag: u32) -> *const c_char {
-    if key == ACH_LABEL || key == MENU_LABEL || key == MAP_LABEL || key == IMPORT_LABEL {
+    if key == ACH_LABEL || key == MENU_LABEL || key == MAP_LABEL || key == HOMESTEAD_LABEL || key == IMPORT_LABEL {
         return label_text(key);
     }
     // SAFETY: the detour's copy of the title's function.
@@ -549,7 +560,7 @@ unsafe fn scan(base: usize, host: usize) -> Result<Scene, &'static str> {
         // SAFETY: forwarded.
         let sub = unsafe { walk(base, node, 128, 8) }.ok_or("row tree incomplete")?;
         let labels: Vec<u32> = sub.iter().filter_map(|&(p, c)| (c == TEXT_WIDGET).then(|| word(p, 0x198)).flatten()).collect();
-        let label = [ACH_LABEL, MENU_LABEL, MAP_LABEL, IMPORT_LABEL, SETTINGS_LABEL]
+        let label = [ACH_LABEL, MENU_LABEL, MAP_LABEL, HOMESTEAD_LABEL, IMPORT_LABEL, SETTINGS_LABEL]
             .into_iter()
             .find(|l| labels.contains(l))
             .unwrap_or_else(|| labels.first().copied().unwrap_or(0));
@@ -594,13 +605,17 @@ unsafe fn inspect_page(host: usize) {
             return;
         }
     };
-    // (Without achievements, the menu, map, and save import entries.)
-    let wanted: &[u32] = if super::kept() {
-        &[ACH_LABEL, MENU_LABEL, MAP_LABEL, IMPORT_LABEL]
-    } else {
-        &[MENU_LABEL, MAP_LABEL, IMPORT_LABEL]
-    };
-    for &label in wanted {
+    // (Without achievements, the menu, map, Homestead if loaded, and save import entries.)
+    let mut wanted: Vec<u32> = Vec::with_capacity(5);
+    if super::kept() {
+        wanted.push(ACH_LABEL);
+    }
+    wanted.extend_from_slice(&[MENU_LABEL, MAP_LABEL]);
+    if crate::mods::homestead_loaded() {
+        wanted.push(HOMESTEAD_LABEL);
+    }
+    wanted.push(IMPORT_LABEL);
+    for label in wanted {
         if scene.rows.iter().any(|r| r.label == label) || CLONE_DISABLED.load(O) {
             continue;
         }
@@ -1072,7 +1087,7 @@ fn selected_entry() -> Result<Entry, &'static str> {
     }
     let id = selected_id(base, &scene).ok_or("selection unreadable")?;
     let row = scene.rows.iter().find(|r| word(r.node, 0x134) == Some(id)).ok_or("selected row not found")?;
-    let entry = [Entry::Achievements, Entry::AndCityMenu, Entry::LeonidaMap, Entry::ImportSaves]
+    let entry = [Entry::Achievements, Entry::AndCityMenu, Entry::LeonidaMap, Entry::Homestead, Entry::ImportSaves]
         .into_iter()
         .find(|e| e.label() == row.label)
         .ok_or("not our row")?;
@@ -1129,6 +1144,7 @@ impl Resume {
 enum PauseTarget {
     Menu,
     Map,
+    Homestead,
     ImportSaves,
 }
 
@@ -1156,6 +1172,7 @@ pub(crate) fn first_look(confirms: bool, held: bool) -> Look {
         if next.is_none() {
             match std::mem::replace(&mut first.target, PauseTarget::Menu) {
                 PauseTarget::Map => crate::map::page::open_from_pause(),
+                PauseTarget::Homestead => crate::mods::trigger_homestead_from_pause(),
                 PauseTarget::ImportSaves => crate::panels::open_save_import(),
                 PauseTarget::Menu => crate::panels::open_menu(),
             }
@@ -1173,6 +1190,10 @@ pub(crate) fn first_look(confirms: bool, held: bool) -> Look {
         }
         Some(Entry::LeonidaMap) => {
             first.target = PauseTarget::Map;
+            first.resume = Some(Resume::LetGo);
+        }
+        Some(Entry::Homestead) => {
+            first.target = PauseTarget::Homestead;
             first.resume = Some(Resume::LetGo);
         }
         Some(Entry::ImportSaves) => {

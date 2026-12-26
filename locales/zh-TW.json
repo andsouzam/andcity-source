@@ -2406,6 +2406,7 @@
         "look.homestead.label": "Open Homestead",
         "look.homestead.value": "Open",
         "look.homestead.about": "Opens the Homestead property and decorating menu directly (instead of holding L3 + R3 on a controller or pressing H on keyboard). Use on foot in free roam from the quick menu (View + Menu on controller, or F1/F10).",
-        "look.homestead.pause_note": "Exit Pause and open this menu in free roam on foot (View + Menu on controller, or F1) to launch Homestead right away."
+        "look.homestead.pause_note": "Exit Pause and open this menu in free roam on foot (View + Menu on controller, or F1) to launch Homestead right away.",
+        "achievements.pause_homestead_entry": "Homestead"
     }
 }

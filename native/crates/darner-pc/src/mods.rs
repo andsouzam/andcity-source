@@ -196,9 +196,30 @@ pub(crate) fn homestead_hotkey() -> u16 {
     parse_homestead_vk(&text)
 }
 
-/// Triggers Homestead from the in-game menu by releasing the keystroke cleanly after the overlay
-/// closes (~110 ms), sparing controller users from holding L3 + R3.
-pub(crate) fn trigger_homestead() {
+#[cfg(windows)]
+fn send_vk_tap(vk: u16, hold_ms: u64) {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, MapVirtualKeyW, SendInput,
+    };
+    let scan = unsafe { MapVirtualKeyW(u32::from(vk), MAPVK_VK_TO_VSC) } as u16;
+    let make_key = |flags: u32| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT { wVk: vk, wScan: scan, dwFlags: flags, time: 0, dwExtraInfo: 0 },
+        },
+    };
+    let down = [make_key(0)];
+    let up = [make_key(KEYEVENTF_KEYUP)];
+    unsafe {
+        SendInput(1, down.as_ptr(), size_of::<INPUT>() as i32);
+    }
+    std::thread::sleep(std::time::Duration::from_millis(hold_ms));
+    unsafe {
+        SendInput(1, up.as_ptr(), size_of::<INPUT>() as i32);
+    }
+}
+
+fn spawn_homestead_trigger(from_pause: bool) {
     if !homestead_loaded() || HOMESTEAD_PENDING.swap(true, std::sync::atomic::Ordering::AcqRel) {
         return;
     }
@@ -206,32 +227,44 @@ pub(crate) fn trigger_homestead() {
     let spawned = std::thread::Builder::new().name("homestead-open".into()).spawn(move || {
         #[cfg(windows)]
         {
-            use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-                INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, MapVirtualKeyW, SendInput,
-            };
-            std::thread::sleep(std::time::Duration::from_millis(110));
-            let scan = unsafe { MapVirtualKeyW(u32::from(vk), MAPVK_VK_TO_VSC) } as u16;
-            let make_key = |flags: u32| INPUT {
-                r#type: INPUT_KEYBOARD,
-                Anonymous: INPUT_0 {
-                    ki: KEYBDINPUT { wVk: vk, wScan: scan, dwFlags: flags, time: 0, dwExtraInfo: 0 },
-                },
-            };
-            let down = [make_key(0)];
-            let up = [make_key(KEYEVENTF_KEYUP)];
-            unsafe {
-                SendInput(1, down.as_ptr(), size_of::<INPUT>() as i32);
+            if from_pause {
+                const VK_ESCAPE: u16 = 0x1B;
+                std::thread::sleep(std::time::Duration::from_millis(90));
+                for _ in 0..3 {
+                    if !crate::achievements::pause::is_landing_active() {
+                        break;
+                    }
+                    send_vk_tap(VK_ESCAPE, 65);
+                    for _ in 0..10 {
+                        if !crate::achievements::pause::is_landing_active() {
+                            break;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(25));
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_millis(320));
+            } else {
+                std::thread::sleep(std::time::Duration::from_millis(110));
             }
-            std::thread::sleep(std::time::Duration::from_millis(85));
-            unsafe {
-                SendInput(1, up.as_ptr(), size_of::<INPUT>() as i32);
-            }
+            send_vk_tap(vk, 85);
         }
         HOMESTEAD_PENDING.store(false, std::sync::atomic::Ordering::Release);
     });
     if spawned.is_err() {
         HOMESTEAD_PENDING.store(false, std::sync::atomic::Ordering::Release);
     }
+}
+
+/// Triggers Homestead from the in-game menu by releasing the keystroke cleanly after the overlay
+/// closes (~110 ms), sparing controller users from holding L3 + R3.
+pub(crate) fn trigger_homestead() {
+    spawn_homestead_trigger(false);
+}
+
+/// Exits Rockstar's Pause Menu if active, waits briefly for free roam to resume, and opens
+/// Homestead cleanly without needing controller L3 + R3 or keyboard H.
+pub(crate) fn trigger_homestead_from_pause() {
+    spawn_homestead_trigger(true);
 }
 
 /// Loads it. It has to be there before Streamline, and without Streamline it lets no frame generation through.

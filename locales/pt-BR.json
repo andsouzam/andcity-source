@@ -2403,6 +2403,7 @@
         "look.homestead.label": "Abrir Homestead",
         "look.homestead.value": "Abrir",
         "look.homestead.about": "Abre o menu de casas, garagens e decoração do mod Homestead diretamente (substitui segurar L3 + R3 no controle ou H no teclado). Use a pé em modo livre pelo menu rápido (View + Menu no controle, ou F1/F10).",
-        "look.homestead.pause_note": "Feche a Pausa e abra o menu em modo livre (View + Menu no controle ou F1) para abrir o Homestead na hora."
+        "look.homestead.pause_note": "Feche a Pausa e abra o menu em modo livre (View + Menu no controle ou F1) para abrir o Homestead na hora.",
+        "achievements.pause_homestead_entry": "Homestead"
     }
 }
