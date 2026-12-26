@@ -18,14 +18,36 @@ const PREFIX: &str = "darner-play-";
 /// How many play logs are kept. (A native start writes two, and one more for each restart from its menu.)
 const KEEP: usize = 24;
 
+/// Log file recording is disabled by default so normal launches stay silent and
+/// leave `home\logs` empty unless `ANDCITY_LOGS=1`, `DARNER_PLAY_LOG=1`, or a
+/// `DARNER_LOG` filter is set for debugging.
+pub(crate) fn enabled() -> bool {
+    enabled_from(
+        std::env::var("ANDCITY_LOGS").ok().as_deref(),
+        std::env::var("DARNER_PLAY_LOG").ok().as_deref(),
+        std::env::var("DARNER_LOG").ok().as_deref(),
+    )
+}
+
+fn enabled_from(andcity_logs: Option<&str>, darner_play_log: Option<&str>, darner_log: Option<&str>) -> bool {
+    if let Some(v) = andcity_logs
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| darner_play_log.filter(|s| !s.trim().is_empty()))
+    {
+        return matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "on" | "yes");
+    }
+    darner_log
+        .is_some_and(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "" | "0" | "off" | "false" | "no"))
+}
+
 /// Starts the play log: the file's path, or why there is none, for the start's lines.
 /// Under `<home>\logs`, else in a `logs` folder beside the exe.
 ///
 /// # Safety
 /// Swaps the standard handles: call before any other thread writes to them.
 pub(crate) unsafe fn start() -> Result<PathBuf, String> {
-    if std::env::var("DARNER_PLAY_LOG").is_ok_and(|v| v.trim() == "0") {
-        return Err("off (DARNER_PLAY_LOG=0)".into());
+    if !enabled() {
+        return Err("disabled by default (set ANDCITY_LOGS=1 or pass --logs)".into());
     }
     let beside = std::env::current_exe().ok().and_then(|exe| exe.parent().map(|d| d.join("logs")));
     let places: Vec<PathBuf> = darner_core::folders::home().map(|h| h.join("logs")).into_iter().chain(beside).collect();
@@ -258,6 +280,16 @@ mod tests {
         assert!(!left.contains(&format!("{PREFIX}20261207-000000-1.log")));
         assert!(left.contains(&"darner-preload-20261201-000000-1.log".to_owned()));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn play_log_is_off_by_default_and_turns_on_explicitly() {
+        assert!(!super::enabled_from(None, None, None));
+        assert!(!super::enabled_from(Some("0"), Some("1"), Some("info")));
+        assert!(super::enabled_from(Some("1"), None, None));
+        assert!(super::enabled_from(None, Some("true"), None));
+        assert!(super::enabled_from(None, None, Some("debug")));
+        assert!(!super::enabled_from(None, None, Some("off")));
     }
 }
 

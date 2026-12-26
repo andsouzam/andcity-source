@@ -248,7 +248,12 @@ fn native(game: &Path, console: Option<crate::Console>, beside: &Path, folder: &
     if let Some(its) = &its {
         run.env("DARNER_LOG_FILE", its);
     }
-    // (Not our pipes: they end with this process.)
+    // (Not our pipes: they end with this process; suppress any extra console window.)
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        run.creation_flags(CREATE_NO_WINDOW);
+    }
     run.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     // (What an earlier one left there is not this one's.)
     let _ = std::fs::remove_file(folder.join(LOG_BESIDE));

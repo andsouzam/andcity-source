@@ -2395,6 +2395,14 @@
         "look.import_save.external_files": "{0} arquivos · backup + conquistas",
         "look.import_save.external_again": "Pressione de novo para importar de {0} (backup + conquistas) e reiniciar.",
         "look.import_save.external_done": "Save importado de {0} ({1} arquivo(s), {2} conquista(s)).",
-        "look.import_save.external_none": "Nenhum save encontrado em VODKA, larp-more-better ou ZIP em Saves."
+        "look.import_save.external_none": "Nenhum save encontrado em VODKA, larp-more-better ou ZIP em Saves.",
+        "dialog.yes": "Sim",
+        "dialog.no": "Não",
+        "dialog.ok": "OK",
+        "look.section.mods": "Mods & Imóveis",
+        "look.homestead.label": "Abrir Homestead",
+        "look.homestead.value": "Abrir",
+        "look.homestead.about": "Abre o menu de casas, garagens e decoração do mod Homestead diretamente (substitui segurar L3 + R3 no controle ou H no teclado). Use a pé em modo livre pelo menu rápido (View + Menu no controle, ou F1/F10).",
+        "look.homestead.pause_note": "Feche a Pausa e abra o menu em modo livre (View + Menu no controle ou F1) para abrir o Homestead na hora."
     }
 }

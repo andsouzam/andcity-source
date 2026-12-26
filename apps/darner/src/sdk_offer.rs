@@ -303,10 +303,9 @@ enum AskIn {
     Box,
 }
 
-/// Where to ask, with a console to ask in or not, under Wine or not. `None`: nowhere (a
-/// launcher on Windows reads the output and says what is missing itself).
-fn ask_in(console: bool, wine: bool) -> Option<AskIn> {
-    match (console, wine) {
+/// Where to ask, with a console to ask in or not, under Wine or not, or a styled desktop dialog.
+fn ask_in(console: bool, wine: bool, gui_dialog: bool) -> Option<AskIn> {
+    match (console, wine || gui_dialog) {
         (true, _) => Some(AskIn::Console),
         (false, true) => Some(AskIn::Box),
         (false, false) => None,
@@ -319,18 +318,8 @@ fn box_question(question: &str) -> &str {
     question.strip_suffix("[Y/n]").unwrap_or(question).trim_end()
 }
 
-/// Shows `text` in a box titled Darner with `flags`; the button pressed.
-#[cfg(windows)]
-fn message_box(text: &str, flags: u32) -> i32 {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{MB_SETFOREGROUND, MB_TOPMOST, MessageBoxW};
-    let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
-    let (text, title) = (wide(text), wide("AndCity"));
-    // SAFETY: both strings end with a nul and live through the call; no owner window.
-    unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), flags | MB_TOPMOST | MB_SETFOREGROUND) }
-}
-
 /// A failed dialog supplies no answer and must not be recorded as a choice.
-#[cfg(windows)]
+#[cfg(all(windows, test))]
 fn box_answer(result: i32) -> Option<bool> {
     use windows_sys::Win32::UI::WindowsAndMessaging::{IDNO, IDYES};
     match result {
@@ -340,28 +329,16 @@ fn box_answer(result: i32) -> Option<bool> {
     }
 }
 
-/// Asks `lines` and the question in a Yes/No box.
-#[cfg(windows)]
+/// Asks `lines` and the question in an AndCity-styled Yes/No dialog box.
 fn ask_in_box(lines: &[String]) -> Option<bool> {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONQUESTION, MB_YESNO};
     let text = format!("{}\n\n{}", lines.join("\n"), box_question(tr("play.download_multiple")));
-    box_answer(message_box(&text, MB_YESNO | MB_ICONQUESTION))
+    crate::dialog::ask_yes_no("Grand Theft Auto VI", &text, tr("dialog.yes"), tr("dialog.no"))
 }
 
-/// Says how a fetch asked in a box went.
-#[cfg(windows)]
+/// Says how a fetch asked in a dialog went.
 fn box_says(text: &str, failed: bool) {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_ICONINFORMATION, MB_OK};
-    message_box(text, MB_OK | if failed { MB_ICONERROR } else { MB_ICONINFORMATION });
+    crate::dialog::show_message("Grand Theft Auto VI", text, tr("dialog.ok"), failed);
 }
-
-#[cfg(not(windows))]
-fn ask_in_box(_lines: &[String]) -> Option<bool> {
-    None
-}
-
-#[cfg(not(windows))]
-fn box_says(_text: &str, _failed: bool) {}
 
 /// Asks once whether to fetch `kind`'s files (`picked`: DLSS or FSR was picked; `card`: the
 /// card's name where FSR is taken on it by default), and fetches them on a "yes".
@@ -373,7 +350,7 @@ fn offer(kind: Kind, picked: bool, card: Option<&str>) {
         Kind::Nvidia => "play.dlss.missing",
         Kind::Amd => "play.fsr.missing",
     };
-    let ask = ask_in(can_ask(), on_wine());
+    let ask = ask_in(can_ask(), on_wine(), crate::dialog::can_show_window());
     let Some(ask) = ask.filter(|_| should_ask(std::fs::read_to_string(&declined).ok().as_deref(), picked)) else {
         println!("{}", tr(missing));
         return;
@@ -529,13 +506,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn with_no_console_under_wine_the_offer_asks_in_a_box() {
-        // A Steam shortcut under Proton: no console, so the console question cannot be asked.
-        assert_eq!(ask_in(false, true), Some(AskIn::Box));
-        assert_eq!(ask_in(true, true), Some(AskIn::Console));
-        assert_eq!(ask_in(true, false), Some(AskIn::Console));
-        // A launcher on Windows reads the output: it is told what is missing, nothing asks.
-        assert_eq!(ask_in(false, false), None);
+    fn with_no_console_under_wine_or_gui_the_offer_asks_in_a_box() {
+        // A Steam shortcut under Proton or a desktop GUI launcher: no console, asks via dialog.
+        assert_eq!(ask_in(false, true, false), Some(AskIn::Box));
+        assert_eq!(ask_in(false, false, true), Some(AskIn::Box));
+        assert_eq!(ask_in(true, true, false), Some(AskIn::Console));
+        assert_eq!(ask_in(true, false, false), Some(AskIn::Console));
+        // A headless piped launcher receives printed lines without blocking on a prompt.
+        assert_eq!(ask_in(false, false, false), None);
     }
 
     #[test]

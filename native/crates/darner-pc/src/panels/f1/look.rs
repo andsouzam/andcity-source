@@ -194,6 +194,8 @@ pub(super) enum Item {
     Close,
     SaveQuit,
     SaveNow,
+    /// Opens Homestead property menu (`mods/homestead.dll`) from F1 / Quick menu.
+    Homestead,
     /// Darner's MOUSE AND KEYBOARD: `enabled` in `controls.ini`, at once.
     Mnk,
     /// One of Darner's KEY BINDINGS: a control of `mouse::CONTROLS`; Enter,
@@ -427,6 +429,7 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
         // What the menu does (profiles, export, preload, save...) is on the action bar under
         // every tab ([`entries`]), not here.
         &[
+            ("look.section.mods", &["*homestead"]),
             ("look.section.menu", &["*see", "*text", "+menu_layout", "+menu_graphs"]),
             ("look.section.folders", &["*home_folder", "*cache_folder", "*zip_logs"]),
             ("look.section.shaders", &["+preload_workers"]),
@@ -1228,6 +1231,9 @@ fn tabs(s: &State) -> Vec<Tab> {
             first.items.insert(6.min(first.items.len()), Item::Neural("enabled"));
         }
         let cards: Vec<Item> = quick.sections.first().map(|s| s.items.clone()).unwrap_or_default();
+        if crate::mods::homestead_loaded() {
+            quick.sections.push(Section { title: "look.section.mods", items: vec![Item::Homestead] });
+        }
         let pinned:Vec<_>=studio::pins(s).iter().copied().filter(|i|!cards.contains(i)).collect();
         if !pinned.is_empty(){quick.sections.push(Section{title:"look.simple.favorites",items:pinned.clone()});}
         let recent: Vec<Item> = RECENT.lock().unwrap_or_else(|e| e.into_inner()).iter().copied().filter(|i| !cards.contains(i) && !pinned.contains(i)).collect();
@@ -1496,6 +1502,7 @@ fn another_shape_is_offered_where_the_start_makes_one() {
 /// Darner's Tools rows by their `LAYOUT` keys.
 fn tools_item(key: &str) -> Option<Item> {
     Some(match key {
+        "*homestead" => return crate::mods::homestead_loaded().then_some(Item::Homestead),
         "*home_folder" => Item::Folder(false),
         "*cache_folder" => Item::Folder(true),
         // (On the bar too, which the simple view has not and the search does not look at.)
@@ -1520,6 +1527,7 @@ fn tools_action(item: Item) -> Option<&'static str> {
         Item::Close => "look.close",
         Item::SaveQuit => "look.save_quit",
         Item::SaveNow => "look.save_now",
+        Item::Homestead => "look.homestead",
         _ => return None,
     })
 }
@@ -1781,6 +1789,14 @@ fn run_action(s: &mut State, item: Item, armed: bool) {
         Item::Close => menu::close(s),
         Item::SaveQuit => super::tools::save_and_quit(s),
         Item::SaveNow => super::tools::save_now(s),
+        Item::Homestead => {
+            if s.menu.look.fullscreen {
+                s.menu.note = Some(t("look.homestead.pause_note").to_owned());
+            } else {
+                menu::close(s);
+                crate::mods::trigger_homestead();
+            }
+        }
         _ => {}
     }
 }
@@ -2032,6 +2048,7 @@ fn set_to(s: &mut State, item: Item, to: usize) {
         | Item::Close
         | Item::SaveQuit
         | Item::SaveNow
+        | Item::Homestead
         | Item::Bind(_)
         | Item::TrainerFold(_)
         | Item::TrainerTempt
@@ -2706,7 +2723,7 @@ pub(super) fn act_on(s: &mut State, act: u32) {
             }
             // The menu's actions are on the bar, not in a tab's rows; one put there would act
             // as on the bar.
-            Some(&item @ (Item::Export | Item::Import | Item::Restart(_) | Item::ResetAll | Item::ExportSave | Item::ImportSave | Item::ExportControls | Item::ImportControls | Item::KeybindPresets | Item::AutoDetect | Item::ZipLogs | Item::AddPlayer | Item::SwitchPlayer | Item::Close | Item::SaveQuit | Item::SaveNow)) => {
+            Some(&item @ (Item::Export | Item::Import | Item::Restart(_) | Item::ResetAll | Item::ExportSave | Item::ImportSave | Item::ExportControls | Item::ImportControls | Item::KeybindPresets | Item::AutoDetect | Item::ZipLogs | Item::AddPlayer | Item::SwitchPlayer | Item::Close | Item::SaveQuit | Item::SaveNow | Item::Homestead)) => {
                 if act & CONFIRM != 0 {
                     run_action(s, item, armed);
                 }
@@ -3149,7 +3166,7 @@ fn view(s: &State) -> View {
                         pending,
                     }
                 }
-                item @ (Item::Export | Item::Import | Item::Restart(_) | Item::ResetAll | Item::ExportSave | Item::ImportSave | Item::ExportControls | Item::ImportControls | Item::KeybindPresets | Item::AutoDetect | Item::ZipLogs | Item::AddPlayer | Item::SwitchPlayer | Item::Close | Item::SaveQuit | Item::SaveNow) => {
+                item @ (Item::Export | Item::Import | Item::Restart(_) | Item::ResetAll | Item::ExportSave | Item::ImportSave | Item::ExportControls | Item::ImportControls | Item::KeybindPresets | Item::AutoDetect | Item::ZipLogs | Item::AddPlayer | Item::SwitchPlayer | Item::Close | Item::SaveQuit | Item::SaveNow | Item::Homestead) => {
                     let key = action_key(item).unwrap_or_default();
                     Line::Row {
                         label: t(&format!("{key}.label")).to_owned(),
@@ -3452,7 +3469,7 @@ fn view(s: &State) -> View {
                 notes,
             )
         }
-        Some(&item @ (Item::ResetAll | Item::ExportSave | Item::ImportSave | Item::ExportControls | Item::ImportControls | Item::KeybindPresets | Item::AutoDetect | Item::ZipLogs | Item::AddPlayer | Item::SwitchPlayer | Item::Close | Item::SaveQuit | Item::SaveNow)) => {
+        Some(&item @ (Item::ResetAll | Item::ExportSave | Item::ImportSave | Item::ExportControls | Item::ImportControls | Item::KeybindPresets | Item::AutoDetect | Item::ZipLogs | Item::AddPlayer | Item::SwitchPlayer | Item::Close | Item::SaveQuit | Item::SaveNow | Item::Homestead)) => {
             let key = tools_action(item).unwrap_or_default();
             (t(&format!("{key}.label")).to_owned(), t(&format!("{key}.about")).to_owned(), Vec::new(), Vec::new())
         }
@@ -3866,6 +3883,8 @@ fn view(s: &State) -> View {
         } else if let Item::Map(r) = item
             && crate::map::is_action(r)
         {
+            kinds[line] = dmenu::RowKind::Action;
+        } else if matches!(item, Item::Homestead) {
             kinds[line] = dmenu::RowKind::Action;
         }
     }
@@ -4446,11 +4465,18 @@ fn text_box_view(s: &State) -> Option<dmenu::TextBox> {
 
 #[cfg(test)]
 mod memory_tests {
-    use super::memory_full;
+    use super::{Item, memory_full, tools_action, tools_item};
 
     #[test]
     fn what_stays_for_later_does_not_fill_the_card() {
         assert!(memory_full(95, 100, 0) && !memory_full(95, 100, 10) && !memory_full(80, 100, 0));
         assert!(!memory_full(5, 0, 0) && !memory_full(5, 100, 10));
+    }
+
+    #[test]
+    fn homestead_action_metadata_is_registered_cleanly() {
+        assert_eq!(tools_action(Item::Homestead), Some("look.homestead"));
+        // Without loading homestead.dll in test harness, optional tools entry stays hidden.
+        assert_eq!(tools_item("*homestead"), None);
     }
 }

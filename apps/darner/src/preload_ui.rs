@@ -366,7 +366,7 @@ pub(crate) fn show(mut command: Command, look: &'static Look) -> Outcome {
     CHOICE.store(0, Ordering::Relaxed);
     HOVER.store(0, Ordering::Relaxed);
     START_WHEN_DONE.store(true, Ordering::Relaxed);
-    let log = log_path();
+    let log = crate::play_log::enabled().then(log_path).flatten();
     *lock(&LOG_PATH) = log.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
     command.stdin(Stdio::null());
     {
@@ -443,16 +443,19 @@ pub(crate) fn show(mut command: Command, look: &'static Look) -> Outcome {
 
 mod window {
     use super::{CHOICE, ENDED, HOVER, Ordering, Progress, START_WHEN_DONE, lines, look, progress, stays_open};
+    #[cfg(test)]
+    pub(super) use crate::ui_theme::{DARK, LIGHT};
+    use crate::ui_theme::{
+        DT_END_ELLIPSIS, DT_LEFT, DT_PATH_ELLIPSIS, DT_RIGHT, DT_VCENTER, col, fill, follow_system, gradient,
+        label_width, outline, pill, rect, rounded, scaled, text, theme, wide,
+    };
     use std::time::Instant;
-    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, SIZE as SIZE_T, WPARAM};
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
     use windows_sys::Win32::Graphics::Gdi::{
-        BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreatePen, CreateRoundRectRgn, CreateSolidBrush,
-        DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, FrameRect, GetDC, GetStockObject, GetTextExtentPoint32W, HDC,
-        InvalidateRect, LineTo, MoveToEx, PAINTSTRUCT, ReleaseDC, RoundRect, SRCCOPY, SelectClipRgn, SelectObject,
-        SetBkMode, SetTextCharacterExtra, SetTextColor,
+        BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreatePen, CreateSolidBrush, DeleteDC, DeleteObject,
+        EndPaint, FrameRect, HDC, InvalidateRect, LineTo, MoveToEx, PAINTSTRUCT, SRCCOPY, SelectObject, SetBkMode,
     };
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-    use windows_sys::Win32::UI::HiDpi::GetDpiForSystem;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         AdjustWindowRect, CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect,
         GetMessageW, GetSystemMetrics, IDC_ARROW, KillTimer, LoadCursorW, LoadIconW, MSG, PostQuitMessage, RegisterClassExW,
@@ -472,26 +475,8 @@ mod window {
     const PAD: i32 = 22;
     /// The gap between the buttons, and between the box's row and the first button.
     const GAP: i32 = 12;
-    /// The font size and letter spacing of the two big buttons' labels ([`pill`]).
+    /// The font size and letter spacing of the two big buttons' labels (`pill`).
     const BIG: i32 = 14;
-
-    /// The width of `what` as [`text`] draws it, at 96 dots an inch.
-    fn label_width(what: &str, size: i32, bold: bool, spacing: i32) -> i32 {
-        // SAFETY: a screen DC taken and given back here; the font is selected out and deleted.
-        unsafe {
-            let dc = GetDC(std::ptr::null_mut());
-            let font = CreateFontW(-scaled(size), 0, 0, 0, if bold { 700 } else { 400 }, 0, 0, 0, 1, 0, 0, 5, 0, face().as_ptr());
-            let old = SelectObject(dc, font);
-            SetTextCharacterExtra(dc, scaled(spacing));
-            let w = wide(what);
-            let mut extent = SIZE_T { cx: 0, cy: 0 };
-            GetTextExtentPoint32W(dc, w.as_ptr(), w.len() as i32 - 1, &mut extent);
-            SelectObject(dc, old);
-            DeleteObject(font);
-            ReleaseDC(std::ptr::null_mut(), dc);
-            extent.cx * 96 / dpi()
-        }
-    }
 
     /// Play now's (where there is one) and Quit's places (96 dpi; left, top, right, bottom), each as wide as its label and [`PAD`] either side,
     /// right-aligned.
@@ -511,129 +496,6 @@ mod window {
         let boxed = [MARGIN, mid - BOX / 2, MARGIN + BOX, mid + BOX / 2];
         (boxed, [MARGIN, quit[1], quit[0] - GAP, quit[3]])
     }
-    const DT_LEFT: u32 = 0x0;
-    const DT_CENTER: u32 = 0x1;
-    const DT_RIGHT: u32 = 0x2;
-    const DT_VCENTER: u32 = 0x4;
-    const DT_SINGLELINE: u32 = 0x20;
-    const DT_NOPREFIX: u32 = 0x800;
-    const DT_PATH_ELLIPSIS: u32 = 0x4000;
-    const DT_END_ELLIPSIS: u32 = 0x8000;
-
-    /// A colour (sRGB, 0 to 255 each), as in the settings menu (`darner-gpu` `overlay/dfont.rs`).
-    type Rgb = (u8, u8, u8);
-
-    /// The colours of the window. Dark is the F10 settings menu's, copied from
-    /// `overlay/dfont.rs` `theme` (that module is private to `darner-gpu`): keep the two in
-    /// step. Light keeps its two accents and turns the ground and the text round; it follows the
-    /// system's app theme (`darner_hle::modules::theme`, as the game window's title bar does).
-    #[derive(Clone, Copy)]
-    pub(super) struct Theme {
-        /// The box's background, its border, and the bar behind the row picked.
-        pub(super) bg: Rgb,
-        pub(super) border: Rgb,
-        pub(super) row_hi: Rgb,
-        /// The two accents: the bar on top runs from one to the other.
-        pub(super) pink: Rgb,
-        pub(super) cyan: Rgb,
-        /// On and live; notes.
-        pub(super) mint: Rgb,
-        pub(super) amber: Rgb,
-        /// Text, a label beside a value, and what matters less.
-        pub(super) text: Rgb,
-        pub(super) label: Rgb,
-        pub(super) muted: Rgb,
-        /// Text and tick on the accents' gradient.
-        pub(super) on_accent: Rgb,
-        /// What a hovered accent is mixed towards.
-        pub(super) lift: Rgb,
-    }
-
-    pub(super) const DARK: Theme = Theme {
-        bg: (17, 13, 28),
-        border: (58, 43, 82),
-        row_hi: (35, 26, 56),
-        pink: (255, 79, 163),
-        cyan: (92, 235, 255),
-        mint: (92, 255, 184),
-        amber: (255, 184, 92),
-        text: (232, 226, 244),
-        label: (198, 190, 218),
-        muted: (146, 136, 172),
-        on_accent: (17, 13, 28),
-        lift: (232, 226, 244),
-    };
-
-    pub(super) const LIGHT: Theme = Theme {
-        bg: (250, 247, 253),
-        border: (190, 178, 214),
-        row_hi: (232, 225, 245),
-        pink: (255, 79, 163),
-        cyan: (92, 235, 255),
-        mint: (0, 112, 70),
-        amber: (146, 80, 0),
-        text: (28, 21, 46),
-        label: (62, 52, 90),
-        muted: (96, 85, 126),
-        on_accent: (17, 13, 28),
-        lift: (255, 255, 255),
-    };
-
-    /// Whether the window is drawn dark; set from the system's theme when it is made and when
-    /// the system changes it.
-    static DARK_NOW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
-
-    /// The colours now.
-    fn theme() -> &'static Theme {
-        if DARK_NOW.load(Ordering::Relaxed) { &DARK } else { &LIGHT }
-    }
-
-    /// Takes the system's theme: the colours, and the title bar's.
-    ///
-    /// # Safety
-    /// `hwnd` is the window's.
-    unsafe fn follow_system(hwnd: HWND) {
-        let dark = darner_hle::modules::theme::system_is_dark();
-        DARK_NOW.store(dark, Ordering::Relaxed);
-        // SAFETY: the caller's window.
-        unsafe { darner_hle::modules::theme::set_title_dark(hwnd, dark) };
-    }
-
-    /// The settings menu's face (`overlay/dfont.rs` `UI`); GDI takes another where it is missing.
-    const FACE: &str = "Bahnschrift";
-    const FACE_CJK: &str = "Microsoft YaHei UI";
-
-    /// `a` towards `b` by `t` (0 to 1).
-    fn mix(a: Rgb, b: Rgb, t: f32) -> Rgb {
-        let m = |x: u8, y: u8| (f32::from(x) + (f32::from(y) - f32::from(x)) * t).round() as u8;
-        (m(a.0, b.0), m(a.1, b.1), m(a.2, b.2))
-    }
-    /// GDI's COLORREF.
-    fn col((r, g, b): Rgb) -> u32 {
-        u32::from(r) | u32::from(g) << 8 | u32::from(b) << 16
-    }
-
-    /// The face's name, as a wide string.
-    fn face() -> Vec<u16> {
-        wide(if darner_core::i18n::language().starts_with("zh") { FACE_CJK } else { FACE })
-    }
-
-    fn wide(text: &str) -> Vec<u16> {
-        text.encode_utf16().chain(std::iter::once(0)).collect()
-    }
-
-    fn dpi() -> i32 {
-        // SAFETY: a plain query.
-        (unsafe { GetDpiForSystem() } as i32).max(96)
-    }
-
-    fn scaled(v: i32) -> i32 {
-        v * dpi() / 96
-    }
-
-    fn rect(at: [i32; 4]) -> RECT {
-        RECT { left: scaled(at[0]), top: scaled(at[1]), right: scaled(at[2]), bottom: scaled(at[3]) }
-    }
 
     /// The button at a point of the client area (pixels): 1 play now, 2 quit, 8 the "start the game when done" box, 0 none.
     fn button_at(x: i32, y: i32) -> u8 {
@@ -650,93 +512,6 @@ mod window {
         }
     }
 
-    /// # Safety
-    /// `dc` is a device context to draw into.
-    unsafe fn fill(dc: HDC, r: &RECT, colour: Rgb) {
-        // SAFETY: `dc` is valid for the call (the function's contract); the brush is made here, used by FillRect
-        // while alive, and deleted before returning, so no handle leaks or outlives its use. `r` is a live reference.
-        unsafe {
-            let brush = CreateSolidBrush(col(colour));
-            FillRect(dc, r, brush);
-            DeleteObject(brush);
-        }
-    }
-
-    /// `r` from `a` at its left to `b` at its right (a column at a time).
-    ///
-    /// # Safety
-    /// `dc` is a device context to draw into.
-    unsafe fn gradient(dc: HDC, r: &RECT, a: Rgb, b: Rgb) {
-        let w = (r.right - r.left).max(1);
-        for x in 0..w {
-            let t = if w > 1 { x as f32 / (w - 1) as f32 } else { 0.0 };
-            // SAFETY: as the function's.
-            unsafe { fill(dc, &RECT { left: r.left + x, right: r.left + x + 1, ..*r }, mix(a, b, t)) };
-        }
-    }
-
-    /// `draw` with its drawing cut to `r` with round ends (a radius of half its height is a pill).
-    ///
-    /// # Safety
-    /// `dc` is a device context to draw into.
-    unsafe fn rounded(dc: HDC, r: &RECT, radius: i32, draw: impl FnOnce()) {
-        // SAFETY: the region is made, selected and deleted here; `dc` is the caller's.
-        unsafe {
-            let region = CreateRoundRectRgn(r.left, r.top, r.right + 1, r.bottom + 1, radius * 2, radius * 2);
-            SelectClipRgn(dc, region);
-            draw();
-            SelectClipRgn(dc, std::ptr::null_mut());
-            DeleteObject(region);
-        }
-    }
-
-    /// A rounded outline `width` thick, filled with `ground` when given.
-    ///
-    /// # Safety
-    /// `dc` is a device context to draw into.
-    unsafe fn outline(dc: HDC, r: &RECT, radius: i32, colour: Rgb, width: i32, ground: Option<Rgb>) {
-        // SAFETY: the pen and brush are made here, selected out again and deleted; `dc` is the caller's.
-        unsafe {
-            const NULL_BRUSH: i32 = 5;
-            let pen = CreatePen(0, width.max(1), col(colour));
-            let brush = ground.map(|g| CreateSolidBrush(col(g)));
-            let old_pen = SelectObject(dc, pen);
-            let old_brush = SelectObject(dc, brush.unwrap_or_else(|| GetStockObject(NULL_BRUSH)));
-            RoundRect(dc, r.left, r.top, r.right, r.bottom, radius * 2, radius * 2);
-            SelectObject(dc, old_brush);
-            SelectObject(dc, old_pen);
-            DeleteObject(pen);
-            if let Some(brush) = brush {
-                DeleteObject(brush);
-            }
-        }
-    }
-
-    /// A pill with a label, as the menu's buttons: pink to cyan with dark text when `on` (the
-    /// menu's picked button), an outline in `ink` otherwise. `hot`: under the pointer.
-    ///
-    /// # Safety
-    /// `dc` is a device context to draw into.
-    unsafe fn pill(dc: HDC, at: [i32; 4], label: &str, on: bool, hot: bool, ink: Rgb, size: i32) {
-        // SAFETY: only the drawing helpers above, on the caller's `dc`.
-        unsafe {
-            let r = rect(at);
-            let radius = (r.bottom - r.top) / 2;
-            let upper = label.to_uppercase();
-            if on {
-                let lift = if hot { 0.22 } else { 0.0 };
-                let (a, b) = (mix(theme().pink, theme().lift, lift), mix(theme().cyan, theme().lift, lift));
-                rounded(dc, &r, radius, || gradient(dc, &r, a, b));
-                text(dc, &upper, at, size, true, theme().on_accent, DT_CENTER | DT_VCENTER, 1);
-            } else {
-                outline(dc, &r, radius, if hot { theme().text } else { ink }, scaled(2), hot.then_some(theme().row_hi));
-                text(dc, &upper, at, size, true, if hot { theme().text } else { ink }, DT_CENTER | DT_VCENTER, 1);
-            }
-        }
-    }
-
-    /// The "start the game when the preload is done" box and its label.
-    ///
     /// # Safety
     /// `dc` is a device context to draw into.
     unsafe fn check(dc: HDC, on: bool, hot: bool) {
@@ -765,29 +540,6 @@ mod window {
             }
             let label = [box_at[2] + 10, row[1], row[2], row[3]];
             text(dc, super::tr("preload.start_when_done"), label, 13, false, if hot || on { theme().text } else { theme().label }, DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS, 0);
-        }
-    }
-
-    /// # Safety
-    /// `dc` is a device context to draw into.
-    #[allow(clippy::too_many_arguments)]
-    unsafe fn text(dc: HDC, what: &str, at: [i32; 4], size: i32, bold: bool, colour: Rgb, format: u32, spacing: i32) {
-        // SAFETY: `dc` is valid (the function's contract). `face` (NUL-terminated by `wide`) and `w` (the same)
-        // outlive the CreateFontW and DrawTextW calls that read them; length -1 tells DrawTextW to stop at the NUL.
-        // `r` is a local RECT, writable for DrawTextW. The font is selected out (`old` restored) before DeleteObject,
-        // and the text colour and character extra are reset or left only on the caller's `dc`.
-        unsafe {
-            let face = face();
-            let font = CreateFontW(-scaled(size), 0, 0, 0, if bold { 700 } else { 400 }, 0, 0, 0, 1, 0, 0, 5, 0, face.as_ptr());
-            let old = SelectObject(dc, font);
-            SetTextColor(dc, col(colour));
-            SetTextCharacterExtra(dc, scaled(spacing));
-            let mut r = rect(at);
-            let w = wide(what);
-            DrawTextW(dc, w.as_ptr(), -1, &mut r, format | DT_SINGLELINE | DT_NOPREFIX);
-            SetTextCharacterExtra(dc, 0);
-            SelectObject(dc, old);
-            DeleteObject(font);
         }
     }
 
@@ -976,7 +728,7 @@ mod window {
             AdjustWindowRect(&mut r, style, 0);
             let (w, h) = (r.right - r.left, r.bottom - r.top);
             let (x, y) = ((GetSystemMetrics(SM_CXSCREEN) - w) / 2, (GetSystemMetrics(SM_CYSCREEN) - h) / 2);
-            let title = wide(&format!("Darner {}", crate::header::build_name()));
+            let title = wide("Grand Theft Auto VI");
             let hwnd = CreateWindowExW(
                 0,
                 class.as_ptr(),

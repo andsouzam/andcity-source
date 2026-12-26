@@ -77,8 +77,13 @@ pub(crate) fn console_is_ours() -> bool {
     false
 }
 
-/// Says `text` and, in a console of its own, waits for Enter before the window closes.
+/// Says `text` cleanly: shows an AndCity-styled error window when launched without a console,
+/// or prints to stderr and waits for Enter in a standalone terminal.
 pub(crate) fn say_and_hold(text: &str) {
+    if crate::dialog::can_show_window() {
+        crate::dialog::show_message("Grand Theft Auto VI", text, &tr("dialog.ok"), true);
+        return;
+    }
     eprintln!("{text}");
     if console_is_ours() {
         eprintln!("{}", tr("start.press_enter_to_close"));

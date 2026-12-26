@@ -14,6 +14,7 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 pub(crate) mod file_reads;
@@ -152,9 +153,85 @@ pub(crate) fn unlocker() -> Option<PathBuf> {
 }
 
 static UNLOCKER: AtomicBool = AtomicBool::new(false);
+static HOMESTEAD_LOADED: AtomicBool = AtomicBool::new(false);
+static HOMESTEAD_PENDING: AtomicBool = AtomicBool::new(false);
+static HOMESTEAD_SETTINGS: OnceLock<PathBuf> = OnceLock::new();
 
 pub(crate) fn unlocker_loaded() -> bool {
     UNLOCKER.load(Relaxed)
+}
+
+/// Whether `homestead.dll` was loaded in this session.
+pub(crate) fn homestead_loaded() -> bool {
+    HOMESTEAD_LOADED.load(Relaxed)
+}
+
+/// Parses the custom Virtual Key code from `homestead-settings.tsv` (line 2, 5th tab column),
+/// defaulting to `VK_H` (`0x48` / `72`).
+fn parse_homestead_vk(text: &str) -> u16 {
+    const VK_H: u16 = 0x48;
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let cols: Vec<&str> = line.split('\t').collect();
+        if cols.len() >= 5
+            && let Ok(vk) = cols[4].trim().parse::<u16>()
+            && (1..=0xFE).contains(&vk)
+        {
+            return vk;
+        }
+    }
+    VK_H
+}
+
+pub(crate) fn homestead_hotkey() -> u16 {
+    let Some(path) = HOMESTEAD_SETTINGS.get() else {
+        return 0x48;
+    };
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return 0x48;
+    };
+    parse_homestead_vk(&text)
+}
+
+/// Triggers Homestead from the in-game menu by releasing the keystroke cleanly after the overlay
+/// closes (~110 ms), sparing controller users from holding L3 + R3.
+pub(crate) fn trigger_homestead() {
+    if !homestead_loaded() || HOMESTEAD_PENDING.swap(true, std::sync::atomic::Ordering::AcqRel) {
+        return;
+    }
+    let vk = homestead_hotkey();
+    let spawned = std::thread::Builder::new().name("homestead-open".into()).spawn(move || {
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+                INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, MapVirtualKeyW, SendInput,
+            };
+            std::thread::sleep(std::time::Duration::from_millis(110));
+            let scan = unsafe { MapVirtualKeyW(u32::from(vk), MAPVK_VK_TO_VSC) } as u16;
+            let make_key = |flags: u32| INPUT {
+                r#type: INPUT_KEYBOARD,
+                Anonymous: INPUT_0 {
+                    ki: KEYBDINPUT { wVk: vk, wScan: scan, dwFlags: flags, time: 0, dwExtraInfo: 0 },
+                },
+            };
+            let down = [make_key(0)];
+            let up = [make_key(KEYEVENTF_KEYUP)];
+            unsafe {
+                SendInput(1, down.as_ptr(), size_of::<INPUT>() as i32);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(85));
+            unsafe {
+                SendInput(1, up.as_ptr(), size_of::<INPUT>() as i32);
+            }
+        }
+        HOMESTEAD_PENDING.store(false, std::sync::atomic::Ordering::Release);
+    });
+    if spawned.is_err() {
+        HOMESTEAD_PENDING.store(false, std::sync::atomic::Ordering::Release);
+    }
 }
 
 /// Loads it. It has to be there before Streamline, and without Streamline it lets no frame generation through.
@@ -232,6 +309,12 @@ pub fn load_mods() {
     load_folders(folders, load_library, |event| match event {
         ModEvent::Loaded(dll) => {
             let name = file_stem(&dll);
+            if name.eq_ignore_ascii_case("homestead") {
+                HOMESTEAD_LOADED.store(true, Relaxed);
+                if let Some(dir) = dll.parent() {
+                    let _ = HOMESTEAD_SETTINGS.set(dir.join("Homestead").join("homestead-settings.tsv"));
+                }
+            }
             tracing::info!(mod_name = %name, path = %dll.display(), "mod loaded");
         }
         ModEvent::Failed(dll, code) => {
@@ -311,5 +394,14 @@ mod tests {
             events,
             vec![ModEvent::Failed("m/ViceHook.dll".into(), 126), ModEvent::Loaded("m/x.asi".into())]
         );
+    }
+
+    #[test]
+    fn parses_homestead_vk_from_settings_or_defaults_to_vk_h() {
+        let sample = "# homestead settings 2\n100\t100\t6\t6144\t72\n00000f0a\t1\n# end\n";
+        assert_eq!(super::parse_homestead_vk(sample), 0x48);
+        let custom = "# homestead settings 2\n100\t100\t6\t6144\t116\n# end\n";
+        assert_eq!(super::parse_homestead_vk(custom), 116);
+        assert_eq!(super::parse_homestead_vk("bad\n"), 0x48);
     }
 }

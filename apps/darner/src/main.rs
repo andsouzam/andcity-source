@@ -5,6 +5,7 @@
 
 mod agility;
 mod bare_start;
+mod dialog;
 mod packed;
 mod header;
 mod inspect;
@@ -23,6 +24,7 @@ mod shader;
 mod shader_prints;
 mod title;
 mod title_shaders;
+mod ui_theme;
 mod ziplogs;
 
 use std::path::PathBuf;
@@ -270,8 +272,10 @@ fn main() -> Result<()> {
         && (bare || e.is::<NotStarted>())
     {
         bare_start::say_and_hold(&format!("{e:#}"));
-        // (The play log gets what is said a moment after the console.)
-        std::thread::sleep(std::time::Duration::from_millis(300));
+        // (The play log gets what is said a moment after the console, when active.)
+        if play_log::enabled() {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+        }
         std::process::exit(1);
     }
     result
@@ -322,13 +326,16 @@ fn start(args: Vec<std::ffi::OsString>) -> Result<()> {
     let folder_lines = if asks_help { Vec::new() } else { unsafe { darner_core::folders::apply() } };
     let cli = Cli::parse_from(args);
     let played = cli.command.plays();
-    // A game run's console output also goes to logs\darner-play-*.log (SAFETY: no other thread yet).
-    let play_log = played.is_some().then(|| unsafe { play_log::start() });
+    let logs_on = play_log::enabled();
+    // A game run's log recording is opt-in (set ANDCITY_LOGS=1 or pass GTAVI.exe --logs).
+    let play_log = (played.is_some() && logs_on).then(|| unsafe { play_log::start() });
     if let Some(lang) = &cli.lang {
         // SAFETY: as above. (The game's program reads it there.)
         unsafe { std::env::set_var(darner_core::i18n::LANGUAGE, lang) };
     }
-    darner_core::logging::init();
+    if logs_on || played.is_none() {
+        darner_core::logging::init();
+    }
     match &play_log {
         Some(Ok(log)) => println!("log            {}", log.display()),
         Some(Err(why)) => println!("log            no play log: {why}"),

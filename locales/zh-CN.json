@@ -2399,6 +2399,14 @@
         "look.import_save.external_files": "{0} files · backup + achievements",
         "look.import_save.external_again": "Press again to import from {0} (auto backup + achievements) and restart.",
         "look.import_save.external_done": "Imported save from {0} ({1} file(s), {2} achievement(s)).",
-        "look.import_save.external_none": "No saves found in VODKA, larp-more-better, or ZIP files in Saves."
+        "look.import_save.external_none": "No saves found in VODKA, larp-more-better, or ZIP files in Saves.",
+        "dialog.yes": "是",
+        "dialog.no": "否",
+        "dialog.ok": "确定",
+        "look.section.mods": "Mods & Properties",
+        "look.homestead.label": "Open Homestead",
+        "look.homestead.value": "Open",
+        "look.homestead.about": "Opens the Homestead property and decorating menu directly (instead of holding L3 + R3 on a controller or pressing H on keyboard). Use on foot in free roam from the quick menu (View + Menu on controller, or F1/F10).",
+        "look.homestead.pause_note": "Exit Pause and open this menu in free roam on foot (View + Menu on controller, or F1) to launch Homestead right away."
     }
 }
