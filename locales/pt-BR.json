@@ -2389,6 +2389,12 @@
         "map.target.waypoint": "Marcador do jogo",
         "map.teleport.pick": "Clique no mapa ou lista",
         "map.value.gps_follow": "Seguindo jogador",
-        "map.value.gps_free": "Movimento livre"
+        "map.value.gps_free": "Movimento livre",
+        "achievements.pause_import_entry": "Importar saves (VODKA / LMB)",
+        "look.import_save.external_source": "Importar save ({0})",
+        "look.import_save.external_files": "{0} arquivos · backup + conquistas",
+        "look.import_save.external_again": "Pressione de novo para importar de {0} (backup + conquistas) e reiniciar.",
+        "look.import_save.external_done": "Save importado de {0} ({1} arquivo(s), {2} conquista(s)).",
+        "look.import_save.external_none": "Nenhum save encontrado em VODKA, larp-more-better ou ZIP em Saves."
     }
 }

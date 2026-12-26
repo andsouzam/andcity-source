@@ -28,6 +28,8 @@ pub(super) struct Place {
     pub(super) shortcut: Option<dmenu::Hit>,
     studio: studio::Studio,
     pub(super) expert: bool,
+    /// Fullscreen integrated pause menu presentation (`Pause > Menu AndCity`).
+    pub(super) fullscreen: bool,
     /// A bar menu (Profile, or the save button's chevron) opened from the simple view's
     /// footer: it is drawn over the footer, and closing it gives the footer its focus back.
     footer_menu: bool,
@@ -3019,6 +3021,7 @@ struct View {
     /// The box as a column down the left edge (`dmenu::MenuView::dock`), or the right.
     dock: bool,
     dock_right: bool,
+    fullscreen: bool,
     /// The text's own scale (letters and button prompts, not the layout).
     text: f32,
     words: Words,
@@ -3870,7 +3873,7 @@ fn view(s: &State) -> View {
         kinds,
         shortcut: s.menu.look.shortcut,
         phase: s.menu.look.studio.phase,
-        preview: !s.menu.look.expert && !studio::active(s) && !super::tools::list_open()
+        preview: !s.menu.look.fullscreen && !s.menu.look.expert && !studio::active(s) && !super::tools::list_open()
             && s.menu.look.choosing.is_none() && matches!(subject,Some(Item::Opt(o)) if matches!(s.opts[o].when(s.live),When::Now|When::Reset)),
         scale: s.menu.look.studio.scale.max(1),
         graph: if s.menu.look.expert && menu_graphs(s) {s.menu.look.studio.graph.clone()}else{vec![]},
@@ -3925,8 +3928,9 @@ fn view(s: &State) -> View {
         editing: s.menu.look.editing,
         ask_reset: s.menu.look.ask_reset || s.menu.look.ask_tempt,
         see: menu::see(s),
-        dock: matches!(menu_layout(s).as_str(), "left" | "right"),
+        dock: !s.menu.look.fullscreen && matches!(menu_layout(s).as_str(), "left" | "right"),
         dock_right: menu_layout(s) == "right",
+        fullscreen: s.menu.look.fullscreen,
         text: text_size(s).2,
         words: Words {
             buttons: [
@@ -4159,11 +4163,15 @@ fn with_size(s: &State, opt: &super::Opt, pick: Option<usize>, text: String) -> 
 /// The size [`show`] first paints the menu at, to learn whether it can be painted.
 const PROBE: (u32, u32) = (1280, 720);
 
-/// Opens the menu where it was (the pause menu's Darner menu entry,
-/// `crate::panels::f1::base::achievements::pause`).
+/// Opens the menu in fullscreen integrated mode (from Pause Menu).
 pub(super) fn open_from_pause(s: &mut State) {
     menu::open_now(s);
-    if crate::panels::take_open_on_map() {
+    s.menu.look.fullscreen = true;
+    if crate::panels::take_open_import() {
+        super::tools::open_import(s);
+        settle_top(s);
+        show(s);
+    } else if crate::panels::take_open_on_map() {
         open_map_tab(s);
     } else {
         settle_top(s);
@@ -4195,7 +4203,7 @@ pub(super) fn on_map_tab(s: &State) -> bool {
 pub(super) fn show(s: &State) -> bool {
     /// The layout last tried and when: it is tried again when it changes, else once a second. Tried
     /// at every step it was a second painting, on the thread that reads the keys.
-    static TRIED: std::sync::Mutex<Option<((bool, u32, u32), std::time::Instant)>> = std::sync::Mutex::new(None);
+    static TRIED: std::sync::Mutex<Option<((bool, bool, u32, u32), std::time::Instant)>> = std::sync::Mutex::new(None);
     if s.opts.is_empty() {
         return false;
     }
@@ -4204,7 +4212,7 @@ pub(super) fn show(s: &State) -> bool {
     // smallest picture Darner's box is laid out for (below 200 lines it is not
     // painted, so a smaller try would always fall back to the classic panel).
     // `fits`, not `paint`: the trial must not move where clicks land.
-    let layout = (v.dock, v.scale, v.text.to_bits());
+    let layout = (v.dock, v.fullscreen, v.scale, v.text.to_bits());
     let mut tried = TRIED.lock().unwrap_or_else(|e| e.into_inner());
     if !tried.is_some_and(|(was, at)| was == layout && at.elapsed() < std::time::Duration::from_secs(1)) {
         *tried = None;
@@ -4288,7 +4296,7 @@ fn darner_view(v: &View) -> dmenu::MenuView {
         tools_key: if v.playstation { "Create" } else if v.pad { "View" } else { "T" },
         tools_label: if v.pad { "Expert mode" } else { "Tools" },
         shortcut:v.shortcut,phase:v.phase,preview:v.preview,
-        scale: if v.scale<80 {100}else{v.scale},graph:v.graph.clone(),compact:v.compact,dock:v.dock,dock_right:v.dock_right,
+        scale: if v.scale<80 {100}else{v.scale},graph:v.graph.clone(),compact:v.compact,dock:v.dock && !v.fullscreen,dock_right:v.dock_right,fullscreen:v.fullscreen,
         expert: v.expert,
         expert_label: t("look.simple.expert").to_owned(),
         optimize_label: t("look.simple.optimize").to_owned(),

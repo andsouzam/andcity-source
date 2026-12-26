@@ -220,6 +220,8 @@ pub struct MenuView {
     pub dock: bool,
     /// The column against the right edge instead.
     pub dock_right: bool,
+    /// Fullscreen integrated mode (`Pause > Menu AndCity`), filling the whole viewport `[0, 0]..[W, H]`.
+    pub fullscreen: bool,
     pub shortcut: Option<Hit>,
     pub expert: bool,
     pub expert_label: String,
@@ -328,10 +330,11 @@ const DOCK_W: f32 = 560.0;
 /// How far the column's search row moves the tabs and the list down.
 const DOCK_SEARCH: f32 = 40.0;
 
-/// Where the box's parts sit, in units: the middle box (the constants above) or the column.
+/// Where the box's parts sit, in units: the middle box (the constants above), column, or fullscreen.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Geo {
     dock: bool,
+    fullscreen: bool,
     w: f32,
     h: f32,
     list_right: f32,
@@ -353,6 +356,7 @@ impl Geo {
     fn boxed() -> Self {
         Geo {
             dock: false,
+            fullscreen: false,
             w: BOX_W,
             h: BOX_H,
             list_right: LIST_RIGHT,
@@ -365,6 +369,38 @@ impl Geo {
             about_top: 140.0,
             foot_line: FOOT_LINE,
             foot_text: FOOT_TEXT,
+            shift: 0.0,
+        }
+    }
+
+    /// Fullscreen viewport layout filling `[0, 0]..[out_w_u, out_h_u]`.
+    fn fullscreen(out_w_u: f32, out_h_u: f32) -> Self {
+        let w = out_w_u.max(BOX_W);
+        let h = out_h_u.max(BOX_H);
+        let foot_line = h - 48.0;
+        let foot_text = h - 24.0;
+        let bar_top = h - 102.0;
+        let menus_top = bar_top;
+        let list_top = LIST_TOP;
+        let list_right = (w * 0.62).clamp(LIST_RIGHT, (w - 420.0).max(LIST_RIGHT));
+        let about_left = list_right + 40.0;
+        let rows_over_bar = ((bar_top - 12.0 - list_top) / ROW_H).floor().max(ROWS_OVER_BAR as f32) as usize;
+        let rows = ((foot_line - 12.0 - list_top) / ROW_H).floor().max(ROWS as f32) as usize;
+        Geo {
+            dock: false,
+            fullscreen: true,
+            w,
+            h,
+            list_right,
+            list_top,
+            rows,
+            rows_over_bar,
+            bar_top,
+            menus_top,
+            about_left,
+            about_top: 140.0,
+            foot_line,
+            foot_text,
             shift: 0.0,
         }
     }
@@ -384,6 +420,7 @@ impl Geo {
         let rows = ((room * 0.55 / ROW_H).floor() as usize).max(4);
         Geo {
             dock: true,
+            fullscreen: false,
             w: DOCK_W,
             h,
             list_right: DOCK_W - 40.0,
@@ -950,15 +987,32 @@ fn draw_menu(c: &mut Canvas, menu: &BarMenu, places: &BarPlaces, text: f32, k: f
 
 /// The box's picture for a picture `height` lines high: its size and the canvas.
 fn render(v: &MenuView, height: u32) -> Option<(Canvas, Hits)> {
-    render_in(v, height, height, None)
+    render_in(v, height, BOX_W as u32, height, false)
 }
 
-/// [`render`] on an output `out_h` pixels high (the column takes its whole height).
-fn render_in(v: &MenuView, height: u32, out_h: u32, out_size: Option<(u32, u32)>) -> Option<(Canvas, Hits)> {
-    let (k, width, box_h) = layout(height);
-    let g = if v.dock { Geo::docked(out_h as f32 / k) } else { Geo::boxed() };
-    DOCK_ROWS.store(if g.dock { g.rows } else { 0 }, std::sync::atomic::Ordering::Relaxed);
-    let (width, box_h) = if g.dock { ((g.w * k).round() as u32, out_h.max(1)) } else { (width, box_h) };
+/// [`render`] on an output `out_w` x `out_h` pixels high (column or fullscreen take viewport dimensions).
+fn render_in(v: &MenuView, height: u32, out_w: u32, out_h: u32, publish_map: bool) -> Option<(Canvas, Hits)> {
+    let base = layout(height);
+    let (k, g, width, box_h) = if v.fullscreen {
+        let k = base
+            .0
+            .min(out_w.max(1) as f32 / BOX_W)
+            .min(out_h.max(1) as f32 / BOX_H)
+            .max(0.25);
+        let g = Geo::fullscreen(out_w.max(1) as f32 / k, out_h.max(1) as f32 / k);
+        DOCK_ROWS.store(0, std::sync::atomic::Ordering::Relaxed);
+        (k, g, out_w.max(1), out_h.max(1))
+    } else if v.dock {
+        let k = base.0;
+        let g = Geo::docked(out_h as f32 / k);
+        DOCK_ROWS.store(g.rows, std::sync::atomic::Ordering::Relaxed);
+        (k, g, (g.w * k).round() as u32, out_h.max(1))
+    } else {
+        let (k, width, box_h) = base;
+        DOCK_ROWS.store(0, std::sync::atomic::Ordering::Relaxed);
+        (k, Geo::boxed(), width, box_h)
+    };
+    let out_size = publish_map.then_some((out_w, out_h));
     let rect = |x0: f32, y0: f32, x1: f32, y1: f32| {
         [
             (x0 * k).round().max(0.0) as u32,
@@ -1969,11 +2023,11 @@ fn render_in(v: &MenuView, height: u32, out_h: u32, out_size: Option<(u32, u32)>
         }
         let (x0, x1) = at(490., 680., 380., w - 24.);
         buttons.push((Hit::More, x0, x1, "More actions".to_owned(), t1));
-        let (x0, x1) = at(700., 830., 24., 160.);
+        let (x0, x1) = at(w - 480., w - 350., 24., 160.);
         buttons.push((Hit::Bar(BarSpot::Close), x0, x1, "Close".to_owned(), t2));
-        let (x0, x1) = at(840., 1098., 170., w - 78.);
+        let (x0, x1) = at(w - 340., w - 82., 170., w - 78.);
         buttons.push((Hit::Bar(BarSpot::Save), x0, x1, "Save changes".to_owned(), t2));
-        let (x0, x1) = at(1102., 1152., w - 74., w - 24.);
+        let (x0, x1) = at(w - 78., w - 28., w - 74., w - 24.);
         buttons.push((Hit::Bar(BarSpot::SaveMore), x0, x1, String::new(), t2));
         let open_from = bar.open.as_ref().map(|m| m.from);
         for (target, x0, x1, label, top) in &buttons {
@@ -2167,9 +2221,10 @@ fn ground(r: u8, g: u8, b: u8) -> bool {
 /// its size and RGBA pixels, the ground `v.see` percent see-through; none if it does not fit.
 /// Where its parts are is kept for clicks ([`hit_at`]).
 pub fn paint(v: &MenuView, width: u32, height: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
-    let side = if !v.dock { 0 } else if v.dock_right { 2 } else { 1 };
+    let side = if v.fullscreen || !v.dock { 0 } else if v.dock_right { 2 } else { 1 };
     super::MENU_DOCK.store(side, std::sync::atomic::Ordering::Relaxed);
-    let (picture, hits) = paint_scaled(v, (width, height), height.saturating_mul(v.scale) / 100, true)?;
+    let scale = if v.fullscreen { height.max(1) } else { height.saturating_mul(v.scale) / 100 };
+    let (picture, hits) = paint_scaled(v, (width, height), scale, true)?;
     keep_places(hits);
     Some(picture)
 }
@@ -2179,7 +2234,8 @@ pub fn paint(v: &MenuView, width: u32, height: u32) -> Option<(u32, u32, Vec<[u8
 /// parts' places as they are: a click is tested against the box on screen, and a trial
 /// at another size in between made the box's rows and tabs jump under the mouse.
 pub fn fits(v: &MenuView, width: u32, height: u32) -> bool {
-    paint_scaled(v, (width, height), height.saturating_mul(v.scale) / 100, false).is_some()
+    let scale = if v.fullscreen { height.max(1) } else { height.saturating_mul(v.scale) / 100 };
+    paint_scaled(v, (width, height), scale, false).is_some()
 }
 
 /// [`paint`], the box laid out as for a picture `scale` lines high, with where its parts are.
@@ -2189,8 +2245,8 @@ fn paint_scaled(
     scale: u32,
     publish_map: bool,
 ) -> Option<((u32, u32, Vec<[u8; 4]>), Hits)> {
-    let (c, mut hits) = render_in(v, scale, height, publish_map.then_some((width, height)))?;
-    if c.width > width.max(1) || c.height > height.max(1) {
+    let (c, mut hits) = render_in(v, scale, width, height, publish_map)?;
+    if !v.fullscreen && (c.width > width.max(1) || c.height > height.max(1)) {
         // A picture smaller than the box (a small window): the box at the scale it fits.
         let fits = (scale as f32 * width as f32 / c.width as f32)
             .min(scale as f32 * height as f32 / c.height as f32) as u32;
@@ -2199,7 +2255,7 @@ fn paint_scaled(
         }
         return paint_scaled(v, (width, height), fits, publish_map);
     }
-    let ground_alpha = ((100 - u32::from(v.see.min(100))) * 255 / 100) as u8;
+    let ground_alpha = if v.fullscreen { 0xFF } else { ((100 - u32::from(v.see.min(100))) * 255 / 100) as u8 };
     let mut px = c.rgba(theme::BG, 0xFF);
     if ground_alpha < 0xFF {
         let map_r = hits.map;
@@ -2222,7 +2278,7 @@ fn paint_scaled(
             for pixel in &mut px[offset+x as usize..offset+right.min(c.width) as usize]{pixel[3]=0;}
         }
     }
-    let r=(c.width/100).min(c.height/2);
+    let r = if v.fullscreen { 0 } else { (c.width / 100).min(c.height / 2) };
     for y in 0..r {
         for x in 0..r {
             if (r-x).pow(2)+(r-y).pow(2)>r*r {
@@ -2236,4 +2292,89 @@ fn paint_scaled(
     hits.output = (width, height);
     hits.at = super::middle_at((c.width, c.height), (width, height));
     Some(((c.width, c.height, px), hits))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fullscreen_geo_and_paint_fill_viewport_opaquely() {
+        let g = Geo::fullscreen(2560.0, 1080.0);
+        assert!(g.fullscreen && !g.dock);
+        assert_eq!((g.w, g.h), (2560.0, 1080.0));
+        assert!(g.list_right >= LIST_RIGHT && g.list_right <= 2560.0 - 420.0);
+        assert_eq!(g.about_left, g.list_right + 40.0);
+        assert!(g.rows_over_bar >= ROWS_OVER_BAR && g.rows >= ROWS);
+
+        let v = MenuView {
+            tools_key: "T",
+            tools_label: "Tools",
+            scale: 100,
+            phase: 0,
+            preview: false,
+            graph: Vec::new(),
+            compact: false,
+            dock: false,
+            dock_right: false,
+            fullscreen: true,
+            shortcut: None,
+            expert: false,
+            expert_label: String::from("Expert"),
+            optimize_label: String::from("Optimize"),
+            presets: None,
+            title: String::from("ANDCITY"),
+            hint: String::from("Esc Close"),
+            tabs: vec![String::from("Display"), String::from("Graphics")],
+            tab: 0,
+            hover_tab: None,
+            top: Some((0, false)),
+            rows: vec![MenuRow::Setting {
+                label: String::from("Row"),
+                value: String::from("On"),
+                tone: Tone::On,
+                toggle: Some(true),
+                place: None,
+                pending: false,
+                dim: false,
+                tags: Vec::new(),
+                kind: RowKind::Plain,
+            }],
+            picked: 0,
+            about_title: String::from("Row"),
+            about: String::from("Fullscreen test row"),
+            values: vec![(String::from("On"), true)],
+            choosing: None,
+            notes: Vec::new(),
+            note: String::new(),
+            build: String::from("AndCity"),
+            question: None,
+            text_box: None,
+            see: 45,
+            text: 1.0,
+            quick: 0,
+            search: None,
+            search_hint: String::from("Filter"),
+            live: None,
+            waiting: None,
+            prev_key: String::from("Q"),
+            next_key: String::from("E"),
+            editing: false,
+            bar: None,
+            map: None,
+        };
+
+        let (w, h, px) = paint(&v, 1920, 1080).expect("fullscreen menu paints");
+        assert_eq!((w, h), (1920, 1080));
+        assert_eq!(px.len(), 1920 * 1080);
+        // Square corners and fully opaque ground even when `see` > 0.
+        assert_eq!(px[0][3], 255);
+        assert_eq!(px[1919][3], 255);
+        assert_eq!(px[(1080 - 1) * 1920][3], 255);
+        assert!(px.iter().all(|p| p[3] == 255));
+
+        let ((_, _, _), hits) = paint_scaled(&v, (1920, 1080), 1080, false).expect("scaled");
+        assert_eq!(hits.output, (1920, 1080));
+        assert_eq!(hits.at, (0, 0));
+    }
 }

@@ -97,6 +97,7 @@ pub(crate) fn is_open() -> bool {
 
 /// Opens it over the pause menu, which the pads and keys then no longer reach.
 pub(super) fn open() {
+    crate::achievements::sync_now();
     if !crate::panels::there_are_any() {
         return;
     }

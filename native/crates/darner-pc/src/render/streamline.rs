@@ -344,6 +344,8 @@ const RETIRED: u8 = 4;
 static PHASE: AtomicU8 = AtomicU8::new(OUT);
 /// Why it is not Streamline that makes the pictures.
 static WHY: Mutex<String> = Mutex::new(String::new());
+/// The player chose Streamline by name for this start.
+static NAMED: AtomicBool = AtomicBool::new(false);
 
 fn phase() -> u8 {
     PHASE.load(Acquire)
@@ -667,6 +669,7 @@ pub(super) fn before_device(card: &DXGI_ADAPTER_DESC1, name: &str) {
         warp: super::warp::meant(),
         unfinished: held(&TRIES).as_ref().is_some_and(|t| t.1.too_many()),
     };
+    NAMED.store(start.wish == Wish::Streamline, Relaxed);
     if let Some(why) = stays_out(&start) {
         return out(why);
     }

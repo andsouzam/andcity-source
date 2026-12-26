@@ -4,6 +4,7 @@
 pub mod logs;
 pub mod profiles;
 pub mod save_share;
+pub mod saves_import;
 pub mod zip;
 
 use std::path::{Path, PathBuf};

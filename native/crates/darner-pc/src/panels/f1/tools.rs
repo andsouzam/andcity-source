@@ -139,10 +139,15 @@ pub(super) fn set_folder(s: &mut State, cache: bool, value: &str) {
 
 // ---------------------------------------------------------------- the lists
 
+pub(super) enum ImportEntry {
+    External(crate::player::saves_import::SaveSource),
+    Zip(String),
+}
+
 /// A list shown in place of the tab's rows: IMPORT SAVE's saves, or what AUTO-DETECT changed.
 pub(super) enum List {
-    /// The saves in `Saves`, then BACK; Enter twice on one imports it.
-    Import { names: Vec<String>, at: usize, armed: bool },
+    /// External VODKA / larp-more-better / Darner save sources plus `Saves/*.zip`, then BACK; Enter twice on one imports it.
+    Import { items: Vec<ImportEntry>, at: usize, armed: bool },
     Auto(AutoDone),
     /// KEYBIND PRESETS (`super::keybinds`).
     Keybinds(super::keybinds::Page),
@@ -201,17 +206,32 @@ pub(super) struct ListView {
 pub(super) fn list_view(s: &State) -> Option<ListView> {
     let guard = list();
     match guard.as_ref()? {
-        List::Import { names, at, .. } => {
-            let mut rows: Vec<(String, String)> = names.iter().map(|n| (n.clone(), String::new())).collect();
-            if names.is_empty() {
-                rows.push((t("look.import_save.none").to_owned(), String::new()));
+        List::Import { items, at, .. } => {
+            let mut rows: Vec<(String, String)> = items
+                .iter()
+                .map(|item| match item {
+                    ImportEntry::External(src) => (
+                        crate::panels::f1::base::core::i18n::format(
+                            "look.import_save.external_source",
+                            &[&src.source_label],
+                        ),
+                        crate::panels::f1::base::core::i18n::format(
+                            "look.import_save.external_files",
+                            &[&src.file_count],
+                        ),
+                    ),
+                    ImportEntry::Zip(n) => (n.clone(), "ZIP".to_owned()),
+                })
+                .collect();
+            if items.is_empty() {
+                rows.push((t("look.import_save.external_none").to_owned(), String::new()));
             }
             let back = rows.len();
             rows.push((t("look.list.back").to_owned(), String::new()));
             Some(ListView {
                 title: t("look.import_save.title").to_owned(),
                 rows,
-                picked: if names.is_empty() { back } else { *at },
+                picked: if items.is_empty() { back } else { *at },
                 about_title: t("look.import_save.title").to_owned(),
                 about: t("look.import_save.pick_about").to_owned(),
             })
@@ -271,9 +291,9 @@ pub(super) fn list_act(s: &mut State, act: u32) {
     }
     match open {
         List::Keybinds(_) => {}
-        List::Import { names, at, armed } => {
-            let n = names.len() + 1;
-            if names.is_empty() {
+        List::Import { items, at, armed } => {
+            let n = items.len() + 1;
+            if items.is_empty() {
                 if act & CONFIRM != 0 {
                     *guard = None;
                 }
@@ -283,16 +303,35 @@ pub(super) fn list_act(s: &mut State, act: u32) {
                 *at = step(*at, n);
                 *armed = false;
             } else if act & CONFIRM != 0 {
-                if *at == names.len() {
+                if *at == items.len() {
                     *guard = None;
                 } else if !*armed {
                     *armed = true;
-                    say(s, t("look.import_save.again"));
+                    match &items[*at] {
+                        ImportEntry::External(src) => say(
+                            s,
+                            crate::panels::f1::base::core::i18n::format(
+                                "look.import_save.external_again",
+                                &[&src.source_label],
+                            ),
+                        ),
+                        ImportEntry::Zip(_) => say(s, t("look.import_save.again")),
+                    }
                 } else {
-                    let name = names[*at].clone();
-                    *armed = false;
-                    drop(guard);
-                    import_save(s, &name);
+                    match &items[*at] {
+                        ImportEntry::External(src) => {
+                            let src = src.clone();
+                            *armed = false;
+                            drop(guard);
+                            import_external_save(s, &src);
+                        }
+                        ImportEntry::Zip(name) => {
+                            let name = name.clone();
+                            *armed = false;
+                            drop(guard);
+                            import_save(s, &name);
+                        }
+                    }
                 }
             }
         }
@@ -390,18 +429,57 @@ pub(super) fn export_save(s: &mut State) {
     }
 }
 
-/// IMPORT SAVE: the list of the saves in `Saves`, newest first.
-pub(super) fn open_import(s: &mut State) {
-    let Some(share) = crate::panels::f1::base::save_share::share() else {
-        say(s, t("look.save_folders_unknown"));
-        return;
-    };
-    *list() = Some(List::Import { names: crate::panels::f1::base::save_share::exports(&share), at: 0, armed: false });
+/// IMPORT SAVE: detected VODKA / larp-more-better / Darner saves plus zips in `Saves`, newest first.
+pub(super) fn open_import(_s: &mut State) {
+    let exclude = crate::panels::f1::base::save_share::data();
+    let mut items: Vec<ImportEntry> = crate::player::saves_import::discover_save_sources(exclude.as_deref())
+        .into_iter()
+        .map(ImportEntry::External)
+        .collect();
+    if let Some(share) = crate::panels::f1::base::save_share::share() {
+        for name in crate::panels::f1::base::save_share::exports(&share) {
+            items.push(ImportEntry::Zip(name));
+        }
+    }
+    *list() = Some(List::Import { items, at: 0, armed: false });
 }
 
 /// KEYBIND PRESETS: the list of the presets in `<Darner folder>\keybinds`.
 pub(super) fn open_keybinds() {
     *list() = Some(List::Keybinds(super::keybinds::Page::open()));
+}
+
+/// Copies an external VODKA / larp-more-better / Darner save source safely (with automatic backup +
+/// achievement sync) into the active profile and restarts the game so storage reloads cleanly.
+fn import_external_save(s: &mut State, src: &crate::player::saves_import::SaveSource) {
+    let Some(data) = crate::panels::f1::base::save_share::data() else {
+        say(s, t("look.save_folders_unknown"));
+        return;
+    };
+    match crate::player::saves_import::import_from_source(src, &data) {
+        Ok(summary) => {
+            tracing::info!(
+                source = %summary.source_label,
+                files = summary.files_copied,
+                achievements = summary.synced_achievements,
+                "settings       menu: imported external saves cleanly"
+            );
+            say(
+                s,
+                crate::panels::f1::base::core::i18n::format(
+                    "look.import_save.external_done",
+                    &[&summary.source_label, &summary.files_copied, &summary.synced_achievements],
+                ),
+            );
+            if !super::extra::restart() {
+                say(s, t("look.import_save.restart_failed"));
+            }
+        }
+        Err(e) => {
+            tracing::warn!("settings       menu: external save import failed ({e})");
+            say(s, format!("Falha ao importar de {}: {e}", src.source_label));
+        }
+    }
 }
 
 /// Stages the save `name` to be put in place at the next start, and starts the game again.

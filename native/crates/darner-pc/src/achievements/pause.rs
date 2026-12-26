@@ -15,7 +15,7 @@ use std::collections::HashSet;
 use std::ffi::{CString, c_char, c_void};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use darner_input::Look;
 
@@ -106,6 +106,7 @@ const RESET_LEAF_CODE: &str = "48 8D 05 D9 C9 63 04 48 8D 15 6A CA 63 04 4C 8D 0
 const ACH_LABEL: u32 = 0x4D52_4C41;
 const MENU_LABEL: u32 = 0x4452_4E52;
 const MAP_LABEL: u32 = 0x4D41_505F;
+const IMPORT_LABEL: u32 = 0x494D_5053;
 /// How many times a page is looked at before giving up on it.
 const MAX_TRIES: usize = 24;
 
@@ -115,6 +116,7 @@ enum Entry {
     Achievements,
     AndCityMenu,
     LeonidaMap,
+    ImportSaves,
 }
 
 impl Entry {
@@ -123,6 +125,7 @@ impl Entry {
             Entry::Achievements => ACH_LABEL,
             Entry::AndCityMenu => MENU_LABEL,
             Entry::LeonidaMap => MAP_LABEL,
+            Entry::ImportSaves => IMPORT_LABEL,
         }
     }
 }
@@ -387,23 +390,33 @@ unsafe extern "system" fn exit(p: *mut c_void, a: usize, b: usize, c: usize) -> 
     unsafe { forward(1, p, a, b, c) }
 }
 
-/// Our two texts in the player's language, with a nought at the end; kept for good.
+/// Our texts in the player's language, with a nought at the end; kept for good.
 fn label_text(label: u32) -> *const c_char {
-    static TEXTS: OnceLock<[CString; 3]> = OnceLock::new();
+    static TEXTS: OnceLock<[CString; 4]> = OnceLock::new();
     let of = |key: &str| CString::new(super::text(key).replace('\0', "")).unwrap_or_default();
-    let texts = TEXTS.get_or_init(|| ["achievements.pause_entry", "achievements.pause_menu_entry", "achievements.pause_map_entry"].map(of));
+    let texts = TEXTS.get_or_init(|| {
+        [
+            "achievements.pause_entry",
+            "achievements.pause_menu_entry",
+            "achievements.pause_map_entry",
+            "achievements.pause_import_entry",
+        ]
+        .map(of)
+    });
     let idx = if label == ACH_LABEL {
         0
     } else if label == MENU_LABEL {
         1
-    } else {
+    } else if label == MAP_LABEL {
         2
+    } else {
+        3
     };
     texts[idx].as_ptr()
 }
 
 unsafe extern "system" fn text_lookup(ctx: *mut c_void, key: u32, flag: u32) -> *const c_char {
-    if key == ACH_LABEL || key == MENU_LABEL || key == MAP_LABEL {
+    if key == ACH_LABEL || key == MENU_LABEL || key == MAP_LABEL || key == IMPORT_LABEL {
         return label_text(key);
     }
     // SAFETY: the detour's copy of the title's function.
@@ -536,7 +549,7 @@ unsafe fn scan(base: usize, host: usize) -> Result<Scene, &'static str> {
         // SAFETY: forwarded.
         let sub = unsafe { walk(base, node, 128, 8) }.ok_or("row tree incomplete")?;
         let labels: Vec<u32> = sub.iter().filter_map(|&(p, c)| (c == TEXT_WIDGET).then(|| word(p, 0x198)).flatten()).collect();
-        let label = [ACH_LABEL, MENU_LABEL, MAP_LABEL, SETTINGS_LABEL]
+        let label = [ACH_LABEL, MENU_LABEL, MAP_LABEL, IMPORT_LABEL, SETTINGS_LABEL]
             .into_iter()
             .find(|l| labels.contains(l))
             .unwrap_or_else(|| labels.first().copied().unwrap_or(0));
@@ -581,8 +594,12 @@ unsafe fn inspect_page(host: usize) {
             return;
         }
     };
-    // (Without achievements, the menu and map entries.)
-    let wanted: &[u32] = if super::kept() { &[ACH_LABEL, MENU_LABEL, MAP_LABEL] } else { &[MENU_LABEL, MAP_LABEL] };
+    // (Without achievements, the menu, map, and save import entries.)
+    let wanted: &[u32] = if super::kept() {
+        &[ACH_LABEL, MENU_LABEL, MAP_LABEL, IMPORT_LABEL]
+    } else {
+        &[MENU_LABEL, MAP_LABEL, IMPORT_LABEL]
+    };
     for &label in wanted {
         if scene.rows.iter().any(|r| r.label == label) || CLONE_DISABLED.load(O) {
             continue;
@@ -1055,7 +1072,10 @@ fn selected_entry() -> Result<Entry, &'static str> {
     }
     let id = selected_id(base, &scene).ok_or("selection unreadable")?;
     let row = scene.rows.iter().find(|r| word(r.node, 0x134) == Some(id)).ok_or("selected row not found")?;
-    let entry = [Entry::Achievements, Entry::AndCityMenu, Entry::LeonidaMap].into_iter().find(|e| e.label() == row.label).ok_or("not our row")?;
+    let entry = [Entry::Achievements, Entry::AndCityMenu, Entry::LeonidaMap, Entry::ImportSaves]
+        .into_iter()
+        .find(|e| e.label() == row.label)
+        .ok_or("not our row")?;
     if scene.rows.iter().filter(|r| word(r.node, 0x134) == Some(id)).count() != 1 {
         return Err("row id not unique");
     }
@@ -1105,10 +1125,17 @@ impl Resume {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PauseTarget {
+    Menu,
+    Map,
+    ImportSaves,
+}
+
 struct First {
     confirmed: bool,
     resume: Option<Resume>,
-    open_map: bool,
+    target: PauseTarget,
 }
 
 impl First {
@@ -1120,17 +1147,17 @@ impl First {
 
 /// A frame's input before the game has it ([`darner_input::Host::first_look`]): a press that confirms one of our entries is ours.
 pub(crate) fn first_look(confirms: bool, held: bool) -> Look {
-    static FIRST: Mutex<First> = Mutex::new(First { confirmed: false, resume: None, open_map: false });
+    static FIRST: Mutex<First> = Mutex::new(First { confirmed: false, resume: None, target: PauseTarget::Menu });
     let mut first = FIRST.lock().unwrap_or_else(PoisonError::into_inner);
     let new = first.is_new(confirms);
     if let Some(step) = first.resume {
         let (look, next) = step.step(held, Instant::now());
         first.resume = next;
         if next.is_none() {
-            if std::mem::take(&mut first.open_map) {
-                crate::map::page::open_from_pause();
-            } else {
-                crate::panels::open_menu();
+            match std::mem::replace(&mut first.target, PauseTarget::Menu) {
+                PauseTarget::Map => crate::map::page::open_from_pause(),
+                PauseTarget::ImportSaves => crate::panels::open_save_import(),
+                PauseTarget::Menu => crate::panels::open_menu(),
             }
         }
         return look;
@@ -1141,11 +1168,15 @@ pub(crate) fn first_look(confirms: bool, held: bool) -> Look {
     match confirm() {
         Some(Entry::Achievements) => super::page::open(),
         Some(Entry::AndCityMenu) => {
-            first.open_map = false;
+            first.target = PauseTarget::Menu;
             first.resume = Some(Resume::LetGo);
         }
         Some(Entry::LeonidaMap) => {
-            first.open_map = true;
+            first.target = PauseTarget::Map;
+            first.resume = Some(Resume::LetGo);
+        }
+        Some(Entry::ImportSaves) => {
+            first.target = PauseTarget::ImportSaves;
             first.resume = Some(Resume::LetGo);
         }
         None => return Look::Games,
@@ -1163,7 +1194,7 @@ mod tests {
 
     #[test]
     fn every_press_that_confirms_is_looked_at_once() {
-        let mut first = First { confirmed: false, resume: None, open_map: false };
+        let mut first = First { confirmed: false, resume: None, target: PauseTarget::Menu };
         let frames = [false, true, true, false, false, true, false, true, true];
         assert_eq!(frames.map(|confirms| first.is_new(confirms)), [false, true, false, false, false, true, false, true, false]);
     }

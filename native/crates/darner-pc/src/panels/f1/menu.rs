@@ -697,10 +697,13 @@ pub fn input_with_state(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
     if pressed & TOGGLE != 0 {
         if s.menu.open {
             close(s);
+        } else if crate::panels::take_open_fullscreen() {
+            super::look::open_from_pause(s);
         } else {
             if s.menu.values.is_none(){ s.menu.values=Some(super::menu_values(&s.path)); }
             super::look::studio::opened(s);
             s.menu.open = true;
+            s.menu.look.fullscreen = false;
             super::set_menu_open(true);
             s.menu.swallow = None;
             if crate::panels::take_open_on_map() {
@@ -779,6 +782,7 @@ pub(super) fn open_now(s: &mut State) {
 
 pub(super) fn close(s: &mut State) {
     s.menu.open = false;
+    s.menu.look.fullscreen = false;
     crate::panels::f1::base::trainer::set_map_active(false);
     s.menu.look.shortcut = None;
     s.menu.look.choosing = None;

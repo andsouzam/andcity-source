@@ -7,6 +7,7 @@
 //! `DARNER_ACHIEVEMENTS=0`: none of this. (List, file and rules from Darner, `darner-hle` `achievements.rs`, GPL-3.0-or-later.)
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -17,6 +18,7 @@ use crate::panels;
 
 pub(crate) mod page;
 pub(crate) mod pause;
+mod sync;
 mod pictures;
 /// (The classic version's own file: one place for the numbers.)
 #[path = "../../../../crates/darner-hle/src/achievements/rarity.rs"]
@@ -24,6 +26,7 @@ mod rarity;
 
 /// `(which, its place in the table, flags)`: the place holds the achievement's number and its percent. Eight registers are saved first.
 const COUNTED: usize = 0x220_C530;
+const ENTRY_COUNT: usize = WORTH.len();
 const ENTRY: [u8; 12] = [0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53];
 const NUMBER: u64 = 0x10;
 const PERCENT: u64 = 0x14;
@@ -37,7 +40,7 @@ const WORTH: [u32; 54] = [
 const SECRET: std::ops::RangeInclusive<usize> = 46..=49;
 
 /// Darner's own texts, by language.
-const TEXTS: [(&str, &str); 9] = [
+static TEXTS: [(&str, &str); 9] = [
     ("en", include_str!("../../../../locales/en.json")),
     ("cs", include_str!("../../../../locales/cs.json")),
     ("de", include_str!("../../../../locales/de.json")),
@@ -117,8 +120,13 @@ impl Progress {
     }
 }
 
-/// Where Darner has them.
+/// Where Darner has them (respecting override env vars if provided).
 fn file() -> Option<PathBuf> {
+    for var in ["DARNER_ACHIEVEMENTS_DIR", "VICTORY_ACH_DIR"] {
+        if let Some(dir) = std::env::var_os(var).filter(|folder| !folder.is_empty()) {
+            return Some(PathBuf::from(dir).join("progress.txt"));
+        }
+    }
     let local = std::env::var_os("LOCALAPPDATA").filter(|folder| !folder.is_empty())?;
     Some(PathBuf::from(local).join("darner").join("Achievements").join("progress.txt"))
 }
@@ -185,6 +193,31 @@ pub(crate) struct Shown {
 
 static ON: OnceLock<Sender<(u32, u32)>> = OnceLock::new();
 static NOW: Mutex<Option<Progress>> = Mutex::new(None);
+static BASE: AtomicUsize = AtomicUsize::new(0);
+
+/// Quietly synchronizes achievements from external launchers (Victory/Meritline, LMB, VODKA)
+/// and the running title's in-memory achievement vector (after a pre-existing save loads).
+pub(crate) fn sync_now() -> usize {
+    let Some(primary) = file() else { return 0 };
+    let base = BASE.load(Relaxed);
+    let now_ts = sync::unix_now();
+    let changed = {
+        let mut guard = NOW.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(progress) = &mut *guard else { return 0 };
+        let updated = sync::merge_from_sources(progress, &primary, base, now_ts);
+        if updated > 0
+            && let Err(e) = progress.write(&primary)
+        {
+            tracing::warn!("achievements: sync write to {} failed: {e}", primary.display());
+        }
+        updated
+    };
+    if changed > 0 {
+        tracing::info!("achievements: synced {changed} entries from external stores / save state");
+        panels::page_changed();
+    }
+    changed
+}
 
 /// Whether they are kept in this run.
 fn kept() -> bool {
@@ -258,13 +291,33 @@ pub(crate) unsafe fn install(base: usize) {
     if std::env::var("DARNER_ACHIEVEMENTS").is_ok_and(|v| matches!(v.trim(), "0" | "off" | "false")) {
         return tracing::info!("achievements: none are kept (DARNER_ACHIEVEMENTS)");
     }
+    let checked_base = if crate::title::BUILD.starts_with(crate::scripthook::BUILD_1_0_2_1) { base } else { 0 };
+    BASE.store(checked_base, Relaxed);
     let begin = || -> Result<PathBuf, String> {
         let file = file().ok_or("there is no folder for them")?;
-        let progress = Progress::read(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+        let mut progress = Progress::read(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+        let merged = sync::merge_from_sources(&mut progress, &file, 0, sync::unix_now());
+        if merged > 0 {
+            if let Err(e) = progress.write(&file) {
+                tracing::warn!("achievements: could not persist {merged} synced entries to {}: {e}", file.display());
+            } else {
+                tracing::info!("achievements: synced {merged} existing entries into {}", file.display());
+            }
+        }
         let (say, says) = channel();
         let its = file.clone();
         let listen = move || says.iter().for_each(|(number, percent)| heard(&its, number, percent));
         std::thread::Builder::new().name("pc-achievements".into()).spawn(listen).map_err(|e| e.to_string())?;
+        // Periodic post-load sync so pre-existing saves and imported stores are recognized once loaded.
+        let _ = std::thread::Builder::new().name("pc-achievements-sync".into()).spawn(|| {
+            for wait_secs in [10u64, 20, 35, 60] {
+                std::thread::sleep(std::time::Duration::from_secs(wait_secs));
+                if !kept() {
+                    break;
+                }
+                let _ = sync_now();
+            }
+        });
         // SAFETY: by contract; the bytes are compared, and are whole instructions that name no place.
         unsafe { hook_entry(base + COUNTED, &ENTRY, counted) }.map_err(|e| e.to_string())?;
         let _ = ON.set(say);
