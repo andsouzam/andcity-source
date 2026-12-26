@@ -120,8 +120,13 @@ fn main() {
 /// Writes `darner.ico` as a `.res` (an empty first entry, each picture as RT_ICON, then the
 /// RT_GROUP_ICON that lists them) and hands it to the linker.
 fn icon() {
+    println!("cargo:rerun-if-env-changed=DARNER_ICON");
     let dir = std::env::var("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR");
-    let file = std::path::Path::new(&dir).join("darner.ico");
+    let file = std::env::var_os("DARNER_ICON")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .filter(|p| p.is_file())
+        .unwrap_or_else(|| std::path::Path::new(&dir).join("darner.ico"));
     println!("cargo:rerun-if-changed={}", file.display());
     let Ok(ico) = std::fs::read(&file) else { return };
     let word = |at: usize| u16::from_le_bytes([ico[at], ico[at + 1]]) as usize;
