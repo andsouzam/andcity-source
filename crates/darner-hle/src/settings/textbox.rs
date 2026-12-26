@@ -77,6 +77,10 @@ impl TextBox {
 
     /// A key's face.
     pub(super) fn label(&self, key: usize) -> String {
+        self.label_for(key, darner_core::i18n::language().starts_with("pt"))
+    }
+
+    pub(super) fn label_for(&self, key: usize, pt: bool) -> String {
         match key {
             k if k < LETTERS => {
                 let c = CHARS[k / COLS].as_bytes()[k % COLS] as char;
@@ -84,10 +88,10 @@ impl TextBox {
             }
             k => match SPECIAL[(k - LETTERS).min(SPECIAL.len() - 1)] {
                 Special::Caps => "Caps".into(),
-                Special::Space => "Space".into(),
-                Special::Delete => "Delete".into(),
-                Special::Paste => "Paste".into(),
-                Special::Done => "Done".into(),
+                Special::Space => if pt { "Espaço" } else { "Space" }.into(),
+                Special::Delete => if pt { "Apagar" } else { "Delete" }.into(),
+                Special::Paste => if pt { "Colar" } else { "Paste" }.into(),
+                Special::Done => if pt { "Pronto" } else { "Done" }.into(),
             },
         }
     }
@@ -350,5 +354,16 @@ mod tests {
         assert_eq!(b.press(LETTERS + 3, || Some("hunter2".into())), Outcome::Typing(true));
         assert_eq!(b.shown(), "•••••••");
         assert_eq!(b.press(LETTERS + 4, || None), Outcome::Done("hunter2".into()));
+    }
+
+    #[test]
+    fn special_key_labels_follow_pt_locale() {
+        let b = tb();
+        assert_eq!(b.label_for(LETTERS + 1, true), "Espaço");
+        assert_eq!(b.label_for(LETTERS + 2, true), "Apagar");
+        assert_eq!(b.label_for(LETTERS + 3, true), "Colar");
+        assert_eq!(b.label_for(LETTERS + 4, true), "Pronto");
+        assert_eq!(b.label_for(LETTERS + 1, false), "Space");
+        assert_eq!(b.label_for(LETTERS + 4, false), "Done");
     }
 }

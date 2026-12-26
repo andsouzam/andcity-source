@@ -6,6 +6,7 @@
 
 pub mod config;
 pub mod coop;
+pub mod display_pt;
 pub mod hook;
 pub mod names;
 pub mod trainer;

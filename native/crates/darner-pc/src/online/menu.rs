@@ -468,12 +468,16 @@ fn key(row: Row) -> &'static str {
     }
 }
 
+fn is_pt() -> bool {
+    darner_core::i18n::language().starts_with("pt")
+}
+
 fn peer_name(id: u32) -> String {
     coop::scoreboard_snapshot()
         .into_iter()
         .find(|r| r.peer_id == id)
         .map(|r| r.name)
-        .unwrap_or_else(|| format!("Player {}", id & 0xFF))
+        .unwrap_or_else(|| format!("{} {}", if is_pt() { "Jogador" } else { "Player" }, id & 0xFF))
 }
 
 fn shorten(s: &str, n: usize) -> String {
@@ -482,20 +486,21 @@ fn shorten(s: &str, n: usize) -> String {
 
 /// The row's name as the list shows it.
 pub fn label(settings: &Path, row: Row) -> String {
+    let pt = is_pt();
     match row {
         Row::Player(id) => peer_name(id),
         Row::PlayerInfo(id) => tf("online.player_info", &[&peer_name(id)]),
         Row::TpTo(id) => tf("online.tp_to", &[&peer_name(id)]),
         Row::Board(id) => tf("online.board", &[&peer_name(id)]),
-        Row::Quick(i) => coop::COOP_QUICK_CHAT_PRESETS.get(usize::from(i)).copied().unwrap_or("").to_owned(),
+        Row::Quick(i) => darner_coop::display_pt::quick_chat_preset(usize::from(i), pt).to_owned(),
         Row::Recent(i) => with(settings, |c| c.coop_recent_relays.get(usize::from(i)).cloned().unwrap_or_default()),
         Row::Lan(i) => lock(&LAN).get(usize::from(i)).map_or_else(String::new, |h| tf("online.lan", &[&shorten(&h.host_name, 20)])),
         Row::Room(i) => coop::public_rooms_snapshot().get(usize::from(i)).map_or_else(String::new, |r| {
             let mut badges = String::new();
             for (on, b) in [
-                (r.is_dedicated, " [DEDICATED]"),
+                (r.is_dedicated, if pt { " [DEDICADO]" } else { " [DEDICATED]" }),
                 (r.has_lua, " [LUA]"),
-                (r.flags & darner_mp::ROOM_FLAG_PASSWORD_PROTECTED != 0, " [PW]"),
+                (r.flags & darner_mp::ROOM_FLAG_PASSWORD_PROTECTED != 0, if pt { " [SENHA]" } else { " [PW]" }),
             ] {
                 if on {
                     badges.push_str(b);
@@ -528,20 +533,27 @@ pub fn switch(settings: &Path, row: Row) -> Option<bool> {
 
 /// The row's value as shown.
 pub fn value(settings: &Path, row: Row) -> String {
+    let pt = is_pt();
+    let loc = |s: String| darner_coop::display_pt::localize_text(s, pt);
     let typed = || t("online.v.type").to_owned();
     if let Some(on) = switch(settings, row) {
         return t(if on { "online.v.on" } else { "online.v.off" }).to_owned();
     }
     match row {
-        Row::Status => crate::online::status(),
+        Row::Status => loc(crate::online::status()),
         Row::Mission => t("online.v.active").to_owned(),
         Row::Error => coop::last_connection_error().unwrap_or_default(),
-        Row::FarAway => coop::peers_out_of_bubble_summary().unwrap_or_default(),
+        Row::FarAway => loc(coop::peers_out_of_bubble_summary().unwrap_or_default()),
         Row::HostStory => {
             let public = with(settings, |c| c.coop_lobby_public);
-            let pw = if coop::has_room_password() { " [PW]" } else { "" };
+            let pw = if coop::has_room_password() {
+                if pt { " [SENHA]" } else { " [PW]" }
+            } else {
+                ""
+            };
             let size = with(settings, |c| if c.coop_story_party_size >= 4 { 4 } else { 2 });
-            format!("{size}P · {}{pw}", t(if public { "online.v.public" } else { "online.v.private" }))
+            let unit = if pt { "J" } else { "P" };
+            format!("{size}{unit} · {}{pw}", t(if public { "online.v.public" } else { "online.v.private" }))
         }
         Row::PartySize => t(if with(settings, |c| c.coop_story_party_size >= 4) { "online.v.squad" } else { "online.v.duo" }).to_owned(),
         Row::CopyInvite => coop::status().room_code,
@@ -552,26 +564,26 @@ pub fn value(settings: &Path, row: Row) -> String {
         Row::Player(id) => coop::scoreboard_snapshot()
             .into_iter()
             .find(|r| r.peer_id == id)
-            .map_or_else(String::new, |r| format!("{} ms · K/D {}/{}", r.rtt_ms, r.kills, r.deaths)),
+            .map_or_else(String::new, |r| format!("{} ms · {} {}/{}", r.rtt_ms, if pt { "A/M" } else { "K/D" }, r.kills, r.deaths)),
         Row::PlayerInfo(id) => coop::scoreboard_snapshot()
             .into_iter()
             .find(|r| r.peer_id == id)
-            .map_or_else(String::new, |r| format!("{}% · K/D {}/{} · {} ms", r.health_pct, r.kills, r.deaths, r.rtt_ms)),
+            .map_or_else(String::new, |r| format!("{}% · {} {}/{} · {} ms", r.health_pct, if pt { "A/M" } else { "K/D" }, r.kills, r.deaths, r.rtt_ms)),
         Row::Name => name(settings),
         Row::Uid => {
             let uid = with(settings, |c| c.coop_player_uid.clone());
             if UID_SHOWN.load(Ordering::Relaxed) { uid } else { t("online.v.hidden").to_owned() }
         }
         Row::LobbyName => with(settings, |c| c.coop_lobby_name.clone()),
-        Row::Password => coop::room_password_masked_tag(),
+        Row::Password => loc(coop::room_password_masked_tag()),
         Row::MaxPlayers => with(settings, |c| c.coop_lobby_max_players.clamp(2, 16)).to_string(),
         Row::Traffic => t(if coop::status().empty_world { "online.v.empty" } else { "online.v.normal" }).to_owned(),
-        Row::Transport => coop::status().transport_tier_badge,
-        Row::Nat => coop::transport_summary().nat_label.to_owned(),
+        Row::Transport => loc(coop::status().transport_tier_badge),
+        Row::Nat => loc(coop::transport_summary().nat_label.to_owned()),
         Row::Upnp => coop::status().upnp_mapped_addr.unwrap_or_default(),
         Row::Ipv6 => coop::status().global_ipv6_addr.unwrap_or_default(),
         Row::Stun => coop::status().public_stun_addr.unwrap_or_default(),
-        Row::Region => coop::relay_region_display(),
+        Row::Region => loc(coop::relay_region_display()),
         Row::Relay => with(settings, |c| c.coop_relay_addr.clone()),
         Row::VehCap => with(settings, |c| c.coop_veh_sync_cap).to_string(),
         Row::NpcCap => with(settings, |c| c.coop_npc_sync_cap).to_string(),
@@ -580,16 +592,16 @@ pub fn value(settings: &Path, row: Row) -> String {
             if coop::is_fetching_public_rooms() {
                 t("online.v.scanning").to_owned()
             } else {
-                coop::public_rooms_status()
+                loc(coop::public_rooms_status())
             }
         }
         Row::Room(i) => coop::public_rooms_snapshot().get(usize::from(i)).map_or_else(String::new, |r| {
             let kind = if r.is_dedicated {
-                "DEDICATED"
+                if pt { "DEDICADO" } else { "DEDICATED" }
             } else if r.flags & darner_mp::ROOM_FLAG_PASSWORD_PROTECTED != 0 {
-                "PASSWORD"
+                if pt { "SENHA" } else { "PASSWORD" }
             } else {
-                "PUBLIC"
+                if pt { "PÚBLICA" } else { "PUBLIC" }
             };
             format!("{kind} · {}/{}", r.player_count, r.max_players)
         }),
@@ -978,8 +990,8 @@ pub fn run(settings: &Path, row: Row, step: i32) -> Done {
             }
             Done::Quiet
         }
-        Row::Quick(i) => match coop::COOP_QUICK_CHAT_PRESETS.get(usize::from(i)) {
-            Some(msg) if coop::send_quick_chat(msg) => note("online.done.said"),
+        Row::Quick(i) => match darner_coop::display_pt::quick_chat_preset(usize::from(i), is_pt()) {
+            msg if !msg.is_empty() && coop::send_quick_chat(msg) => note("online.done.said"),
             _ => note("online.done.not_in_session"),
         },
         Row::Chaos => {
