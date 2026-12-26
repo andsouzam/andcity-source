@@ -10,6 +10,8 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use darner_core::i18n;
 
+pub(crate) mod page;
+
 const DAY_JPG: &[u8] = include_bytes!("map_day.jpg");
 const NIGHT_JPG: &[u8] = include_bytes!("map_night.jpg");
 const POIS_ZLIB: &[u8] = include_bytes!("map_pois.tsv.z");
@@ -30,6 +32,21 @@ const MAX_ZOOM: f32 = 16.0;
 const ZOOM_STEPS: [f32; 7] = [0.7, 1.0, 1.6, 2.8, 4.5, 8.0, 13.0];
 
 const POI_LIST_CAP: usize = 160;
+
+/// Major and secondary Leonida region names (`vice-mapa/public/data/labels.json`), `(label, map_x, map_y, major)`.
+pub(crate) const REGION_LABELS: &[(&str, f32, f32, bool)] = &[
+    ("VICE CITY", 503.9, 489.7, true),
+    ("VICE BEACH", 558.6, 485.3, false),
+    ("PORT GELLHORN", 305.8, 379.8, true),
+    ("AMBROSIA", 415.8, 380.8, true),
+    ("LAKE LEONIDA", 418.0, 446.0, false),
+    ("WANING SANDS", 503.1, 387.4, false),
+    ("GLORIANA KEY", 533.3, 557.0, false),
+    ("HAMLET", 421.4, 610.6, true),
+    ("CAPRI", 289.3, 506.8, false),
+    ("WATSON BAY", 358.9, 619.5, false),
+    ("KEY LENTO", 437.0, 700.4, true),
+];
 const DECOMPRESS_LIMIT: usize = 4 * 1024 * 1024;
 
 #[derive(Clone, Debug)]
@@ -480,7 +497,7 @@ pub(crate) fn value(row: Row) -> String {
             }
         }
         Row::Zoom => format!("{:.1}x", st.zoom),
-        Row::Fullscreen => i18n::text(if st.fullscreen { "map.mode.fullscreen" } else { "map.mode.side" }).to_owned(),
+        Row::Fullscreen => i18n::text("map.mode.fullscreen").to_owned(),
         Row::Teleport => target_name(st, cat, tel, pt).unwrap_or_else(|| i18n::text("map.teleport.pick").to_owned()),
         Row::OpenWeb => "andsouzam.github.io".to_owned(),
         Row::Poi(idx) => {
@@ -575,7 +592,7 @@ pub(crate) fn switch(row: Row) -> Option<bool> {
 }
 
 pub(crate) fn is_action(row: Row) -> bool {
-    matches!(row, Row::Search | Row::Teleport | Row::OpenWeb)
+    matches!(row, Row::Search | Row::Fullscreen | Row::Teleport | Row::OpenWeb)
 }
 
 pub(crate) fn selected_about() -> (String, String, Vec<String>) {
@@ -774,7 +791,7 @@ pub(crate) fn run(row: Row, step: i32, reset: bool) -> Outcome {
             Outcome::Quiet
         }
         Row::Fullscreen => {
-            with_state(|st| st.fullscreen = !st.fullscreen);
+            page::open_from_f1();
             Outcome::Quiet
         }
         Row::Teleport => teleport_to_target(),
@@ -863,6 +880,201 @@ fn open_url(url: &str) {
     unsafe {
         ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), target.as_ptr(), std::ptr::null(), std::ptr::null(), 1);
     }
+}
+
+// --- Fullscreen Atlas Helpers & Mouse/Drag Interactions ------------------------------------------------------------
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct PoiRowInfo {
+    pub poi_idx: usize,
+    pub name: String,
+    pub kind_name: String,
+    pub rgb: [u8; 3],
+    pub dist_meters: Option<i32>,
+    pub x: f32,
+    pub y: f32,
+}
+
+#[inline]
+pub(crate) fn map_k_for_size(dst_h: u32) -> f32 {
+    (dst_h as f32 / 1080.0).max(0.55)
+}
+
+#[inline]
+pub(crate) fn screen_coords(snap: &MapCanvasData, dst_w: u32, dst_h: u32, k: f32, mx: f32, my: f32) -> [f32; 2] {
+    let px_per_unit = (snap.zoom * k).max(0.4);
+    let mid_x = dst_w as f32 * 0.5;
+    let mid_y = dst_h as f32 * 0.5;
+    [mid_x + (mx - snap.center[0]) * px_per_unit, mid_y + (my - snap.center[1]) * px_per_unit]
+}
+
+/// Frames the full Leonida island cleanly inside `[left_panel_px .. dst_w] x [0 .. dst_h]`.
+pub(crate) fn fit_island(dst_w: u32, dst_h: u32, left_panel_px: u32) {
+    let k = map_k_for_size(dst_h);
+    let span_x = (TILE_MAX_X - TILE_MIN_X) + 28.0;
+    let span_y = (TILE_MAX_Y - TILE_MIN_Y) + 32.0;
+    let avail_w = (dst_w.saturating_sub(left_panel_px) as f32 - 48.0).max(300.0);
+    let avail_h = (dst_h as f32 - 110.0).max(260.0);
+    let ideal_ppu = (avail_w / span_x).min(avail_h / span_y).max(0.45);
+    with_state(|st| {
+        st.follow_player = false;
+        st.zoom = (ideal_ppu / k).clamp(MIN_ZOOM, MAX_ZOOM);
+        let actual_ppu = (st.zoom * k).max(0.4);
+        st.center = clamp_center([DEFAULT_CENTER[0] - (left_panel_px as f32 * 0.5) / actual_ppu, DEFAULT_CENTER[1]]);
+    });
+}
+
+pub(crate) fn pan_by_screen_delta(dx_px: f32, dy_px: f32, dst_h: u32) {
+    let k = map_k_for_size(dst_h);
+    with_state(|st| {
+        let ppu = (st.zoom * k).max(0.4);
+        st.follow_player = false;
+        st.center = clamp_center([st.center[0] + dx_px / ppu, st.center[1] + dy_px / ppu]);
+    });
+}
+
+pub(crate) fn zoom_by(factor: f32) {
+    with_state(|st| {
+        st.zoom = (st.zoom * factor).clamp(MIN_ZOOM, MAX_ZOOM);
+    });
+}
+
+pub(crate) fn toggle_night() -> bool {
+    with_state(|st| {
+        st.night = !st.night;
+        st.night
+    })
+}
+
+pub(crate) fn toggle_follow_player() -> bool {
+    let tel = crate::trainer::map_telemetry();
+    with_state(|st| {
+        st.follow_player = !st.follow_player;
+        if st.follow_player
+            && let Some(t) = tel
+        {
+            st.center = clamp_center(game_to_map(t.player[0], t.player[1]));
+        }
+        st.follow_player
+    })
+}
+
+pub(crate) fn step_category(delta: isize) {
+    let total = catalog().kind_order.len() + 1;
+    with_state(|st| {
+        st.category_pick = if delta < 0 {
+            (st.category_pick + total - 1) % total
+        } else {
+            (st.category_pick + 1) % total
+        };
+        rebuild_filter(st);
+        if let Some(&first) = st.filtered.first() {
+            st.selected_poi = Some(first);
+            st.custom_pin = None;
+            if !st.follow_player {
+                let p = &catalog().pois[first];
+                st.center = clamp_center([p.x, p.y]);
+            }
+        } else {
+            st.selected_poi = None;
+        }
+    });
+}
+
+pub(crate) fn search_query() -> String {
+    with_state(|st| st.search.clone())
+}
+
+pub(crate) fn set_search_query(q: &str) {
+    apply_search(q);
+}
+
+pub(crate) fn focus_poi(poi_idx: usize, dst_w: u32, dst_h: u32, left_panel_px: u32) {
+    let Some(p) = catalog().pois.get(poi_idx) else { return };
+    let k = map_k_for_size(dst_h);
+    with_state(|st| {
+        st.selected_poi = Some(poi_idx);
+        st.custom_pin = None;
+        st.follow_player = false;
+        let _ = dst_w;
+        let ppu = (st.zoom * k).max(0.4);
+        st.center = clamp_center([p.x - (left_panel_px as f32 * 0.5) / ppu, p.y]);
+    });
+}
+
+pub(crate) fn clear_target() {
+    with_state(|st| {
+        st.selected_poi = None;
+        st.custom_pin = None;
+    });
+}
+
+pub(crate) fn begin_drag(output_pt: (u32, u32)) {
+    with_state(|st| {
+        st.drag_last_out = Some((output_pt.0 as i32, output_pt.1 as i32));
+    });
+}
+
+pub(crate) fn fullscreen_summary(
+    snap: &MapCanvasData,
+    offset: usize,
+    limit: usize,
+) -> (String, usize, Vec<PoiRowInfo>, Option<String>, Option<String>, bool) {
+    let cat = catalog();
+    let cat_label = match snap.kind_filter {
+        None => format!("{} ({})", i18n::text("map.category.all"), cat.pois.len()),
+        Some(ki) => {
+            let k = &cat.kinds[ki];
+            let name = if snap.pt { &k.name_pt } else { &k.name_en };
+            format!("{name} ({})", k.count)
+        }
+    };
+    let total = snap.filtered.len();
+    let start = offset.min(total);
+    let end = (start + limit).min(total);
+    let player_map = snap.player.map(|pl| game_to_map(pl[0], pl[1]));
+    let rows = snap.filtered[start..end]
+        .iter()
+        .filter_map(|&idx| {
+            let p = cat.pois.get(idx)?;
+            let k = cat.kinds.get(usize::from(p.kind_idx))?;
+            let dist_meters = player_map.map(|[px, py]| ((p.x - px).hypot(p.y - py) * 32.0).round() as i32);
+            Some(PoiRowInfo {
+                poi_idx: idx,
+                name: if snap.pt { p.name_pt.clone() } else { p.name_en.clone() },
+                kind_name: if snap.pt { p.type_pt.clone() } else { p.type_en.clone() },
+                rgb: k.rgb,
+                dist_meters,
+                x: p.x,
+                y: p.y,
+            })
+        })
+        .collect();
+
+    let (target_title, target_sub, clearable) = if let Some(idx) = snap.selected_poi
+        && let Some(p) = cat.pois.get(idx)
+    {
+        let k_name = cat.kinds.get(usize::from(p.kind_idx)).map_or("", |k| if snap.pt { &k.name_pt } else { &k.name_en });
+        let dist = player_map
+            .map(|[px, py]| format!("  -  {} m", ((p.x - px).hypot(p.y - py) * 32.0).round() as i32))
+            .unwrap_or_default();
+        (
+            Some(if snap.pt { p.name_pt.clone() } else { p.name_en.clone() }),
+            Some(format!("{k_name}  ({:.0}, {:.0}){dist}", p.x, p.y)),
+            true,
+        )
+    } else if let Some([mx, my]) = snap.custom_pin {
+        let [gx, gy] = map_to_game(mx, my);
+        let title = if snap.pt { "Marcador personalizado" } else { "Custom Pin" };
+        (Some(title.to_owned()), Some(format!("Atlas ({mx:.0}, {my:.0})  |  Mundo ({gx:.0}, {gy:.0})")), true)
+    } else if let Some([wx, wy]) = snap.waypoint {
+        let title = if snap.pt { "Marcador do Jogo (Waypoint)" } else { "Game Waypoint" };
+        (Some(title.to_owned()), Some(format!("Atlas ({wx:.0}, {wy:.0})")), false)
+    } else {
+        (None, None, false)
+    };
+
+    (cat_label, total, rows, target_title, target_sub, clearable)
 }
 
 // --- Mouse & Drag / Wheel Interactions -----------------------------------------------------------------------------
@@ -1103,7 +1315,7 @@ pub(crate) fn rasterize_into(
     let px_per_unit = (snap.zoom * k).max(0.4);
     let mid_x = (x0 + x1) as f32 * 0.5;
     let mid_y = (y0 + y1) as f32 * 0.5;
-    let ocean = if snap.night { [11, 17, 28] } else { [22, 53, 77] };
+    let ocean = if snap.night { [9, 24, 45] } else { [1, 91, 144] };
 
     // 1. Base map satellite imagery (`map_day.jpg` or `map_night.jpg`)
     if let Some(img) = base_image(snap.night) {
@@ -1241,7 +1453,8 @@ pub(crate) fn rasterize_into(
         fill_circle_aa(dst_bgra, w, h, clip, sx, sy, r_pin + 1.4 * k, [12, 16, 26], 0.92);
         fill_circle_aa(dst_bgra, w, h, clip, sx, sy, r_pin, rgb, 1.0);
         drawn_pins.push((poi_idx, sx, sy));
-        if drawn_pins.len() >= 550 {
+        let pin_limit = if dst_w >= 800 { 950 } else { 550 };
+        if drawn_pins.len() >= pin_limit {
             break;
         }
     }
@@ -1299,11 +1512,15 @@ pub(crate) fn rasterize_into(
 }
 
 #[cfg(test)]
+pub(super) static TEST_GUARD: Mutex<()> = Mutex::new(());
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn coords_roundtrip_matches_vice_mapa() {
+        let _g = TEST_GUARD.lock().unwrap_or_else(PoisonError::into_inner);
         let [mx, my] = game_to_map(0.0, 0.0);
         assert!((mx - 512.0).abs() < 1e-4 && (my - 512.0).abs() < 1e-4);
         let [gx, gy] = map_to_game(mx, my);
@@ -1315,6 +1532,7 @@ mod tests {
 
     #[test]
     fn embedded_poi_catalog_decompresses_and_filters() {
+        let _g = TEST_GUARD.lock().unwrap_or_else(PoisonError::into_inner);
         let cat = catalog();
         assert!(cat.pois.len() >= 10_500, "got {} pois", cat.pois.len());
         assert!(cat.kinds.len() >= 50, "got {} kinds", cat.kinds.len());

@@ -1128,7 +1128,7 @@ pub(crate) fn first_look(confirms: bool, held: bool) -> Look {
         first.resume = next;
         if next.is_none() {
             if std::mem::take(&mut first.open_map) {
-                crate::panels::open_map();
+                crate::map::page::open_from_pause();
             } else {
                 crate::panels::open_menu();
             }

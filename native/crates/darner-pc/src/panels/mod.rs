@@ -6,6 +6,7 @@ pub(crate) mod awards;
 mod awards_glyphs;
 pub(crate) mod building;
 mod f1;
+mod map_view;
 pub(crate) use f1::{benchmark_goes_on, set_by_rows};
 pub(crate) use f1::base::rig::{on_wine, windows_build};
 mod figures;
@@ -26,7 +27,7 @@ use darner_input::{Asked, mnk, pad};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{MAPVK_VSC_TO_VK_EX, MapVirtualKeyW};
 use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetClientRect, HTCLIENT, IDC_ARROW, LoadCursorW, SetCursor, WM_CHAR, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_MOUSEWHEEL, WM_SETCURSOR, WM_SYSCHAR, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    GetClientRect, HTCLIENT, IDC_ARROW, LoadCursorW, SetCursor, WM_CHAR, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_SETCURSOR, WM_SYSCHAR, WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
 
 use crate::{render, rows, screenshot, settings};
@@ -58,6 +59,7 @@ static PICTURE: AtomicU64 = AtomicU64::new(0);
 static ANY: AtomicBool = AtomicBool::new(false);
 static PANES: Mutex<Vec<Arc<Pane>>> = Mutex::new(Vec::new());
 static THREAD: OnceLock<Sender<Event>> = OnceLock::new();
+static LAST_OUT_PT: Mutex<(u32, u32)> = Mutex::new((960, 540));
 
 /// What the thread hears of.
 enum Event {
@@ -65,6 +67,8 @@ enum Event {
     Changed,
     /// A key went down or up.
     Key { vk: u8, down: bool },
+    /// A character typed via `WM_CHAR` while interactive text search is focused.
+    Char(char),
     /// The player's input method has finished these words.
     Text(String),
     /// A pad asks for the menu, or to have it closed.
@@ -120,9 +124,9 @@ pub(crate) fn pc() -> String {
     format!("{}; {all:.1} GiB of memory, {free:.1} free, {kept:.1} with the page file; Windows build {windows}", overlay::pc())
 }
 
-/// The menu or the achievements' page is open: pads, keys and the mouse are its own.
+/// The menu, the achievements' page, or the fullscreen Leonida map is open: pads, keys and the mouse are its own.
 pub fn open() -> bool {
-    OPEN.load(Relaxed) || awards_page::is_open()
+    OPEN.load(Relaxed) || awards_page::is_open() || crate::map::page::is_open() || crate::map::page::is_closing_guard(Instant::now())
 }
 
 /// Whether there is anybody to paint panels and to close them again.
@@ -259,7 +263,15 @@ pub(crate) fn message(message: u32, wparam: usize, lparam: isize) -> bool {
             key(false);
             true
         }
-        WM_CHAR | WM_SYSCHAR => open(),
+        WM_CHAR | WM_SYSCHAR => {
+            if crate::map::page::is_typing() {
+                if let Some(ch) = char::from_u32(wparam as u32) {
+                    tell(Event::Char(ch));
+                }
+                return true;
+            }
+            open()
+        }
         // (The game has its cursor hidden. The low half says what part of the window the mouse is over.)
         WM_SETCURSOR if open() && lparam as u16 == HTCLIENT as u16 => {
             // SAFETY: Windows' own arrow, on the window's thread.
@@ -284,6 +296,57 @@ pub(crate) fn typed(text: String) {
 /// The mouse over the game's window: its clicks and its wheel are the menu's while that is open.
 pub(crate) fn pointer(window: HWND, message: u32, wparam: usize, lparam: isize) {
     if !open() {
+        return;
+    }
+    if crate::map::page::is_open() {
+        use crate::map::page::PointerKind;
+        let to_out = |at: (i32, i32)| -> Option<(u32, u32)> {
+            let mut inside = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+            // SAFETY: a plain question about the window whose message this is.
+            if unsafe { GetClientRect(window, &mut inside) } == 0 {
+                return None;
+            }
+            let packed = PICTURE.load(Relaxed);
+            let pw = ((packed >> 32) as u32).max(1);
+            let ph = (packed as u32).max(1);
+            let cw = (inside.right - inside.left).max(1);
+            let ch = (inside.bottom - inside.top).max(1);
+            let ox = ((at.0.clamp(0, cw) as f32 / cw as f32) * pw as f32).round() as u32;
+            let oy = ((at.1.clamp(0, ch) as f32 / ch as f32) * ph as f32).round() as u32;
+            let pt = (ox.min(pw - 1), oy.min(ph - 1));
+            *lock(&LAST_OUT_PT) = pt;
+            Some(pt)
+        };
+        let at = (i32::from(lparam as u16 as i16), i32::from((lparam >> 16) as u16 as i16));
+        let ctrl = (wparam & 0x0008) != 0;
+        match message {
+            WM_LBUTTONDOWN => {
+                if let Some((ox, oy)) = to_out(at) {
+                    crate::map::page::on_pointer(ox, oy, PointerKind::Down { ctrl });
+                }
+            }
+            WM_LBUTTONDBLCLK => {
+                if let Some((ox, oy)) = to_out(at) {
+                    crate::map::page::on_pointer(ox, oy, PointerKind::DblClick);
+                }
+            }
+            WM_LBUTTONUP => {
+                if let Some((ox, oy)) = to_out(at) {
+                    crate::map::page::on_pointer(ox, oy, PointerKind::Up { ctrl });
+                }
+            }
+            WM_MOUSEMOVE => {
+                if let Some((ox, oy)) = to_out(at) {
+                    crate::map::page::on_pointer(ox, oy, PointerKind::Move);
+                }
+            }
+            WM_MOUSEWHEEL => {
+                let (ox, oy) = *lock(&LAST_OUT_PT);
+                let delta = i32::from((wparam >> 16) as u16 as i16);
+                crate::map::page::on_pointer(ox, oy, PointerKind::Wheel(delta));
+            }
+            _ => {}
+        }
         return;
     }
     use f1::base::mouse;
@@ -391,6 +454,11 @@ struct Panels {
     menu: u64,
     /// The achievements' page as it was painted last.
     awards: Option<awards::HubView>,
+    /// The fullscreen Leonida map as it was painted last.
+    map: Option<crate::map::page::MapPageView>,
+    was_map_open: bool,
+    map_tick: Option<Instant>,
+    key_again: Option<(u8, Instant)>,
     /// What the pad held there.
     held: u32,
     /// When a direction that is held on a pad counts again on that page.
@@ -418,11 +486,12 @@ impl Panels {
     const CLOSED: Duration = Duration::from_millis(50);
     /// How often there are new figures.
     const FIGURES: Duration = overlay::EVERY;
+    const MAP_GPS_TICK: Duration = Duration::from_millis(140);
 
     fn run(mut self, heard: &Receiver<Event>) {
         loop {
             let look = if open() { Self::OPEN } else { Self::CLOSED };
-            let next = self.next.into_iter().chain(self.notices.until()).min();
+            let next = self.next.into_iter().chain(self.notices.until()).chain(self.map_tick).min();
             let wait = next.map_or(look, |next| next.saturating_duration_since(Instant::now()).min(look));
             let event = heard.recv_timeout(wait);
             let event = match event {
@@ -452,7 +521,11 @@ impl Panels {
                     self.keys.push(vk);
                 }
             }
-            Some(Event::Away) => self.keys.clear(),
+            Some(Event::Away) => {
+                self.keys.clear();
+                self.key_again = None;
+            }
+            Some(Event::Char(ch)) => crate::map::page::on_char(ch),
             Some(Event::Text(text)) => f1::typed(&text),
             _ => {}
         }
@@ -460,20 +533,43 @@ impl Panels {
         let rate = figures == 0 && rows::fps_line();
         let another_kind = figures != self.figures || limits != self.limits || rate != self.rate.is_some();
         let figures_due = (figures > 0 || limits || rate) && (another || another_kind || self.next.is_none_or(|next| now >= next));
-        if awards_page::is_open() && !OPEN.load(Relaxed) {
+        let map_open = crate::map::page::is_open();
+        let was_map = std::mem::replace(&mut self.was_map_open, map_open);
+        let returning_from_map = !map_open && was_map;
+        if !map_open && self.keys.is_empty() && darner_input::pads_now().buttons == 0 {
+            crate::map::page::release_close_guard();
+        }
+        if map_open {
+            self.ask_map(event_key, now);
+        } else if awards_page::is_open() && !OPEN.load(Relaxed) {
             self.ask_awards(event_key, now);
         } else {
             self.ask_menu(asked);
         }
+        let map_due = map_open && self.map_tick.is_none_or(|t| now >= t);
+        let (map_view, map_changed) = if map_open {
+            self.map_tick = Some(now + Self::MAP_GPS_TICK);
+            if picture[0] != 0 {
+                crate::map::page::prepare_for_paint(picture);
+            }
+            let mv = crate::map::page::shown();
+            let ch = mv != self.map || (mv.is_some() && (another || of_page || map_due));
+            self.map = mv.clone();
+            (mv, ch)
+        } else {
+            self.map_tick = None;
+            let had = self.map.take().is_some();
+            (None, had)
+        };
         // (Its pictures come later than the page.)
-        let awards = awards_page::shown();
-        let awards_changed = awards != self.awards || (awards.is_some() && (another || of_page));
+        let awards = if map_open { None } else { awards_page::shown() };
+        let awards_changed = !map_open && (awards != self.awards || (awards.is_some() && (another || of_page)));
         self.awards = awards;
         let menu = f1::overlay::changed();
-        let menu_changed = std::mem::replace(&mut self.menu, menu) != menu || another && open();
+        let menu_changed = !map_open && (std::mem::replace(&mut self.menu, menu) != menu || another && open() || returning_from_map);
         // (Without a picture nobody would see it: it waits.)
         let notice_changed = picture[0] != 0 && (self.notices.turn(now) || another);
-        if !menu_changed && !awards_changed && !figures_due && !notice_changed && !another_kind {
+        if !menu_changed && !awards_changed && !map_changed && !returning_from_map && !figures_due && !notice_changed && !another_kind {
             return;
         }
         (self.figures, self.limits) = (figures, limits);
@@ -483,12 +579,21 @@ impl Panels {
         if picture[0] == 0 {
             return;
         }
-        if menu_changed {
+        if map_open {
+            self.painted[0] = None;
+        } else if menu_changed {
             let began = Instant::now();
             self.painted[0] = f1::overlay::painted((picture[0], picture[1])).map(Arc::new);
             tracing::debug!("panels: the menu is painted in {:.1} ms", began.elapsed().as_secs_f32() * 1000.0);
         }
-        if awards_changed {
+        if map_open && map_changed {
+            if let Some(pm) = map_view.as_ref().and_then(|view| map_view::paint(view, picture)) {
+                crate::map::page::set_hit_boxes(pm.hit_boxes);
+                self.painted[4] = Some(Arc::new(pm.pane));
+            } else {
+                self.painted[4] = None;
+            }
+        } else if !map_open && (awards_changed || returning_from_map) {
             self.painted[4] = self.awards.as_ref().and_then(|view| awards::paint(view, picture)).map(Arc::new);
         }
         if notice_changed {
@@ -578,6 +683,83 @@ impl Panels {
         }
     }
 
+    /// Keyboard and gamepad navigation on the fullscreen Leonida atlas page.
+    fn ask_map(&mut self, key: Option<(u8, bool)>, now: Instant) {
+        use crate::map::page::{self, MapGo};
+        const AROUND: u32 = f1::UP | f1::DOWN | f1::LEFT | f1::RIGHT;
+        const REPEATABLE_VKS: &[u8] = &[0x08, 0x26, 0x28, 0x21, 0x22, b'W', b'S', 0xBB, 0xBD, 0x6B, 0x6D];
+
+        if let Some((vk, again)) = key {
+            page::on_key(vk, again);
+            if !again && REPEATABLE_VKS.contains(&vk) {
+                self.key_again = Some((vk, now + Duration::from_millis(290)));
+            }
+        } else if let Some((vk, at)) = self.key_again {
+            if self.keys.contains(&vk) {
+                if now >= at {
+                    self.key_again = Some((vk, now + Duration::from_millis(75)));
+                    page::on_key(vk, true);
+                }
+            } else {
+                self.key_again = None;
+            }
+        }
+
+        if page::is_typing() {
+            let pads = darner_input::pads_now();
+            self.held = wanted_of_pad(&pads);
+            self.pad = pads.buttons;
+            return;
+        }
+
+        let pads = darner_input::pads_now();
+        let held = wanted_of_pad(&pads);
+        let before = if self.map.is_none() { held } else { self.held };
+        self.held = held;
+        self.pad = pads.buttons;
+
+        // Avoid double-firing fallback keyboard->pad bindings while physical keys are held.
+        if !self.keys.is_empty() {
+            return;
+        }
+
+        let mut what = held & !before;
+        if what & AROUND != 0 {
+            self.again = Some(now + Duration::from_millis(320));
+        } else if held & AROUND == 0 {
+            self.again = None;
+        } else if self.again.is_some_and(|at| now >= at) {
+            self.again = Some(now + Duration::from_millis(85));
+            what |= held & AROUND;
+        }
+
+        let map_go = if what & f1::BACK != 0 {
+            Some(MapGo::Back)
+        } else if what & f1::CONFIRM != 0 {
+            Some(MapGo::Teleport)
+        } else if what & f1::UP != 0 {
+            Some(MapGo::Up)
+        } else if what & f1::DOWN != 0 {
+            Some(MapGo::Down)
+        } else if what & f1::PREV_PAGE != 0 || what & f1::LEFT != 0 {
+            Some(MapGo::CatBefore)
+        } else if what & f1::NEXT_PAGE != 0 || what & f1::RIGHT != 0 {
+            Some(MapGo::CatAfter)
+        } else if what & f1::RESET != 0 {
+            Some(MapGo::ToggleGps)
+        } else if what & f1::RESET_ALL != 0 {
+            Some(MapGo::TogglePanel)
+        } else if pads.buttons & pad::RIGHT_STICK != 0 && before == held {
+            None
+        } else {
+            None
+        };
+        if let Some(g) = map_go {
+            page::go(g, true);
+        }
+        let _ = page::tick_analog(pads.right_x, pads.right_y, pads.left_trigger, pads.right_trigger);
+    }
+
     /// A panel for the picture as it is; `scale`: of the usual size of its text.
     fn paint(&mut self, page: &Page, scale: f32, place: Place) -> Option<Arc<Pane>> {
         let [width, height] = self.picture.map(|n| n as f32);
@@ -613,11 +795,15 @@ enum Place {
 }
 
 #[cfg(test)]
+pub(crate) static TEST_OPEN_LOCK: Mutex<()> = Mutex::new(());
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn keys_and_pads_ask_the_menu() {
+        let _g = lock(&TEST_OPEN_LOCK);
         assert_eq!((wanted(&[0x70]), wanted(&[0x26, 0x0d]), wanted(b"W")), (f1::TOGGLE, f1::UP | f1::CONFIRM, 0));
         const RIGHT: isize = 1 << 24;
         assert_eq!([which(0x11, 0), which(0x11, RIGHT), which(0x12, RIGHT), which(b'Q'.into(), RIGHT)], [0xa2, 0xa3, 0xa5, b'Q']);
