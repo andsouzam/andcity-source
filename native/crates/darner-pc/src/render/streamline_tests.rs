@@ -9,7 +9,7 @@ pub(in super::super) fn in_front() {
     IN_FRONT.store(true, Relaxed);
 }
 
-const PLAIN: Start = Start { wish: Wish::Auto, nvidia: true, card: Arch::Blackwell, unlocker: false, others: false, wine: false, generates: true, upscaled: true, warp: false, unfinished: false };
+const PLAIN: Start = Start { wish: Wish::Auto, nvidia: true, card: Arch::Blackwell, unlocker: false, others: false, int8_fg: false, wine: false, generates: true, upscaled: true, warp: false, unfinished: false };
 
 #[test]
 fn the_row_says_who() {
@@ -34,6 +34,8 @@ fn by_itself_it_is_streamline_on_cards_that_have_it() {
     }
     let older = Start { card: Arch::AmpereTuring, ..PLAIN };
     assert_eq!(stays_out(&Start { unlocker: true, others: true, ..older }), None);
+    assert_eq!(stays_out(&Start { int8_fg: true, ..older }), None);
+    assert_eq!(stays_out(&Start { warp: true, ..PLAIN }), None);
     // Nothing of it is loaded for any of these.
     for start in [
         Start { nvidia: false, card: Arch::Other, ..PLAIN },
@@ -43,7 +45,6 @@ fn by_itself_it_is_streamline_on_cards_that_have_it() {
         Start { others: true, ..older },
         Start { unlocker: true, ..ada },
         Start { wine: true, ..PLAIN },
-        Start { warp: true, ..PLAIN },
         Start { unfinished: true, ..PLAIN },
         Start { generates: false, ..PLAIN },
         Start { upscaled: false, ..PLAIN },
@@ -217,4 +218,12 @@ fn without_it_nothing_is_wanted_of_it_and_nothing_changes() {
     // It cannot be left alone before it is there.
     retire("a test");
     assert!(!is_over());
+}
+
+#[test]
+fn dlss_int8_modes_parse_known_values() {
+    assert_eq!(dlss_int8_modes("off"), Ok(None));
+    assert_eq!(dlss_int8_modes("auto-perf"), Ok(Some(("Auto-PERF", "Performance"))));
+    assert_eq!(dlss_int8_modes("m-int8"), Ok(Some(("M-INT8", "Mixed"))));
+    assert!(dlss_int8_modes("unknown").is_err());
 }

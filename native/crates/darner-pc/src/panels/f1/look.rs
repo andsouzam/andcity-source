@@ -241,7 +241,7 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
     // the rows changed this session (`tabs`).
     (
         QUICK,
-        &[("look.section.quick", &["+picture_preset", "resolution", "frame_rate", "upscaler", "upscaler_mode", "frame_generation", "+ray_tracing", "reflex"])],
+        &[("look.section.quick", &["+picture_preset", "resolution", "frame_rate", "+vsync", "upscaler", "upscaler_mode", "frame_generation", "+ray_tracing", "reflex"])],
     ),
     // Darner's F1 order: picture, screen effects, lighting, memory, frame
     // generation, display and info, stats panel, controls, tools.
@@ -321,7 +321,7 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
             ("look.section.indicators", &["+what_limits_fps", "+fps_line", "+panel_corner", "+advisor"]),
             ("look.section.hud", &["hud_placement", "hud_scale"]),
             ("look.section.language", &["language"]),
-            ("look.section.output", &["+display_mode", "+hdr", "+hdr_paper_white", "+hdr_max_nits", "sync_interval", "+tearing", "+pace"]),
+            ("look.section.output", &["+display_mode", "+vsync", "+hdr", "+hdr_paper_white", "+hdr_max_nits", "sync_interval", "+tearing", "+pace"]),
             ("look.section.start", &["+skip_intro", "+skip_start", "+dark_title"]),
             ("look.section.power", &["+keep_awake", "+pause_idle", "+record_side"]),
             ("look.section.achievements", &["+achievements", "+pause_entries"]),
@@ -1466,19 +1466,20 @@ fn waiting(s: &State, i: usize) -> Option<&'static str> {
         .or_else(|| super::lighting::rays_note(s, key))
 }
 
-/// The note of the Aspect ratio row where it does nothing: the start gives another shape to a chosen 2560x1440 only, and not
+/// The note of the Aspect ratio row where it does nothing: the start gives another shape to a chosen 2560x1440 (or 21:9 on 1920x1080) only, and not
 /// with the smaller console's settings (`crate::settings`). A row that has another shape stays open, to be put back.
 fn shape_note(chosen: Option<(u32, u32)>, small: bool, at: usize) -> Option<&'static str> {
-    (at == 0 && (small || chosen != Some((2560, 1440)))).then_some(if small {
+    (at == 0 && (small || !matches!(chosen, Some((2560, 1440) | (1920, 1080))))).then_some(if small {
         "Works with the Series X settings only (Console)."
     } else {
-        "Works with Resolution 2560x1440 only. At any other Resolution, that one is the shape: leave this on 16:9."
+        "Works with Resolution 2560x1440 (or 21:9 at 1920x1080) only. At any other Resolution, that one is the shape: leave this on 16:9."
     })
 }
 
 #[test]
 fn another_shape_is_offered_where_the_start_makes_one() {
     assert_eq!(shape_note(Some((2560, 1440)), false, 0), None);
+    assert_eq!(shape_note(Some((1920, 1080)), false, 0), None);
     assert!(shape_note(Some((3840, 1600)), false, 0).is_some());
     assert!(shape_note(None, false, 0).is_some());
     assert!(shape_note(Some((2560, 1440)), true, 0).is_some());
@@ -3513,6 +3514,7 @@ fn view(s: &State) -> View {
             let mut notes = if super::picture::live(o.key) || matches!(
                 o.key,
                 "display_mode"
+                    | "vsync"
                     | "fps_line"
                     | "what_limits_fps"
                     | "map_key_speed"
@@ -3566,6 +3568,9 @@ fn view(s: &State) -> View {
             }
             if o.key == "rr_raw" {
                 notes.push(format!("\t{}", crate::render::rr::raw_status()));
+            }
+            if o.key == "vsync" {
+                notes.push(format!("\t{}", crate::render::refresh::vsync_status()));
             }
             if o.key == "native_mouse" && !mouse::live_enabled() {
                 notes.push(t("look.native_mouse.needs_mnk").to_owned());

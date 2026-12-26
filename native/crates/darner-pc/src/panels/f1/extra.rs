@@ -612,6 +612,12 @@ pub(super) const STARTS: &[Start] = &[
     Start { key: "stats_specs", store: Store::Menu, values: SHOWN_HIDDEN, first: Some("DARNER_PANEL_SPECS") },
     Start { key: "stats_graphs", store: Store::Menu, values: SHOWN_HIDDEN, first: Some("DARNER_PANEL_GRAPHS") },
     Start { key: "stats_cost", store: Store::Menu, values: OFF_ON, first: Some("DARNER_PANEL_COST") },
+    Start {
+        key: "vsync",
+        store: Store::Menu,
+        values: &[("", "menu.choice.auto"), ("1", "menu.choice.on"), ("0", "menu.choice.off")],
+        first: Some("DARNER_VSYNC"),
+    },
     Start { key: "tearing", store: Store::Menu, values: ON_OFF, first: Some("DARNER_TEARING") },
     Start {
         key: "pace",
@@ -1270,6 +1276,16 @@ pub(super) fn set(s: &mut State, i: usize, to: usize) {
             crate::panels::f1::base::gpu::overlay::display::set_advisor(on);
         }
         tracing::info!("settings       menu: {} -> {}", o.key, name(o.values[to].1));
+        return;
+    }
+    if o.key == "vsync" {
+        let mode = match value {
+            "1" => Some(true),
+            "0" => Some(false),
+            _ => None,
+        };
+        crate::render::refresh::set_vsync(mode);
+        tracing::info!("settings       menu: vsync -> {}", name(o.values[to].1));
         return;
     }
     if o.key == "display_mode" {

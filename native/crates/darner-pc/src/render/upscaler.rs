@@ -19,6 +19,7 @@ pub(crate) enum Who {
     Own,
     Dlss,
     Fsr,
+    Xess,
 }
 
 impl Who {
@@ -28,6 +29,7 @@ impl Who {
             Who::Own => true,
             Who::Dlss => super::dlss::there(),
             Who::Fsr => super::fsr::there(),
+            Who::Xess => super::xess::there(),
         }
     }
 
@@ -36,12 +38,13 @@ impl Who {
             Who::Own => "the engine's own",
             Who::Dlss => "DLSS",
             Who::Fsr => "FSR",
+            Who::Xess => "XeSS",
         }
     }
 }
 
 /// Those of ours, the best first.
-const OURS: [Who; 2] = [Who::Dlss, Who::Fsr];
+const OURS: [Who; 3] = [Who::Dlss, Who::Fsr, Who::Xess];
 
 /// Whether there is one of ours at all.
 pub(super) fn any() -> bool {
@@ -80,7 +83,7 @@ pub(crate) fn ask_part(part: Option<f64>) {
 
 /// Whether the player wants one of ours, as far as is known before there is a card: whether it is to be had shows later.
 pub(super) fn may_be_ours() -> bool {
-    matches!(ASKED.load(Relaxed), NOTHING | 1 | 2)
+    matches!(ASKED.load(Relaxed), NOTHING | 1 | 2 | 3)
 }
 
 /// Who that number means: one that is not to be had leaves the engine's own.
@@ -89,6 +92,7 @@ fn meant(which: u32, there: impl Fn(Who) -> bool) -> Who {
         NOTHING => OURS.into_iter().find(|&w| there(w)),
         1 => Some(Who::Dlss),
         2 => Some(Who::Fsr),
+        3 => Some(Who::Xess),
         _ => None,
     };
     one.filter(|&w| there(w)).unwrap_or(Who::Own)
@@ -261,6 +265,7 @@ pub unsafe fn install(base: usize, hooks: &'static Hooks, kept: bool) -> Result<
     if !kept && let Some(card) = super::card::get() {
         super::dlss::install(&card.device);
         super::fsr::install(&card.device);
+        super::xess::install(&card.device);
     }
     super::generate::camera_is(base, hooks);
     ABLE.store(base + mode.caps, Relaxed);
@@ -272,7 +277,7 @@ pub unsafe fn install(base: usize, hooks: &'static Hooks, kept: bool) -> Result<
         unsafe { darner_loader::detour(base + f.rva, f.entry, f.rip_relative, ours, original) }.map_err(|e| format!("the engine: {what} at +{:#x}: {e}", f.rva))?;
     }
     tracing::info!("upscaler: {}", asked());
-    if asked().who == Who::Dlss && super::rr::on() {
+    if asked().who == Who::Dlss && super::rr::on() && super::light::rays_wanted() {
         // SAFETY: by contract.
         unsafe { super::rr::filters_off(base) };
     }
@@ -305,10 +310,11 @@ mod tests {
 
     #[test]
     fn one_that_is_not_to_be_had_leaves_the_engine_s_own() {
-        let all = [NOTHING, 0, 1, 2, 3];
-        assert_eq!(all.map(|n| meant(n, |_| true)), [Who::Dlss, Who::Own, Who::Dlss, Who::Fsr, Who::Own]);
-        assert_eq!(all.map(|n| meant(n, |w| w == Who::Fsr)), [Who::Fsr, Who::Own, Who::Own, Who::Fsr, Who::Own]);
-        assert_eq!(all.map(|n| meant(n, |_| false)), [Who::Own; 5]);
+        let all = [NOTHING, 0, 1, 2, 3, 4];
+        assert_eq!(all.map(|n| meant(n, |_| true)), [Who::Dlss, Who::Own, Who::Dlss, Who::Fsr, Who::Xess, Who::Own]);
+        assert_eq!(all.map(|n| meant(n, |w| w == Who::Fsr)), [Who::Fsr, Who::Own, Who::Own, Who::Fsr, Who::Own, Who::Own]);
+        assert_eq!(all.map(|n| meant(n, |w| w == Who::Xess)), [Who::Xess, Who::Own, Who::Own, Who::Own, Who::Xess, Who::Own]);
+        assert_eq!(all.map(|n| meant(n, |_| false)), [Who::Own; 6]);
     }
 
     #[test]

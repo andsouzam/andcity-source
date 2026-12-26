@@ -466,6 +466,22 @@ pub(crate) enum Work {
 
 /// The pixel program that draws the lit windows of buildings far away.
 const FAR_WINDOWS: u64 = 0xa09d_cf11_2c93_45a7;
+/// Compute shader that adds up pixel brightness buckets into the exposure histogram.
+const EXPOSURE_SUMS: u64 = 0x214c_ae4f_6e1e_f745;
+
+/// Whether the exposure sums compute dispatch must wait for the histogram clear ahead of it.
+/// The preceding dispatch (`d511f57ab09c0a90`) empties the histogram with no UAV barrier in the
+/// title's command list, which can wipe out the sums and blow exposure to pure white on NVIDIA RTX
+/// (e.g. RTX 3070). `DARNER_EXPOSURE_UAV_BARRIER=0` disables the barrier.
+pub(super) fn sums_exposure(program: Option<u64>) -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    program == Some(EXPOSURE_SUMS)
+        && *ON.get_or_init(|| {
+            !std::env::var("DARNER_EXPOSURE_UAV_BARRIER")
+                .or_else(|_| std::env::var("LARP_EXPOSURE_UAV_BARRIER"))
+                .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false"))
+        })
+}
 
 /// Whether a draw waits for what dispatches wrote although the engine does not say so. One dispatch writes which windows far away are to be seen,
 /// and how many, right before the draw whose arguments and shaders read both; the engine's own barriers do not cover that (windows stay white or
@@ -1230,6 +1246,9 @@ impl Recorder {
                 r.counts.left_out.fetch_add(1, Relaxed);
                 self.write_down(pipe, "LEFT OUT (arguments)", None, None, None);
                 return;
+            }
+            if sums_exposure(self.hashes()[0]) {
+                self.tracker.memory();
             }
             self.tracker.emit(&list);
             let role = self.role();

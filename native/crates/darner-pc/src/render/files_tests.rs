@@ -693,3 +693,14 @@ fn a_large_card_keeps_more_of_itself_free() {
     assert_eq!(reserve(22_300 * MIB) / MIB, 3337);
     assert_eq!(reserve(30_700 * MIB) / MIB, 6137);
 }
+
+#[test]
+fn kept_cache_is_capped_tightly_on_small_vram_cards() {
+    const GIB: u64 = 1 << 30;
+    const MIB: u64 = 1 << 20;
+    assert_eq!(kept_ceiling(Some(8 * GIB), None), 256 * MIB);
+    assert_eq!(kept_ceiling(Some(12 * GIB), None), 768 * MIB);
+    assert_eq!(kept_ceiling(Some(24 * GIB), None), 1536 * MIB);
+    assert_eq!(kept_ceiling(Some(8 * GIB), Some("512")), 512 * MIB);
+    assert_eq!(kept_most(Some((8 * GIB, 2 * GIB)), 0, 512 * MIB, 0, None), 256 * MIB);
+}

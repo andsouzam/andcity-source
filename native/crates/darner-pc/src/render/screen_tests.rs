@@ -797,7 +797,7 @@ fn streamline_makes_pictures_and_leaves_the_window_to_ours() {
     barred.sort_unstable();
     let state = || {
         let s = lock(&screen.0);
-        (s.chain.as_ref().map(|c| (c.through, c.buffers)), s.generated.made(), s.whys.clone())
+        (s.chain.as_ref().map(|c| (c.proxy == Proxy::Streamline, c.buffers)), s.generated.made(), s.whys.clone())
     };
     let through = state();
     streamline::retire("the test says so");
@@ -807,9 +807,18 @@ fn streamline_makes_pictures_and_leaves_the_window_to_ours() {
     let said = gpu.complaints();
     assert_eq!((through.0, menu, off, after), (Some((true, streamline::BUFFERS)), 0, 0, 0));
     assert!(world >= 60 && larger >= 15 && barred[0] >= 70, "{world} {larger} {barred:?}");
-    assert_eq!(own.0, Some((false, BUFFERS)));
+    assert_eq!(own.0, Some((false, buffers())));
     assert!(own.1 > 0 || generate::wanted().is_err(), "ours makes them");
     assert!(own.2.is_empty() && said.is_empty(), "{:?} {}", own.2, said.join(" | "));
+}
+
+#[test]
+fn swapchain_buffers_default_and_override() {
+    assert_eq!(buffers_for(None, false), 3);
+    assert_eq!(buffers_for(None, true), 4);
+    assert_eq!(buffers_for(Some("2"), true), 2);
+    assert_eq!(buffers_for(Some("4"), false), 4);
+    assert_eq!(buffers_for(Some("9"), false), 4);
 }
 
 /// Whoever shows pictures ends the game when the card's device is gone, and only then. (In a process of its own, which ends by it, and on Windows' own

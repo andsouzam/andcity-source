@@ -15,7 +15,7 @@ use super::super::generate::{Inputs, Said, View};
 use super::*;
 
 /// How many it makes to a frame.
-pub(super) const MOST: u32 = 1;
+pub(in super::super) const MOST: u32 = 1;
 pub(super) const PART: &str = "amd_fidelityfx_framegeneration_dx12.dll";
 
 pub(super) const CREATE: u64 = 0x2_0001;

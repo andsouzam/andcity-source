@@ -789,11 +789,12 @@ fn write_first_start(
 /// where the list has it, else the largest 16:9 one inside it. None where the title's default
 /// (3840x2160) already fits.
 pub fn resolution_for_monitor((w, h): (u32, u32)) -> Option<&'static str> {
-    const LIST: [(&str, u32, u32); 7] = [
+    const LIST: [(&str, u32, u32); 8] = [
         ("3840x2160", 3840, 2160),
         ("5120x1440", 5120, 1440),
         ("3440x1440", 3440, 1440),
         ("2560x1440", 2560, 1440),
+        ("2560x1080", 2560, 1080),
         ("1920x1080", 1920, 1080),
         ("1664x936", 1664, 936),
         ("1280x720", 1280, 720),
@@ -860,6 +861,7 @@ mod tests {
         assert_eq!(resolution_for_monitor((3840, 2160)), None);
         assert_eq!(resolution_for_monitor((5120, 2880)), None);
         assert_eq!(resolution_for_monitor((2560, 1440)), Some("2560x1440"));
+        assert_eq!(resolution_for_monitor((2560, 1080)), Some("2560x1080"));
         assert_eq!(resolution_for_monitor((3440, 1440)), Some("3440x1440"));
         assert_eq!(resolution_for_monitor((1920, 1080)), Some("1920x1080"));
         // Not in the list: the largest 16:9 size inside it.

@@ -20,6 +20,7 @@ use super::rr;
 use super::sharpen;
 use super::stretch;
 use super::upscaler::{self, Who};
+use super::xess;
 
 pub(super) type Params = c_void;
 type Init = unsafe extern "C" fn(*const u8, i32, *const u8, *const u16, *mut c_void, u32, *const Info) -> u32;
@@ -211,6 +212,8 @@ pub(super) fn prepare(device: &ID3D12Device, models: &[std::path::PathBuf]) -> R
 
 /// Gets DLSS ready if it is to be had.
 pub(super) fn install(device: &ID3D12Device) {
+    super::mfg::card_is(device);
+    super::streamline::load_dlss_int8(super::mfg::arch() == super::mfg::Arch::AmpereTuring);
     let models = super::nvidia_files::folders();
     match prepare(device, &models) {
         Ok(path) => tracing::info!("DLSS: ready ({path}; models: {models:?})"),
@@ -265,6 +268,8 @@ struct Asked {
     before: Option<rr::View>,
     /// AMD's, if that is who does it ([`super::fsr`]).
     fsr: Option<fsr::Context>,
+    /// Intel's, if that is who does it ([`super::xess`]).
+    xess: Option<xess::Context>,
     refused: Option<([u32; 2], [u32; 2], u32)>,
     /// Which made the picture before this one (that with the rays: `true`); none: there is nothing before the next.
     last: Option<bool>,
@@ -275,6 +280,8 @@ static CONTEXTS: Mutex<Option<HashMap<usize, Asked>>> = Mutex::new(None);
 static LEFT: Mutex<Vec<(Instant, usize, usize)>> = Mutex::new(Vec::new());
 /// The same of AMD's contexts.
 static LEFT_FSR: Mutex<Vec<(Instant, fsr::Context)>> = Mutex::new(Vec::new());
+/// The same of Intel's contexts.
+static LEFT_XESS: Mutex<Vec<(Instant, xess::Context)>> = Mutex::new(Vec::new());
 static NEXT: AtomicUsize = AtomicUsize::new(1);
 static MADE: AtomicU64 = AtomicU64::new(0);
 
@@ -330,13 +337,24 @@ extern "system" fn create(context: *mut usize, desc: *const u8, _memory: usize) 
         }
         let mut asked = Asked { flags: field(desc, 0x10), most: [field(desc, 0x14), field(desc, 0x18)], ..Asked::default() };
         // (The engine begins anew with every reset, which is when another upscaler counts.)
-        if upscaler::who() == Who::Fsr {
-            held(&LEFT_FSR).retain(|(since, _)| since.elapsed() < GONE);
-            let device = super::card::get().map(|card| card.device.clone());
-            match device.ok_or("there is no card".to_owned()).and_then(|device| fsr::Context::new(&device, desc)) {
-                Ok(context) => asked.fsr = Some(context),
-                Err(why) => tracing::warn!("FSR: not made: {why}{}", if there() { "; DLSS does it" } else { "" }),
+        match upscaler::who() {
+            Who::Fsr => {
+                held(&LEFT_FSR).retain(|(since, _)| since.elapsed() < GONE);
+                let device = super::card::get().map(|card| card.device.clone());
+                match device.ok_or("there is no card".to_owned()).and_then(|device| fsr::Context::new(&device, desc)) {
+                    Ok(context) => asked.fsr = Some(context),
+                    Err(why) => tracing::warn!("FSR: not made: {why}{}", if there() { "; DLSS does it" } else { "" }),
+                }
             }
+            Who::Xess => {
+                held(&LEFT_XESS).retain(|(since, _)| since.elapsed() < GONE);
+                let device = super::card::get().map(|card| card.device.clone());
+                match device.ok_or("there is no card".to_owned()).and_then(|device| xess::Context::new(&device, desc)) {
+                    Ok(context) => asked.xess = Some(context),
+                    Err(why) => tracing::warn!("XeSS: not made: {why}{}", if there() { "; DLSS does it" } else { "" }),
+                }
+            }
+            _ => {}
         }
         tracing::info!("upscaler: the engine begins with it: at most {:?}, to {:?}, marks {:#x}", asked.most, [field::<u32>(desc, 0x1C), field::<u32>(desc, 0x20)], asked.flags);
         let name = NEXT.fetch_add(1, Relaxed);
@@ -357,6 +375,7 @@ extern "system" fn destroy(context: *mut usize, _memory: usize) -> u32 {
             leave(asked.feature);
             leave(asked.rays);
             held(&LEFT_FSR).extend(asked.fsr.map(|context| (Instant::now(), context)));
+            held(&LEFT_XESS).extend(asked.xess.map(|context| (Instant::now(), context)));
         }
         None => return WRONG,
     }
@@ -483,9 +502,11 @@ fn feature(ngx: &Ngx, flags: u32, list: *mut c_void, render: [u32; 2], output: [
             map.u32(name, model);
         }
     } else {
+        // RTX 20/30 (`AmpereTuring`) defaults to lighter Preset K instead of Preset M.
+        let auto_preset = if super::mfg::arch() == super::mfg::Arch::AmpereTuring { PRESET_K } else { PRESET_M };
         map.u32(c"DLSS.Hint.Render.Preset.DLAA", if model == OURS { PRESET_K } else { model });
         for name in [c"DLSS.Hint.Render.Preset.Quality", c"DLSS.Hint.Render.Preset.Balanced", c"DLSS.Hint.Render.Preset.Performance", c"DLSS.Hint.Render.Preset.UltraPerformance"] {
-            map.u32(name, if model == OURS { PRESET_M } else { model });
+            map.u32(name, if model == OURS { auto_preset } else { model });
         }
     }
     let mut handle = std::ptr::null_mut();
@@ -577,7 +598,7 @@ unsafe fn evaluate(r: &mut Recorder, name: usize, desc: *const u8) -> Result<(),
     }
     let jitter = [number(0x168), number(0x16C)];
     let (hdr, vectors_at_output) = (asked.flags & HDR != 0, asked.flags & VECTORS_AT_OUTPUT != 0);
-    let found = if rr::on() && asked.fsr.is_none() {
+    let found = if rr::on() && asked.fsr.is_none() && asked.xess.is_none() {
         rr::find(&renderer, &rr::Wanted { render, jitter, depth: &depth, vectors: &vectors, hdr, vectors_at_output })
     } else {
         None
@@ -616,8 +637,42 @@ unsafe fn evaluate(r: &mut Recorder, name: usize, desc: *const u8) -> Result<(),
             neural = super::neural::copied(list, &depth, &vectors, said, inputs.as_ref().map(|i| &i.copies));
             return;
         }
+        if let Some(context) = &mut asked.xess {
+            let between = sharpen::between(&renderer.device, &out, output);
+            if let Some(between) = &between {
+                turn(list, between, Is::Home, Is::Written);
+            }
+            let target = between.as_ref().unwrap_or(&out.resource);
+            done = context.record(
+                list,
+                &xess::Dispatch {
+                    color: &color,
+                    depth: &depth,
+                    vectors: &vectors,
+                    exposure: exposure.as_ref(),
+                    output: target,
+                    jitter,
+                    vectors_scale: [number(0x170), number(0x174)],
+                    render,
+                    output_size: output,
+                    pre_exposure: number(0x194),
+                    reset,
+                },
+            );
+            match &between {
+                Some(between) if done.is_ok() => sharpen::record(&renderer.device, list, between, &out, output, hdr),
+                Some(between) => turn(list, between, Is::Written, Is::Home),
+                None => {}
+            }
+            turn(list, &out.resource, Is::Written, Is::Home);
+            if done.is_ok() {
+                inputs = super::generate::copied(list, &depth, &vectors, said);
+            }
+            neural = super::neural::copied(list, &depth, &vectors, said, inputs.as_ref().map(|i| &i.copies));
+            return;
+        }
         let Some(ngx) = NGX.get() else {
-            done = Err("neither FSR nor DLSS is there".into());
+            done = Err("neither FSR, XeSS, nor DLSS is there".into());
             turn(list, &out.resource, Is::Written, Is::Home);
             return;
         };

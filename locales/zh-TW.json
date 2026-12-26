@@ -2351,6 +2351,8 @@
         "online.done.lan_found": "Found {0} on your network.",
         "online.done.scanning": "Looking for lobbies...",
         "look.text_box.pad": "D-pad: move · A: type · X: delete · Y: space · LB: caps · RB: done · B: cancel",
-        "look.text_box.keys": "Type · Enter: done · Esc: cancel · Backspace: delete · Ctrl+V: paste · or click the keys"
+        "look.text_box.keys": "Type · Enter: done · Esc: cancel · Backspace: delete · Ctrl+V: paste · or click the keys",
+        "look.start.vsync.label": "VSYNC",
+        "look.start.vsync.about": "Synchronizes presentation with the display refresh (no tearing; Auto follows Sync interval even with Frame Generation on; On forces VSync; Off unlocks frames). Applies at once."
     }
 }

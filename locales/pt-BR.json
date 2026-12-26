@@ -1205,11 +1205,11 @@
         "setting.exposure.label": "Exposição",
         "setting.first_person.about": "A visão dos olhos do personagem, a pé e dirigindo (o jogo tem essa vista, mas nenhum controle a alcança). F7 também alterna. Somente na build 1.0.2.1.",
         "setting.first_person.label": "Visão em primeira pessoa",
-        "setting.frame_generation.about": "Quadros gerados entre os quadros do jogo: um, dois ou três para cada quadro (2x a 4x; o FSR cria um). Requer upscaling DLSS ou FSR.",
-        "setting.frame_generation.about.native": "Quadros gerados entre os quadros do jogo: com DLSS, de um a cinco para cada um (2x a 6x), conforme a placa permite; o FSR gera um (2x). Requer DLSS ou FSR como upscaler.",
+        "setting.frame_generation.about": "Quadros gerados entre os quadros do jogo: automático prefere 2x na metade da taxa da tela (sobe sob carga contínua), ou fixo 2x a 6x no DLSS (RTX 40/50 ou RTX 30 via dlss-int8/MFG), 2x no FSR e 2x a 4x no XeSS. Requer upscaling DLSS, FSR ou XeSS.",
+        "setting.frame_generation.about.native": "Quadros gerados entre os quadros do jogo: automático prefere 2x na metade da taxa da tela (sobe sob carga contínua), ou fixo 2x a 6x no DLSS (RTX 40/50 ou RTX 30 via dlss-int8/MFG), 2x no FSR e 2x a 4x no XeSS. Requer upscaling DLSS, FSR ou XeSS.",
         "setting.frame_generation.label": "Geração de quadros",
-        "setting.frame_generator.about": "O que gera os quadros entre os quadros do jogo: geração de quadros NVIDIA DLSS ou AMD FSR. Ambas funcionam com qualquer upscaler.",
-        "setting.frame_generator.about.native": "O que gera os quadros entre os quadros do jogo: NVIDIA DLSS (RTX 40 e 50) ou AMD FSR (2x, em qualquer placa). O XeSS não gera nenhum neste programa: escolha DLSS ou FSR.",
+        "setting.frame_generator.about": "O que gera os quadros entre os quadros do jogo: NVIDIA DLSS (Streamline; RTX 40/50 ou RTX 30 com dlss-int8/MFG), AMD FSR (2x em qualquer placa) ou Intel XeSS (2x em NVIDIA/AMD, até 4x em Intel Arc).",
+        "setting.frame_generator.about.native": "O que gera os quadros entre os quadros do jogo: NVIDIA DLSS (Streamline; RTX 40/50 ou RTX 30 com dlss-int8/MFG), AMD FSR (2x em qualquer placa) ou Intel XeSS (2x em NVIDIA/AMD, até 4x em Intel Arc).",
         "setting.frame_generator.label": "TIPO DE GERAÇÃO DE QUADROS",
         "setting.frame_rate.about": "Quadros por segundo que o jogo pretende atingir: o intervalo de quadros solicitado e o menor incremento do relógio do jogo.",
         "setting.frame_rate.label": "Limite de quadros",
@@ -2348,6 +2348,8 @@
         "online.done.lan_found": "Found {0} on your network.",
         "online.done.scanning": "Looking for lobbies...",
         "look.text_box.pad": "D-pad: move · A: type · X: delete · Y: space · LB: caps · RB: done · B: cancel",
-        "look.text_box.keys": "Type · Enter: done · Esc: cancel · Backspace: delete · Ctrl+V: paste · or click the keys"
+        "look.text_box.keys": "Type · Enter: done · Esc: cancel · Backspace: delete · Ctrl+V: paste · or click the keys",
+        "look.start.vsync.label": "VSYNC",
+        "look.start.vsync.about": "Sincroniza a apresentação com a taxa de atualização da tela (sem tearing; Automático segue o Intervalo de sincronização inclusive com Geração de Quadros ativa; Ligado força VSync; Desligado libera quadros). Aplica na hora."
     }
 }

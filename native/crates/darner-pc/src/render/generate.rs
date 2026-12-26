@@ -22,6 +22,8 @@ use crate::d3d::err;
 
 /// The most there are to each of the engine's frames (6x, the most NVIDIA's library makes on any card; what it says of this one counts).
 pub(super) const MOST: u32 = 5;
+/// Sentinel value stored in [`ASKED`] for adaptive frame generation (`frame_generation = auto`).
+pub(super) const ADAPTIVE: u32 = 6;
 
 fn held<T>(lock: &'static Mutex<T>) -> MutexGuard<'static, T> {
     lock.lock().unwrap_or_else(|e| e.into_inner())
@@ -34,8 +36,7 @@ fn held<T>(lock: &'static Mutex<T>) -> MutexGuard<'static, T> {
 pub(super) enum Generator {
     Dlss,
     Fsr,
-    /// Another one the settings know and that is not here yet.
-    Later(&'static str),
+    Xess,
 }
 
 impl Generator {
@@ -44,7 +45,7 @@ impl Generator {
         match self {
             Generator::Dlss => Some(0),
             Generator::Fsr => Some(1),
-            Generator::Later(_) => None,
+            Generator::Xess => None,
         }
     }
 }
@@ -54,7 +55,7 @@ impl std::fmt::Display for Generator {
         f.write_str(match self {
             Generator::Dlss => "DLSS",
             Generator::Fsr => "FSR",
-            Generator::Later(name) => name,
+            Generator::Xess => "XeSS",
         })
     }
 }
@@ -70,22 +71,35 @@ const UNHEARD: [&str; 2] = ["DLSS is not to be had here", "AMD's library is not 
 /// The library refuses pictures like the ones there are now.
 static REFUSED: AtomicBool = AtomicBool::new(false);
 
-/// So many pictures to each of the engine's frames from its next present on (0: none).
+/// So many pictures to each of the engine's frames from its next present on (0: none, [`ADAPTIVE`]: `auto`).
 pub fn ask(count: u32) {
-    ASKED.store(count.min(MOST), Relaxed);
+    let stored = if count == ADAPTIVE { ADAPTIVE } else { count.min(MOST) };
+    ASKED.store(stored, Relaxed);
+    super::fgpace::set(stored == ADAPTIVE);
+}
+
+pub(super) fn is_adaptive() -> bool {
+    ASKED.load(Relaxed) == ADAPTIVE
+}
+
+/// How many extra frames the player currently asks for (`0` = off, [`ADAPTIVE`] = `auto`).
+pub(super) fn asked_count() -> u32 {
+    ASKED.load(Relaxed)
 }
 
 pub fn ask_generator(who: Option<u32>) {
     WHO.store(who.unwrap_or(0), Relaxed);
 }
 
-/// Whom the settings' number means: if they leave it open, DLSS where it makes any, else FSR where that does.
-fn chosen(who: u32, can: [bool; 2]) -> Generator {
+/// Whom the settings' number means: if they leave it open, DLSS where it makes any, else FSR, else XeSS.
+fn chosen(who: u32, can: [bool; 3]) -> Generator {
     match who {
         1 => Generator::Dlss,
         2 => Generator::Fsr,
-        3 => Generator::Later("XeSS"),
-        _ if !can[0] && can[1] => Generator::Fsr,
+        3 => Generator::Xess,
+        _ if can[0] => Generator::Dlss,
+        _ if can[1] => Generator::Fsr,
+        _ if can[2] => Generator::Xess,
         _ => Generator::Dlss,
     }
 }
@@ -99,6 +113,19 @@ fn answers() -> [Result<u32, String>; 2] {
             if i == 0 { offered.map(super::mfg::most) } else { offered }
         }
     })
+}
+
+/// Maximum extra frames supported by DLSS on this card (at least 1).
+pub(super) fn max_offered_dlss() -> u32 {
+    if super::streamline::dlss_fg_unlocker_active() {
+        return MOST;
+    }
+    OFFERED[0]
+        .get()
+        .and_then(|res| res.as_ref().ok().copied())
+        .map(super::mfg::most)
+        .unwrap_or(1)
+        .max(1)
 }
 
 /// What its library says of this card.
@@ -141,30 +168,37 @@ pub(crate) fn status() -> String {
     {
         return does;
     }
-    told(&stands(), REFUSED.load(Relaxed), super::mfg::is_left_off())
+    let st = stands();
+    if st.1 == Generator::Xess && super::xefg::presents() {
+        return super::xefg::does();
+    }
+    told(&st, REFUSED.load(Relaxed), super::mfg::is_left_off(), is_adaptive())
 }
 
 /// `more`: DLSS would make more to a frame on this card with the unlocker, which is off.
-fn told((asked, who, wanted): &(u32, Generator, Result<u32, String>), refused: bool, more: bool) -> String {
+fn told((asked, who, wanted): &(u32, Generator, Result<u32, String>), refused: bool, more: bool, adaptive: bool) -> String {
+    let auto = if adaptive { " (auto)" } else { "" };
     match wanted {
         _ if *asked == 0 => "Frame generation is off".into(),
         Err(why) => format!("No frame generation: {why}"),
         Ok(0) => "Frame generation rests while a cutscene plays".into(),
         Ok(_) if refused => format!("No frame generation: {who} refuses pictures of this size (the log says how)"),
         Ok(made) if made < asked && more && *who == Generator::Dlss => {
-            format!("Frame generation: {}x by {who}. For more, turn on the MFG unlocker and restart", made + 1)
+            format!("Frame generation: {}x{auto} by {who}. For more, turn on the MFG unlocker and restart", made + 1)
         }
-        Ok(made) if made < asked => format!("Frame generation: {}x by {who}, the most it makes here", made + 1),
-        Ok(made) => format!("Frame generation: {}x by {who}", made + 1),
+        Ok(made) if made < asked => format!("Frame generation: {}x{auto} by {who}, the most it makes here", made + 1),
+        Ok(made) => format!("Frame generation: {}x{auto} by {who}", made + 1),
     }
 }
 
 /// How many the player asks for, who is to make them, and how many are made to each frame, or why none.
 pub(super) fn stands() -> (u32, Generator, Result<u32, String>) {
-    let (count, number, answers) = (ASKED.load(Relaxed), WHO.load(Relaxed), answers());
+    let (raw, number, answers) = (ASKED.load(Relaxed), WHO.load(Relaxed), answers());
     let streamline = super::streamline::live();
-    let who = chosen(number, [answers[0].is_ok() || streamline, answers[1].is_ok()]);
-    let each = if who == Generator::Dlss { forced(count) } else { count };
+    let xess_can = !super::xefg::failed() && super::xefg::installed();
+    let who = chosen(number, [answers[0].is_ok() || streamline, answers[1].is_ok(), xess_can]);
+    let count = if raw == ADAPTIVE { super::fgpace::each(MOST) } else { raw };
+    let each = if who == Generator::Dlss && raw != ADAPTIVE { forced(count) } else { count };
     let wanted = match allowed(each, who, number, &answers) {
         // (The window is Streamline's until the game ends.)
         Ok(1..) if streamline && who != Generator::Dlss => Err(format!("{who}'s counts from the next start on")),
@@ -176,7 +210,7 @@ pub(super) fn stands() -> (u32, Generator, Result<u32, String>) {
 }
 
 /// Why there is none while the engine makes its picture as large as the screen itself.
-const OWN: &str = "it needs DLSS or FSR as the upscaler: the game's own does not say what is needed of a frame";
+const OWN: &str = "it needs DLSS, FSR or XeSS as the upscaler: the game's own does not say what is needed of a frame";
 
 /// How many are made to each frame, or why none.
 pub(super) fn wanted() -> Result<u32, String> {
@@ -195,11 +229,36 @@ fn forced(count: u32) -> u32 {
 
 /// How many Streamline is to make to each frame, where it is the one who does ([`super::streamline`]).
 pub(super) fn asked_of_streamline() -> u32 {
-    let count = ASKED.load(Relaxed);
-    let rests = count > 0 && NOT_IN_CUTSCENES.load(Relaxed) && crate::trainer::cutscene_plays();
+    let raw = ASKED.load(Relaxed);
+    let rests = raw > 0 && NOT_IN_CUTSCENES.load(Relaxed) && crate::trainer::cutscene_plays();
     // (Whether DLSS's own library is there besides does not count: Streamline has its own.)
-    let who = chosen(WHO.load(Relaxed), [true, false]);
-    if who != Generator::Dlss || rests || GAVE_UP[0].get().is_some() { 0 } else { forced(count) }
+    let who = chosen(WHO.load(Relaxed), [true, false, false]);
+    if who != Generator::Dlss || raw == 0 || rests || GAVE_UP[0].get().is_some() {
+        return 0;
+    }
+    if raw == ADAPTIVE {
+        let most = if super::streamline::dlss_fg_unlocker_active() { MOST } else { super::streamline::most_offered() };
+        super::fgpace::each(most)
+    } else {
+        forced(raw)
+    }
+}
+
+/// Total display multiplier asked for XeSS FG (`2..=4`), or 0 if not using XeSS FG.
+pub(super) fn asked_of_xess() -> u32 {
+    if WHO.load(Relaxed) != 3 {
+        return 0;
+    }
+    let raw = ASKED.load(Relaxed);
+    match raw {
+        0 => 0,
+        ADAPTIVE => super::fgpace::each(2).saturating_add(1).clamp(2, 4),
+        n => (n + 1).clamp(2, 4),
+    }
+}
+
+pub(super) fn is_xess_paused() -> bool {
+    ASKED.load(Relaxed) == 0 || (NOT_IN_CUTSCENES.load(Relaxed) && crate::trainer::cutscene_plays())
 }
 
 /// `number`: whom the settings name.
@@ -207,11 +266,20 @@ fn allowed(count: u32, who: Generator, number: u32, answers: &[Result<u32, Strin
     if count == 0 {
         return Ok(0);
     }
-    let Some(i) = who.place() else { return Err(format!("{who}'s is not in Native yet. Choose DLSS or FSR")) };
+    let Some(i) = who.place() else {
+        return if !super::xefg::installed() {
+            Err("XeSS: libxess_fg.dll and libxell.dll are not in xess\\".into())
+        } else if super::xefg::failed() {
+            Err("XeSS: refused the swap chain".into())
+        } else {
+            let most = super::xefg::most();
+            Ok(if most > 1 { count.min(most - 1) } else { count.min(2) })
+        };
+    };
     match (&answers[i], answers) {
         (Ok(most), _) => Ok(count.min(*most)),
         // (Nobody was named, and neither can.)
-        (_, [Err(dlss), Err(fsr)]) if !(1..=2).contains(&number) => Err(format!("DLSS: {dlss}; FSR: {fsr}")),
+        (_, [Err(dlss), Err(fsr)]) if !(1..=3).contains(&number) => Err(format!("DLSS: {dlss}; FSR: {fsr}")),
         (Err(why), _) => Err(format!("{who}: {why}")),
     }
 }
@@ -482,7 +550,7 @@ pub(super) fn copy(list: &ID3D12GraphicsCommandList7, depth: &Tex, vectors: &Tex
 /// The upscaler's work is in `list`, which is open: the frame's depth and movements are copied behind it. Nothing, if nobody wants them.
 /// [`recorded`] has to follow.
 pub(super) fn copied(list: &ID3D12GraphicsCommandList7, depth: &Tex, vectors: &Tex, said: Said) -> Option<Inputs> {
-    if !matches!(wanted(), Ok(1..)) && super::streamline::wants() == 0 && !super::warp::wanted() {
+    if !matches!(wanted(), Ok(1..)) && super::streamline::wants() == 0 && !super::xefg::gathers() && !super::warp::wanted() {
         return None;
     }
     let copies = match copy(list, depth, vectors) {

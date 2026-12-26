@@ -40,10 +40,47 @@ pub(crate) use super::handles::is_handle;
 const FRAMES: u64 = 6;
 /// Of the card's memory, what textures nobody shows leave to everybody else at the least.
 const RESERVE: u64 = 1 << 30;
+/// Maximum reserve left for driver, RT, FG and desktop when trimming unused textures.
+const KEPT_RESERVE_MAX: u64 = 2 << 30;
+/// Default caps on unused textures kept for reuse (`DARNER_KEPT_MIPS_MB` overrides).
+const KEPT_CAP_SMALL: u64 = 256 << 20;
+const KEPT_CAP_MIDDLE: u64 = 768 << 20;
+const KEPT_CAP_LARGE: u64 = 1536 << 20;
 /// A card that has more than this leaves a third of what is beyond it, too.
 const PLENTY: u64 = 12 << 30;
 /// The same if Windows does not say how much there is: bytes of such textures.
 const UNTOLD: u64 = 1 << 30;
+
+fn kept_reserve(budget: u64) -> u64 {
+    (budget / 7).clamp(RESERVE, KEPT_RESERVE_MAX)
+}
+
+fn kept_ceiling(budget: Option<u64>, manual_mb: Option<&str>) -> u64 {
+    if let Some(mb) = manual_mb.and_then(|v| v.trim().parse::<u64>().ok()) {
+        return mb.saturating_mul(1 << 20);
+    }
+    match budget {
+        Some(b) if b < (10 << 30) => KEPT_CAP_SMALL,
+        Some(b) if b < (18 << 30) => KEPT_CAP_MIDDLE,
+        Some(_) => KEPT_CAP_LARGE,
+        None => UNTOLD,
+    }
+}
+
+fn kept_most(budget: Option<(u64, u64)>, spare: u64, kept: u64, beside: u64, manual_mb: Option<&str>) -> u64 {
+    let cap = kept_ceiling(budget.map(|(b, _)| b), manual_mb);
+    let room = budget.map_or(UNTOLD, |(budget, used)| {
+        let others = used.saturating_sub(spare + kept);
+        let res = reserve(budget).max(kept_reserve(budget));
+        budget.saturating_sub(res).saturating_sub(others).saturating_sub(beside)
+    });
+    room.min(cap)
+}
+
+fn kept_asked() -> Option<&'static str> {
+    static ASKED: OnceLock<Option<String>> = OnceLock::new();
+    ASKED.get_or_init(|| std::env::var("DARNER_KEPT_MIPS_MB").or_else(|_| std::env::var("LARP_KEPT_MIPS_MB")).ok()).as_deref()
+}
 /// Bytes of loaded textures that wait for a thread to lay them out. (Past it whoever brings one does it himself.)
 const STAGED: usize = 256 << 20;
 /// Memory for reads that is kept for the next ones, in blocks of two to the power of so much and more.
@@ -1226,10 +1263,7 @@ impl Files {
         let (beside, _) = self.card.memory_beside();
         let mut books = self.books();
         let kept = books.store.kept_bytes;
-        let most = budget.map_or(UNTOLD, |(budget, used)| {
-            let others = used.saturating_sub(spare + kept);
-            budget.saturating_sub(reserve(budget)).saturating_sub(others).saturating_sub(beside)
-        });
+        let most = kept_most(budget, spare, kept, beside, kept_asked());
         let most = most.min(promise::may_stay(kept, spare));
         let gone = books.store.trim(most);
         self.counts.trimmed.fetch_add(gone, Relaxed);

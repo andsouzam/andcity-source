@@ -151,6 +151,16 @@ pub(super) struct Work<'a> {
     pub(super) field: Option<&'a ID3D12Resource>,
 }
 
+/// Opt-in projection-only camera mode for DLSS-G (`DARNER_FG_PROJECTION=1`), to test if generated frames ghost less without reprojection history.
+pub(super) fn projection_camera() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var("DARNER_FG_PROJECTION")
+            .or_else(|_| std::env::var("LARP_FG_PROJECTION"))
+            .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true"))
+    })
+}
+
 impl Work<'_> {
     /// Records all of them.
     ///
@@ -162,8 +172,13 @@ impl Work<'_> {
         let map = Map(self.feature.params as *mut Params);
         let (said, view) = (&self.inputs.said, self.view);
         let (to_clip, from_clip) = (single(&view.to_clip), single(&view.from_clip));
-        let (to_earlier, from_earlier) = (single(&view.to(self.earlier)), single(&self.earlier.to(view)));
         let same: [[f32; 4]; 4] = std::array::from_fn(|i| std::array::from_fn(|j| f32::from(u8::from(i == j))));
+        let proj_only = projection_camera();
+        let (to_earlier, from_earlier) = if proj_only {
+            (same, same)
+        } else {
+            (single(&view.to(self.earlier)), single(&self.earlier.to(view)))
+        };
         let _one = held(&ONE);
         for (name, texture) in [(c"DLSSG.Backbuffer", self.picture), (c"DLSSG.MVecs", &self.inputs.copies.vectors), (c"DLSSG.Depth", &self.inputs.copies.depth)] {
             map.resource(name, texture.as_raw());
@@ -182,7 +197,11 @@ impl Work<'_> {
             map.pointer(name, matrix.as_ptr().cast());
         }
         let or_one = |v: f32| if v == 0.0 { 1.0 } else { v };
-        let [right, up, forward, at] = view.axes();
+        let [right, up, forward, at] = if proj_only {
+            [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, -1.0], [0.0, 0.0, 0.0]]
+        } else {
+            view.axes()
+        };
         for (name, value) in [
             // (On the screen: twice as much, and upwards.)
             (c"DLSSG.JitterOffsetX", 2.0 * said.jitter[0] / said.render[0].max(1) as f32),

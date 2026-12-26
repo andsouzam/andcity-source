@@ -147,7 +147,22 @@ fn waited(mode: u8, generates: bool) -> u8 {
     if mode != OFF && generates { mode | OURS } else { mode }
 }
 
+fn reflex_with_xefg() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var("DARNER_REFLEX_WITH_XEFG")
+            .or_else(|_| std::env::var("LARP_REFLEX_WITH_XEFG"))
+            .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true"))
+    })
+}
+
 fn api() -> Option<Way> {
+    if super::xefg::reserves_latency() && !reflex_with_xefg() {
+        if GIVEN.load(Acquire) != OFF {
+            give(OFF);
+        }
+        return None;
+    }
     let wanted = waited(meant(WANTED.load(Relaxed), streamline::needs_reflex()), GENERATES.load(Relaxed));
     if GIVEN.load(Acquire) != wanted {
         give(wanted);
@@ -353,6 +368,7 @@ fn tick_begins() {
         Way::Driver(api) => (unsafe { (api.sleep)(api.device as *mut c_void) }, number()),
     };
     let slept = began.elapsed().as_micros() as u64;
+    super::fgpace::note_reflex_sleep(slept);
     COUNTS[0].fetch_add(1, Relaxed);
     COUNTS[1].fetch_add(slept, Relaxed);
     COUNTS[2].fetch_max(slept, Relaxed);

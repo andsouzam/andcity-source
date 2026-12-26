@@ -1246,11 +1246,11 @@
         "setting.exposure.label": "Exposure",
         "setting.first_person.about": "The view from the character's eyes, on foot and driving (the title has it, no control of its reaches it). F7 switches it too. Game build 1.0.2.1 only.",
         "setting.first_person.label": "First-person view",
-        "setting.frame_generation.about": "Pictures generated between the title's frames: one to five to each (2x to 6x; FSR and DittoSR make one). Needs DLSS, FSR or DittoSR upscaling.",
-        "setting.frame_generation.about.native": "Pictures generated between the game's frames: with DLSS one to five to each (2x to 6x), as many as the card can; FSR makes one (2x). Needs DLSS or FSR as the upscaler.",
+        "setting.frame_generation.about": "Pictures generated between game frames: auto prefers 2x at half refresh (steps up under load), or fixed 2x to 6x with DLSS (RTX 40/50 or RTX 30 via dlss-int8/MFG), 2x with FSR, and 2x to 4x with XeSS. Needs DLSS, FSR, or XeSS upscaling.",
+        "setting.frame_generation.about.native": "Pictures generated between game frames: auto prefers 2x at half refresh (steps up under load), or fixed 2x to 6x with DLSS (RTX 40/50 or RTX 30 via dlss-int8/MFG), 2x with FSR, and 2x to 4x with XeSS. Needs DLSS, FSR, or XeSS upscaling.",
         "setting.frame_generation.label": "Frame generation",
-        "setting.frame_generator.about": "What generates the pictures between the title's frames: NVIDIA DLSS frame generation, AMD FSR's, MVFG, the layer's own (any card, up to 6x), or DittoSR's (its ini's frame_gen=1). Each works with each upscaler.",
-        "setting.frame_generator.about.native": "What generates the pictures between the game's frames: NVIDIA's DLSS (RTX 40 and 50) or AMD's FSR (2x, on any card). XeSS makes none in this program: choose DLSS or FSR.",
+        "setting.frame_generator.about": "What generates intermediate frames: NVIDIA DLSS (Streamline; RTX 40/50 or RTX 30 with dlss-int8/MFG), AMD FSR (2x on any GPU), or Intel XeSS (2x on NVIDIA/AMD, up to 4x on Intel Arc).",
+        "setting.frame_generator.about.native": "What generates intermediate frames: NVIDIA DLSS (Streamline; RTX 40/50 or RTX 30 with dlss-int8/MFG), AMD FSR (2x on any GPU), or Intel XeSS (2x on NVIDIA/AMD, up to 4x on Intel Arc).",
         "setting.frame_generator.label": "FRAME GEN TYPE",
         "setting.frame_rate.about": "Frames a second the title aims for: the frame interval it asks for and the least step of its game clock.",
         "setting.frame_rate.label": "Frame rate cap",
@@ -2349,6 +2349,8 @@
         "online.done.lan_found": "Found {0} on your network.",
         "online.done.scanning": "Looking for lobbies...",
         "look.text_box.pad": "D-pad: move · A: type · X: delete · Y: space · LB: caps · RB: done · B: cancel",
-        "look.text_box.keys": "Type · Enter: done · Esc: cancel · Backspace: delete · Ctrl+V: paste · or click the keys"
+        "look.text_box.keys": "Type · Enter: done · Esc: cancel · Backspace: delete · Ctrl+V: paste · or click the keys",
+        "look.start.vsync.label": "VSYNC",
+        "look.start.vsync.about": "Synchronizes presentation with the display refresh (no tearing; Auto follows Sync interval even with Frame Generation on; On forces VSync; Off unlocks frames). Applies at once."
     }
 }

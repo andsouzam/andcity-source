@@ -38,8 +38,18 @@ mod generated;
 mod over;
 use generated::{Engines, Generated};
 
-/// Buffers of the window: one is on the screen, one waits for it, one is drawn into.
-const BUFFERS: u32 = 3;
+/// Buffers of the window: one is on the screen, one waits for it, one is drawn into (four with frame generation or MFG unlocker). (`DARNER_SWAP_BUFFERS`: 2 to 4.)
+fn buffers() -> u32 {
+    static COUNT: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *COUNT.get_or_init(|| {
+        let fg_ready = generate::asked_count() > 0 || crate::mods::unlocker_loaded() || streamline::dlss_fg_unlocker_active();
+        buffers_for(std::env::var("DARNER_SWAP_BUFFERS").ok().as_deref(), fg_ready)
+    })
+}
+
+fn buffers_for(said: Option<&str>, fg_ready: bool) -> u32 {
+    said.and_then(|v| v.trim().parse::<i64>().ok()).map_or(if fg_ready { 4 } else { 3 }, |n| n.clamp(2, 4) as u32)
+}
 /// Lists of a present the card may not be through with. The next one waits.
 const IN_THE_AIR: usize = 8;
 const CORNER: &[u8] = include_bytes!("../../shaders/screen_corner.dxil");
@@ -244,12 +254,7 @@ impl State {
         let canvas = Canvas::of(canvas::on_screen(meant, window::screens_size()), self.inside);
         let picture_is = size;
         let size = canvas.size;
-        if self.chain.as_ref().is_some_and(|c| c.through) && streamline::is_over() {
-            // (A window has one set of buffers at a time: these go first.)
-            self.settle()?;
-            self.let_go();
-            self.plain = None;
-        }
+        self.sync_proxy()?;
         self.has_front()?;
         let window = match &self.chain {
             Some(chain) => chain.window,
@@ -271,33 +276,40 @@ impl State {
             self.settle()?;
             let chain = self.chain.as_mut().ok_or("there is no window")?;
             window::shows(meant);
-            if chain.through {
-                streamline::off();
+            match chain.proxy {
+                Proxy::Streamline => streamline::off(),
+                Proxy::Xess => super::xefg::resizing(),
+                Proxy::None => {}
             }
             if let Err(why) = chain.change(&self.device, size, shown) {
-                if chain.through {
+                if chain.proxy == Proxy::Streamline {
                     streamline::retire(why.clone());
                 }
                 return Err(why);
             }
         }
-        // (Streamline makes them at the present, or we do, never both.)
-        let through = self.chain.as_ref().is_some_and(|c| c.through);
+        // (Streamline or XeSS generates at the present, or we do, never both.)
+        let proxy = self.chain.as_ref().map_or(Proxy::None, |c| c.proxy);
         let panes = (self.over)(size);
         let engines = Engines { picture: &picture, bright: planes[under].colours == BRIGHT, over: over.as_ref(), size: picture_is, canvas, format, panes: &panes };
-        if !through && self.generates(&engines, self.shots.wants(frame))? {
+        if proxy == Proxy::None && self.generates(&engines, self.shots.wants(frame))? {
             self.shown += 1;
             self.covered += u64::from(over.is_some());
             frames::shown();
             return Ok(());
         }
         self.catch_up()?;
-        let gathers = through && self.gathers();
+        let gathers = self.gathers(proxy);
         let inputs = if gathers { generate::take() } else { None };
         // (Apart from it, if there is something apart.)
         let apart = inputs.is_some() && (over.is_some() || !panes.is_empty());
         // (A frame is not to be lost for it.)
-        let plain = apart.then(|| self.plain(size, shown).map_err(streamline::retire).ok()).flatten();
+        let plain = apart
+            .then(|| {
+                let res = self.plain(size, shown);
+                if proxy == Proxy::Streamline { res.map_err(streamline::retire).ok() } else { res.ok() }
+            })
+            .flatten();
         let chain = self.chain.as_ref().ok_or("there is no window")?;
         // (By the window's own queue, if there is one: behind what the engine drew until now, and before what it draws next, maybe into the same pictures.)
         if let Some(front) = &self.front {
@@ -327,13 +339,16 @@ impl State {
                 None => super::neural::over(&self.device, &list, &picture.resource, bright.then_some(chain.white), &mut flight.keeps),
             };
             let (texture, format_of_it) = worked.as_ref().map_or((&picture.resource, format), |(t, f)| (t, *f));
-            let turned = if gathers {
+            let turned = if gathers && proxy == Proxy::Streamline {
                 let of = warp::Picture { texture, size: picture_is, format: format_of_it };
                 let turned = self.warp.before_streamline(&self.device, &list, of, inputs.as_ref(), size, &mut flight.keeps);
                 turned.map(|(texture, said)| {
                     field = Some(said);
                     texture
                 })
+            } else if gathers {
+                self.warp.aside();
+                None
             } else if self.generated.on() {
                 None
             } else {
@@ -371,6 +386,16 @@ impl State {
                 None
             };
             barrier(&list, buffer, now, Use::Shown);
+            if proxy == Proxy::Xess {
+                let hudless = plain.as_ref().map_or(buffer, |p| &p.0);
+                super::xefg::tag(&list, hudless, D3D12_RESOURCE_STATES(0), size, inputs.as_ref());
+                if let Some(inputs) = &inputs {
+                    flight.keeps.push(Box::new(inputs.copies.clone()));
+                }
+            }
+            if proxy == Proxy::Streamline {
+                flight.keeps.push(Box::new(field.clone()));
+            }
             read
         };
         flight.pictures.push(picture);
@@ -386,20 +411,41 @@ impl State {
         if let Some(front) = &self.front {
             front.air.before(&self.queue, front.air.n)?;
         }
+        let through = proxy == Proxy::Streamline;
+        let xess_fg = proxy == Proxy::Xess;
         let marked = reflex::present_begin();
         if through {
             let plain = plain.as_ref().map(|p| &p.0);
-            streamline::before_present(&streamline::Shows { frame: marked, size, inputs: inputs.as_ref(), plain, field: field.as_ref(), canvas });
+            streamline::before_present(&streamline::Shows { frame: marked, size, inputs: inputs.as_ref(), plain, field: field.as_ref(), canvas, chain: &chain.swap });
+        } else if xess_fg {
+            if super::generate::is_adaptive() && super::xefg::active_now() {
+                super::fgpace::frame(&chain.swap, super::xefg::most().saturating_sub(1).max(1));
+            }
+            super::xefg::before_present();
         }
         // (Who sees to the times of generated pictures wants no wait here.)
+        let present_began = std::time::Instant::now();
         let done = chain.present(if through { streamline::on() } else { self.generated.on() });
+        if through {
+            super::fgpace::note_present(present_began.elapsed().as_micros() as u64);
+        }
         reflex::present_end(marked);
         if through && let Err(why) = &done {
             streamline::retire(why.clone());
         }
         super::lead::whole(marked);
         done?;
-        let between = if through { streamline::after_present() } else { 0 };
+        let between = if through {
+            let n = streamline::after_present();
+            if let Some(refused_size) = streamline::field_refused() {
+                self.warp.refuses(refused_size);
+            }
+            n
+        } else if xess_fg {
+            super::xefg::after_present()
+        } else {
+            0
+        };
         (0..between).for_each(|_| frames::given(true));
         frames::given(false);
         self.shown += 1;
@@ -427,11 +473,59 @@ impl State {
         }
     }
 
+    /// Aligns the swap-chain proxy owner with the currently selected frame generator, rebuilding when switching backends.
+    fn sync_proxy(&mut self) -> Result<(), String> {
+        let (_, who, wanted) = generate::stands();
+        let active = wanted.as_ref().is_ok_and(|&n| n > 0) || generate::asked_of_streamline() > 0;
+        let Some(proxy) = self.chain.as_ref().map(|c| c.proxy) else {
+            if who == generate::Generator::Xess && super::xefg::needs_rebuild() {
+                super::xefg::shutdown();
+            }
+            return Ok(());
+        };
+        match proxy {
+            Proxy::Streamline => {
+                if streamline::is_over() || who != generate::Generator::Dlss {
+                    streamline::step_aside();
+                    self.settle()?;
+                    self.let_go();
+                    self.plain = None;
+                }
+            }
+            Proxy::Xess => {
+                let rebuild = super::xefg::needs_rebuild();
+                if who != generate::Generator::Xess || rebuild {
+                    super::xefg::resizing();
+                    self.settle()?;
+                    self.let_go();
+                    self.plain = None;
+                    super::xefg::shutdown();
+                }
+            }
+            Proxy::None => {
+                let to_xess = who == generate::Generator::Xess && active && super::xefg::reserves_swap_chain();
+                let to_streamline =
+                    who == generate::Generator::Dlss && generate::asked_of_streamline() > 0 && streamline::can_resume();
+                if to_xess || to_streamline {
+                    self.catch_up()?;
+                    self.settle()?;
+                    self.let_go();
+                    (self.plain, self.front) = (None, None);
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// The window has a queue of its own for as long as we make pictures. Its buffers belong to one queue, so they are made anew when that changes.
     fn has_front(&mut self) -> Result<(), String> {
-        let through = self.chain.as_ref().is_some_and(|c| c.through) || self.chain.is_none() && streamline::live();
+        let (_, who, _) = generate::stands();
+        let wants_sl = streamline::live() && who == generate::Generator::Dlss;
+        let wants_xess = who == generate::Generator::Xess && super::xefg::reserves_swap_chain();
+        let proxy = self.chain.as_ref().is_some_and(|c| c.proxy != Proxy::None)
+            || (self.chain.is_none() && (wants_sl || wants_xess));
         // (Not for every film without generated pictures.)
-        let wanted = !through && generate::wanted().is_ok_and(|each| each > 0 || self.front.is_some() && generate::stands().0 > 0);
+        let wanted = !proxy && generate::wanted().is_ok_and(|each| each > 0 || self.front.is_some() && generate::stands().0 > 0);
         if wanted == self.front.is_some() {
             return Ok(());
         }
@@ -455,10 +549,14 @@ struct Plain {
 }
 
 impl State {
-    /// Whether pictures are wanted of Streamline now. What was gathered for them goes when they are not.
-    fn gathers(&mut self) -> bool {
+    /// Whether pictures are wanted of Streamline or XeSS-FG now. What was gathered for them goes when they are not.
+    fn gathers(&mut self, proxy: Proxy) -> bool {
         generate::sweep();
-        let wants = streamline::wants() > 0;
+        let wants = match proxy {
+            Proxy::Streamline => streamline::wants() > 0,
+            Proxy::Xess => super::xefg::gathers(),
+            Proxy::None => false,
+        };
         if std::mem::replace(&mut self.gathered, wants) && !wants {
             self.plain = None;
             generate::let_go();
@@ -810,6 +908,13 @@ impl Air {
 // The window's buffers
 // ---------------------------------------------------------------------------
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Proxy {
+    None,
+    Streamline,
+    Xess,
+}
+
 struct Chain {
     swap: IDXGISwapChain3,
     window: usize,
@@ -822,8 +927,8 @@ struct Chain {
     /// As [`Laid::white`].
     white: f32,
     buffers: u32,
-    /// They are Streamline's, which generates at their present ([`streamline`]).
-    through: bool,
+    /// Who owns a proxy swap chain (`Streamline` or `Xess`), if any.
+    proxy: Proxy,
     /// They lie on the window and are not its own: it still has others that somebody holds.
     _lies: Option<over::Over>,
     /// Presents so far; what the last answered; how Windows brought them to the screen.
@@ -836,17 +941,21 @@ impl Chain {
     fn new(device: &ID3D12Device, queue: &ID3D12CommandQueue, window: usize, size: [u32; 2], format: DXGI_FORMAT) -> Result<Chain, String> {
         // SAFETY: a plain creation.
         let factory: IDXGIFactory5 = unsafe { CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0)) }.map_err(err("a window's buffers"))?;
-        let by_streamline = |rests| streamline::makes_buffers(&factory, rests).map(|by| by.and_then(|(front, queue)| Chain::made(device, &factory, (&front, &queue, streamline::BUFFERS), window, size, format)));
+        let by_streamline = |rests| {
+            streamline::makes_buffers(&factory, rests)
+                .map(|by| by.and_then(|(front, queue)| Chain::made(device, &factory, (&front, &queue, streamline::BUFFERS), window, size, format, Proxy::Streamline)))
+        };
         match by_streamline(false) {
             Some(Ok(chain)) => {
                 streamline::buffers_made();
-                return Ok(Chain { through: true, ..chain });
+                return Ok(chain);
             }
             Some(Err(why)) => streamline::retire(why),
             None => {}
         }
         let own = factory.cast().map_err(err("a window's buffers"))?;
-        let plain = Chain::made(device, &factory, (&own, queue, BUFFERS), window, size, format);
+        let buffers = buffers();
+        let plain = Chain::made(device, &factory, (&own, queue, buffers), window, size, format, Proxy::None);
         let Err(why) = &plain else { return plain };
         if let Some(Ok(chain)) = by_streamline(true) {
             // (What it had of the window did not go: its buffers show pictures all the same, and it makes none.)
@@ -854,7 +963,7 @@ impl Chain {
             return Ok(chain);
         }
         // (Somebody holds the ones before, and nothing would be seen any more but the last picture in them.)
-        match Chain::lies_on(device, &factory, (&own, queue), window, size, format) {
+        match Chain::lies_on(device, &factory, (&own, queue, buffers), window, size, format) {
             Ok(chain) => {
                 tracing::warn!("PC renderer: the window has buffers already that another program holds ({why}): ours lie on it");
                 Ok(chain)
@@ -868,29 +977,37 @@ impl Chain {
     }
 
     /// Buffers that Windows' desktop lays on a window which has others.
-    fn lies_on(device: &ID3D12Device, factory: &IDXGIFactory5, (front, queue): (&IDXGIFactory2, &ID3D12CommandQueue), window: usize, size: [u32; 2], format: DXGI_FORMAT) -> Result<Chain, String> {
-        let desc = described(size, format, BUFFERS, false);
+    fn lies_on(device: &ID3D12Device, factory: &IDXGIFactory5, (front, queue, buffers): (&IDXGIFactory2, &ID3D12CommandQueue, u32), window: usize, size: [u32; 2], format: DXGI_FORMAT) -> Result<Chain, String> {
+        let desc = described(size, format, buffers, false);
         // SAFETY: a plain creation.
         let swap = unsafe { front.CreateSwapChainForComposition(queue, &desc, None) }.map_err(err("a window's buffers"))?;
         let lies = over::Over::new(window, &swap)?;
-        Chain::with(device, factory, swap, window, (size, format, BUFFERS, false), Some(lies))
+        Chain::with(device, factory, swap, window, (size, format, buffers, false), Some(lies), Proxy::None)
     }
 
     /// `by`: whose factory and queue make them, and how many.
-    fn made(device: &ID3D12Device, factory: &IDXGIFactory5, by: (&IDXGIFactory2, &ID3D12CommandQueue, u32), window: usize, size: [u32; 2], format: DXGI_FORMAT) -> Result<Chain, String> {
+    fn made(device: &ID3D12Device, factory: &IDXGIFactory5, by: (&IDXGIFactory2, &ID3D12CommandQueue, u32), window: usize, size: [u32; 2], format: DXGI_FORMAT, proxy: Proxy) -> Result<Chain, String> {
         let (front, queue, buffers) = by;
         // SAFETY: plain creations for a window of this process.
-        let (tears, swap) = unsafe {
+        let (tears, swap, proxy) = unsafe {
             let mut can = BOOL(0);
             let asked = factory.CheckFeatureSupport(DXGI_FEATURE_PRESENT_ALLOW_TEARING, (&raw mut can).cast(), size_of::<BOOL>() as u32);
-            let tears = asked.is_ok() && can.as_bool() && !on("DARNER_NO_TEARING");
+            let no_tearing = on("DARNER_NO_TEARING")
+                || std::env::var("DARNER_TEARING").is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "off"));
+            let tears = asked.is_ok() && can.as_bool() && !no_tearing;
             let desc = described(size, format, buffers, tears);
-            (tears, front.CreateSwapChainForHwnd(queue, HWND(window as *mut _), &desc, None, None).map_err(err("a window's buffers"))?)
+            if proxy == Proxy::None
+                && let Some(xess_swap) = super::xefg::swap_chain(front, device, queue, HWND(window as *mut _), &desc)
+            {
+                (tears, xess_swap.cast::<IDXGISwapChain1>().map_err(err("a window's buffers"))?, Proxy::Xess)
+            } else {
+                (tears, front.CreateSwapChainForHwnd(queue, HWND(window as *mut _), &desc, None, None).map_err(err("a window's buffers"))?, proxy)
+            }
         };
-        Chain::with(device, factory, swap, window, (size, format, buffers, tears), None)
+        Chain::with(device, factory, swap, window, (size, format, buffers, tears), None, proxy)
     }
 
-    fn with(device: &ID3D12Device, factory: &IDXGIFactory5, swap: IDXGISwapChain1, window: usize, what: ([u32; 2], DXGI_FORMAT, u32, bool), lies: Option<over::Over>) -> Result<Chain, String> {
+    fn with(device: &ID3D12Device, factory: &IDXGIFactory5, swap: IDXGISwapChain1, window: usize, what: ([u32; 2], DXGI_FORMAT, u32, bool), lies: Option<over::Over>, proxy: Proxy) -> Result<Chain, String> {
         let (size, format, buffers, tears) = what;
         // SAFETY: plain creations for a window of this process.
         let mut chain = unsafe {
@@ -901,7 +1018,7 @@ impl Chain {
             let desc = D3D12_DESCRIPTOR_HEAP_DESC { Type: D3D12_DESCRIPTOR_HEAP_TYPE_RTV, NumDescriptors: buffers, ..Default::default() };
             let views = device.CreateDescriptorHeap(&desc).map_err(err("views of a window's buffers"))?;
             let swap = swap.cast::<IDXGISwapChain3>().map_err(err("a window's buffers"))?;
-            Chain { swap, window, size, format, tears, views, targets: Vec::new(), white: 0.0, buffers, through: false, _lies: lies, presents: Cell::new(0), answered: Cell::new(0), brought: Cell::new(-1) }
+            Chain { swap, window, size, format, tears, views, targets: Vec::new(), white: 0.0, buffers, proxy, _lies: lies, presents: Cell::new(0), answered: Cell::new(0), brought: Cell::new(-1) }
         };
         chain.take(device)?;
         tracing::info!(
@@ -952,9 +1069,11 @@ impl Chain {
 
     /// `paced`: a thread of ours sees to the time, and nobody waits here.
     fn present(&self, paced: bool) -> Result<(), String> {
-        let even = !paced && refresh::wait(&self.swap, frames::drawn());
-        let interval = if paced { 0 } else { refresh::interval() };
-        let (interval, how) = match (interval, !even && self.past_refresh()) {
+        let even = !(paced || self.proxy == Proxy::Xess) && refresh::wait(&self.swap, frames::drawn());
+        let paced_present = paced || (self.proxy == Proxy::Xess && super::xefg::active_now());
+        let dlssg_vsync = (self.proxy == Proxy::Streamline && streamline::on()).then(streamline::dlssg_vsync_supported).flatten();
+        let (interval, allow_tearing) = refresh::present_params(paced_present, !even && self.past_refresh(), dlssg_vsync);
+        let (interval, how) = match (interval, allow_tearing) {
             (0, true) => (0, DXGI_PRESENT_ALLOW_TEARING),
             (n, _) => (n, DXGI_PRESENT(0)),
         };
@@ -974,7 +1093,7 @@ impl Chain {
         const ASKS: u64 = 64;
         let n = self.presents.get() + 1;
         self.presents.set(n);
-        if self.through || !n.is_multiple_of(ASKS) {
+        if self.proxy != Proxy::None || !n.is_multiple_of(ASKS) {
             return;
         }
         let mut now = DXGI_FRAME_STATISTICS_MEDIA::default();

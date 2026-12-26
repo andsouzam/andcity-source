@@ -52,7 +52,7 @@ impl Feature {
         let library = match of.by {
             Generator::Dlss => Library::Dlss(dlssg::Feature::new(list, of.of)?),
             Generator::Fsr => Library::Fsr(fsrg::Generation::new(device, of.of, of.marks)?),
-            Generator::Later(name) => return Err(format!("{name}'s is not here")),
+            Generator::Xess => return Err("XeSS uses its own swap chain".into()),
         };
         Ok(Feature { library, of })
     }
@@ -203,6 +203,7 @@ impl State {
             g.each = each;
             g.earlier = None;
             if each == 0 {
+                super::super::fgpace::interrupt();
                 // (Lists that still use them have them.)
                 (g.pictures, g.feature, g.refused) = (Vec::new(), None, None);
                 generate::refused(false);
@@ -364,6 +365,14 @@ impl State {
         }
         g.made += u64::from(each);
         self.turn(frame, each);
+        if generate::is_adaptive() && let Some(chain) = &self.chain {
+            let cap = match by {
+                Generator::Fsr => fsrg::MOST,
+                Generator::Dlss => generate::max_offered_dlss(),
+                Generator::Xess => 1,
+            };
+            super::super::fgpace::frame(&chain.swap, cap);
+        }
         Ok(true)
     }
 

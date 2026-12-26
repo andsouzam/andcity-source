@@ -9,7 +9,7 @@
 //! which needs nothing but the standard library.
 use std::ffi::{CStr, c_char, c_void};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering::*};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering::*};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -73,6 +73,8 @@ struct Start {
     /// The player asks for more pictures than the card's maker allows, and has another maker's library for that (which needs Streamline).
     unlocker: bool,
     others: bool,
+    /// The INT8 proxy (`dlssg_sm86.dll`) loaded with frame generation enabled on RTX 20/30.
+    int8_fg: bool,
     wine: bool,
     /// Pictures of DLSS's are asked for, and of an upscaler that says what they are made of.
     generates: bool,
@@ -85,7 +87,7 @@ struct Start {
 /// Why ours makes the pictures, before Streamline's files are looked at; none: they decide.
 fn stays_out(s: &Start) -> Option<&'static str> {
     let auto = s.wish == Wish::Auto;
-    let without = matches!(s.card, Arch::AmpereTuring) && !(s.unlocker && s.others);
+    let without = matches!(s.card, Arch::AmpereTuring) && !(s.int8_fg || (s.unlocker && s.others));
     [
         (s.wish == Wish::Own, "it was chosen"),
         (!s.nvidia, "Streamline's frame generation is for NVIDIA's cards"),
@@ -95,7 +97,6 @@ fn stays_out(s: &Start) -> Option<&'static str> {
         (auto && without, "DLSS frame generation needs an RTX 40 or 50"),
         (auto && s.card == Arch::Other, "this card is not known to have DLSS frame generation"),
         (auto && s.card == Arch::Ada && s.unlocker, "more than 2x on an RTX 40 does not work through Streamline"),
-        (auto && s.warp, "Frame Warp is on, which goes with Streamline only where that is chosen by name"),
         // (By name too: it would end the next start at the same place.)
         (s.unfinished, "the last start with Streamline ended early. Pick Streamline here again to try it once more"),
     ]
@@ -117,6 +118,147 @@ fn files(folders: &[PathBuf], signed: impl Fn(&Path) -> bool) -> Result<PathBuf,
         Some(file) => Err(format!("{file} in {} is not signed as it should be", folder.display())),
         None => Ok(folder.clone()),
     }
+}
+
+/// The DLSS INT8 proxy DLL was loaded with its frame-generation hook enabled.
+static DLSS_INT8_FG_LOADED: AtomicBool = AtomicBool::new(false);
+static MOST_OFFERED: AtomicU32 = AtomicU32::new(1);
+static STEPPED_DOWN_MAX: AtomicU32 = AtomicU32::new(0);
+/// `slDLSSGGetState::is_vsync_support_available`: 0 unknown, 1 unsupported, 2 supported.
+static VSYNC_SUPPORTED: AtomicU32 = AtomicU32::new(0);
+
+fn update_vsync_support(said: &abi::DlssgState) {
+    let encoded = if said.is_vsync_support_available != 0 { 2 } else { 1 };
+    if VSYNC_SUPPORTED.swap(encoded, Relaxed) != encoded {
+        tracing::info!(
+            dlssg_vsync_supported = said.is_vsync_support_available != 0,
+            vsync_requested = super::refresh::vsync_on(),
+            "Streamline: DLSS-G VSync support reported"
+        );
+    }
+}
+
+/// Whether `slDLSSGGetState` reported `is_vsync_support_available`.
+pub(super) fn dlssg_vsync_supported() -> Option<bool> {
+    match VSYNC_SUPPORTED.load(Relaxed) {
+        1 => Some(false),
+        2 => Some(true),
+        _ => None,
+    }
+}
+
+/// Whether a non-native DLSS-G unlocker (MFG Unlocker or DLSS INT8 FG proxy) is resident in this process.
+pub(super) fn dlss_fg_unlocker_active() -> bool {
+    crate::mods::unlocker_loaded() || DLSS_INT8_FG_LOADED.load(Relaxed)
+}
+
+/// Highest generated-frame count reported by Streamline for this card.
+pub(super) fn most_offered() -> u32 {
+    MOST_OFFERED.load(Relaxed).max(1)
+}
+
+fn dlss_int8_modes(value: &str) -> Result<Option<(&'static str, &'static str)>, ()> {
+    let modes = match value.trim().to_ascii_lowercase().as_str() {
+        "off" | "0" | "false" | "no" => return Ok(None),
+        "auto-precision" | "auto-int8" => ("Auto-INT8", "Mixed"),
+        "auto-performance" | "auto-perf" => ("Auto-PERF", "Performance"),
+        "m-int8" | "preset-m-precision" => ("M-INT8", "Mixed"),
+        "m-perf" | "preset-m-performance" => ("M-PERF", "Performance"),
+        "l-int8" | "preset-l-precision" => ("L-INT8", "Mixed"),
+        "l-perf" | "preset-l-performance" => ("L-PERF", "Performance"),
+        _ => return Err(()),
+    };
+    Ok(Some(modes))
+}
+
+fn dlss_int8_fg(auto_fg: bool) -> bool {
+    match std::env::var("DARNER_DLSS_INT8_FG").or_else(|_| std::env::var("LARP_DLSS_INT8_FG")).as_deref().map(str::trim) {
+        Ok("1") | Ok("true") | Ok("on") => true,
+        Ok("0") | Ok("false") | Ok("off") => false,
+        _ => auto_fg || mfg::enabled() || std::env::var_os("DARNER_MFG_UNLOCKER_DLL").is_some_and(|p| !p.is_empty()),
+    }
+}
+
+fn dlss_int8_ini(sr_mode: &str, rr_mode: &str, fg: bool) -> String {
+    let enabled = u8::from(fg);
+    format!(
+        "; Generated by Darner\n\
+         [General]\nEnabled={enabled}\n\n\
+         [SuperResolution]\nMode={sr_mode}\n\n\
+         [RayReconstruction]\nMode={rr_mode}\n\n\
+         [Logging]\nLevel=2\nDirectory=dlssg_sm86\\logs\n"
+    )
+}
+
+fn dlss_int8_dir() -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os("DARNER_DLSS_INT8_DIR")
+        .or_else(|| std::env::var_os("LARP_DLSS_INT8_DIR"))
+        .filter(|dir| !dir.is_empty())
+    {
+        return std::path::absolute(dir).ok();
+    }
+    let has_files = |dir: &Path| dir.join("dlssg_sm86.dll").is_file() && dir.join("dlssg_sm86").join("backend").join("sm86_backend.dll").is_file();
+    let exe_dir = std::env::current_exe().ok().and_then(|exe| exe.parent().map(|p| p.join("dlss-int8")));
+    let darner_dir = crate::mods::darners_folder().map(|p| p.join("dlss-int8"));
+    [exe_dir, darner_dir].into_iter().flatten().find(|dir| has_files(dir))
+}
+
+/// Loads `dlss-int8\dlssg_sm86.dll` before Streamline or NGX initializes.
+/// Auto-detects the package on `Arch::AmpereTuring` when present unless `DARNER_DLSS_INT8=off`.
+pub(super) fn load_dlss_int8(ampere_turing: bool) {
+    static LOAD: std::sync::Once = std::sync::Once::new();
+    LOAD.call_once(|| {
+        if crate::mods::unlocker_loaded() {
+            tracing::info!("DLSS INT8: skipped because an MFG Unlocker DLL is already loaded");
+            return;
+        }
+        let env_val = std::env::var_os("DARNER_DLSS_INT8").or_else(|| std::env::var_os("LARNER_DLSS_INT8")).or_else(|| std::env::var_os("LARP_DLSS_INT8"));
+        let (sr_mode, rr_mode, auto_detected) = match env_val {
+            Some(value) => match value.to_str().ok_or(()).and_then(dlss_int8_modes) {
+                Ok(Some((sr, rr))) => (sr, rr, false),
+                Ok(None) => return,
+                Err(()) => {
+                    tracing::warn!(?value, "DLSS INT8: unrecognized DARNER_DLSS_INT8 mode");
+                    return;
+                }
+            },
+            None if ampere_turing => ("Auto-PERF", "Performance", true),
+            None => return,
+        };
+        let Some(dir) = dlss_int8_dir() else {
+            if !auto_detected {
+                tracing::warn!("DLSS INT8: dlssg_sm86.dll or dlssg_sm86\\backend\\sm86_backend.dll not found in dlss-int8\\");
+            }
+            return;
+        };
+        let dll = dir.join("dlssg_sm86.dll");
+        let backend = dir.join("dlssg_sm86").join("backend").join("sm86_backend.dll");
+        if let Some(missing) = [&dll, &backend].into_iter().find(|path| !path.is_file()) {
+            if !auto_detected {
+                tracing::warn!(missing = %missing.display(), directory = %dir.display(), "DLSS INT8: runtime file missing");
+            }
+            return;
+        }
+        let fg = dlss_int8_fg(auto_detected);
+        let _ = std::fs::create_dir_all(dir.join("dlssg_sm86").join("logs"));
+        let ini = dir.join("dlssg_sm86.ini");
+        if let Err(error) = std::fs::write(&ini, dlss_int8_ini(sr_mode, rr_mode, fg)) {
+            tracing::warn!(path = %ini.display(), %error, "DLSS INT8: could not write the runtime configuration");
+            return;
+        }
+        let name = wide(&dll);
+        // SAFETY: a NUL-terminated path to the runtime DLL in `dlss-int8`.
+        let module = unsafe { windows_sys::Win32::System::LibraryLoader::LoadLibraryW(name.as_ptr()) };
+        if module.is_null() {
+            let error = std::io::Error::last_os_error();
+            tracing::warn!(path = %dll.display(), %error, "DLSS INT8: could not load the DLL");
+        } else {
+            if fg {
+                DLSS_INT8_FG_LOADED.store(true, Relaxed);
+            }
+            tracing::info!(path = %dll.display(), sr_mode, rr_mode, frame_generation = fg, auto_detected, "DLSS INT8: DLL loaded");
+        }
+    });
 }
 
 /// The folders Streamline may be in, and those with DLSS's libraries: the first is the one that counts.
@@ -244,6 +386,7 @@ pub(super) fn retire(why: impl Into<String>) {
     reflex_set(abi::REFLEX_OFF);
     PHASE.store(RETIRED, Release);
     super::reflex::anew();
+    super::fgpace::interrupt();
     // (The process is still there: that is no start that ended early.)
     tries(|t| *t = Tries::default());
     *held(&WHY) = why;
@@ -266,10 +409,11 @@ pub(crate) fn status() -> String {
 
 /// What it does now, for the row "Frame generation"; none: it is not the one who does it.
 pub(super) fn does() -> Option<String> {
+    let auto = if generate::is_adaptive() { " (auto)" } else { "" };
     live().then(|| {
         let state = held(&STATE);
         match () {
-            () if state.on => format!("Frame generation: {}x, by Streamline", state.generated + 1),
+            () if state.on => format!("Frame generation: {}x{auto}, by Streamline", state.generated + 1),
             () if state.focus.held => "Frame generation (Streamline) rests while another window is in front".into(),
             () if state.calm.waits() => "Frame generation (Streamline) begins when the world has settled".into(),
             () => "Frame generation (Streamline) waits for a frame of the world".into(),
@@ -464,13 +608,18 @@ pub(super) fn before_device(card: &DXGI_ADAPTER_DESC1, name: &str) {
         return;
     }
     let kind = if card.VendorId == NVIDIA { mfg::classify_adapter_description(name) } else { Arch::Other };
+    if card.VendorId == NVIDIA {
+        load_dlss_int8(kind == Arch::AmpereTuring);
+    }
     let others = crate::mods::unlocker();
+    let int8_fg = DLSS_INT8_FG_LOADED.load(Relaxed);
     let start = Start {
         wish: wish(std::env::var("DARNER_FG_BACKEND").ok().as_deref()),
         nvidia: card.VendorId == NVIDIA,
         card: kind,
         unlocker: mfg::enabled() || std::env::var_os("DARNER_MFG_UNLOCKER_DLL").is_some_and(|v| !v.is_empty()),
         others: others.is_some(),
+        int8_fg,
         wine: crate::panels::on_wine(),
         generates: generate::asked_of_streamline() > 0,
         upscaled: super::upscaler::may_be_ours() && !crate::settings::upscaler_kept(),
@@ -486,9 +635,10 @@ pub(super) fn before_device(card: &DXGI_ADAPTER_DESC1, name: &str) {
         Err(why) => return out(format!("Streamline's files: {why}")),
     };
     tries(|t| t.starts += 1);
-    // (Another maker's library for the RTX 20 and 30 changes what Streamline finds, so it comes before it.)
+    // (Another maker's library for the RTX 20 and 30 changes what Streamline finds, so it comes before it. Skip when DLSS INT8 handles FG: the two crash together.)
     if kind == Arch::AmpereTuring
         && start.unlocker
+        && !int8_fg
         && let Some(dll) = others
     {
         crate::mods::load_unlocker(&dll);
@@ -589,9 +739,25 @@ fn in_front<T: Interface, F: Interface>(sl: &Sl, of: &T) -> Result<F, String> {
 
 /// The factory and the queue for a window's buffers that are Streamline's. `rests`: as buffers only, after it was left alone; else for its pictures.
 pub(super) fn makes_buffers(factory: &IDXGIFactory5, rests: bool) -> Option<Result<(IDXGIFactory2, ID3D12CommandQueue), String>> {
+    if !rests && super::generate::stands().1 != super::generate::Generator::Dlss {
+        return None;
+    }
     let its = if rests { phase() == RETIRED } else { has_reflex() };
     let (sl, fronts) = (SL.get()?, FRONTS.get().filter(|_| its)?);
     Some(in_front(sl, factory).map(|front| (front, fronts.queue.clone())))
+}
+
+/// Streamline initialized at startup and can back a `Proxy::Streamline` swap chain right now.
+pub(super) fn can_resume() -> bool {
+    matches!(phase(), READY | LIVE) && !is_over()
+}
+
+/// Steps Streamline's proxy aside when switching live to another generator (`FSR` or `XeSS`), without retiring it permanently.
+pub(super) fn step_aside() {
+    off();
+    if phase() == LIVE {
+        PHASE.store(READY, Release);
+    }
 }
 
 pub(super) fn buffers_made() {
@@ -739,6 +905,7 @@ struct State {
     earlier: Option<(View, Sizes)>,
     /// The last frame that was tagged.
     had: Had,
+    field_refused: Option<[u32; 2]>,
     kept: Vec<Tagged>,
     /// Frames one after the other that should have had pictures.
     troubles: u32,
@@ -759,6 +926,7 @@ static STATE: Mutex<State> = Mutex::new(State {
     retained: false,
     earlier: None,
     had: Had { plain: false, field: None, bars: false },
+    field_refused: None,
     kept: Vec::new(),
     troubles: 0,
     presents: 0,
@@ -780,6 +948,8 @@ pub(super) struct Shows<'a> {
     pub(super) field: Option<&'a super::warp::Field>,
     /// Where the picture lies in the buffer, and in `plain`.
     pub(super) canvas: super::canvas::Canvas,
+    /// Swap chain used for adaptive refresh-rate pacing (`fgpace`).
+    pub(super) chain: &'a IDXGISwapChain3,
 }
 
 /// What Streamline is told of a frame. `earlier`: the camera of the one before.
@@ -787,13 +957,19 @@ fn constants(said: &Said, view: &View, earlier: Option<&View>) -> abi::Constants
     let or_one = |v: f32| if v == 0.0 { 1.0 } else { v };
     let before = earlier.unwrap_or(view);
     let [right, up, forward, at] = view.axes();
+    let same = std::array::from_fn(|i| std::array::from_fn(|j| f32::from(u8::from(i == j))));
+    let (to_earlier, from_earlier) = if super::dlssg::projection_camera() {
+        (same, same)
+    } else {
+        (single(&view.to(before)), single(&before.to(view)))
+    };
     abi::Constants {
         base: abi::BaseStructure::new(abi::CONSTANTS, 2),
         camera_view_to_clip: single(&view.to_clip),
         clip_to_camera_view: single(&view.from_clip),
-        clip_to_lens_clip: std::array::from_fn(|i| std::array::from_fn(|j| f32::from(u8::from(i == j)))),
-        clip_to_prev_clip: single(&view.to(before)),
-        prev_clip_to_clip: single(&before.to(view)),
+        clip_to_lens_clip: same,
+        clip_to_prev_clip: to_earlier,
+        prev_clip_to_clip: from_earlier,
         // (In pixels as drawn, and the movements as parts of their picture: Streamline makes of both what `dlssg.rs` says to NGX itself.)
         jitter_offset: said.jitter,
         mvec_scale: [0, 1].map(|i| or_one(said.vectors_scale[i]) / said.vectors_size[i].max(1) as f32),
@@ -866,6 +1042,7 @@ pub(super) fn before_present(shows: &Shows) {
     // (A menu, a film, a load: there is nothing to make pictures of, and nothing is wrong.)
     let of = shows.inputs.filter(|_| wanted > 0 && !rests).and_then(|i| i.view.map(|view| (i, view)));
     let Some((inputs, view)) = of else {
+        super::fgpace::interrupt();
         let _ = s.switch(f, 0, shows.size, off_for(wanted, rests, shows.inputs.is_some()));
         return;
     };
@@ -918,7 +1095,21 @@ pub(super) fn before_present(shows: &Shows) {
         s.with += 1;
         Ok(())
     })();
-    let wanted = if said.is_ok() { wanted } else { 0 };
+    let wanted = if said.is_err() {
+        super::fgpace::interrupt();
+        0
+    } else if generate::is_adaptive() {
+        s.ensure_most(f);
+        let most = if dlss_fg_unlocker_active() {
+            let cap = STEPPED_DOWN_MAX.load(Relaxed);
+            if cap > 0 { cap } else { generate::MOST }
+        } else {
+            s.most.max(1)
+        };
+        super::fgpace::frame(shows.chain, most)
+    } else {
+        wanted
+    };
     let switched = s.switch(f, wanted, shows.size, said.as_ref().err().map_or("", String::as_str));
     if s.on {
         s.earlier = Some((view, sizes));
@@ -961,31 +1152,58 @@ impl State {
         unsafe { (f.set_options)(&abi::ViewportHandle::new(0), &options) }
     }
 
-    /// From the next present on it makes `count` to each frame. While pictures are wanted and there only are none to be made, it keeps its memory.
-    /// `why`: what the log says of its going off.
-    fn switch(&mut self, f: &Functions, count: u32, size: [u32; 2], why: &str) -> Result<(), String> {
-        if count > 0 && self.most == 0 {
+    fn ensure_most(&mut self, f: &Functions) {
+        if self.most == 0 {
             let mut said = abi::DlssgState::default();
             // SAFETY: a structure to fill.
             let code = unsafe { (f.get_state)(&abi::ViewportHandle::new(0), &mut said, std::ptr::null()) };
-            self.most = if code == abi::RESULT_OK { said.num_frames_to_generate_max.clamp(1, generate::MOST) } else { 1 };
+            if fine(code) {
+                update_vsync_support(&said);
+                self.most = said.num_frames_to_generate_max.clamp(1, generate::MOST);
+            } else {
+                self.most = 1;
+            }
+            MOST_OFFERED.store(self.most, Relaxed);
             tracing::info!("Streamline: it makes up to {} pictures to a frame here ({})", self.most, abi::result_name(code));
             tries(|t| t.pictures += 1);
         }
-        let count = count.min(self.most);
+    }
+
+    /// From the next present on it makes `count` to each frame. While pictures are wanted and there only are none to be made, it keeps its memory.
+    /// `why`: what the log says of its going off.
+    fn switch(&mut self, f: &Functions, count: u32, size: [u32; 2], why: &str) -> Result<(), String> {
+        if count > 0 {
+            self.ensure_most(f);
+        }
+        let unlocker = dlss_fg_unlocker_active();
+        let cap = if unlocker {
+            let stepped = STEPPED_DOWN_MAX.load(Relaxed);
+            if stepped > 0 { stepped } else { generate::MOST }
+        } else {
+            self.most
+        };
+        let count = count.min(cap);
         let retain = generate::asked_of_streamline() > 0;
         let lets_go = count == 0 && !retain && self.retained;
         if count == self.generated && !lets_go {
             return Ok(());
         }
-        let (mut made, mut code) = (count, self.set(f, count, retain, size));
-        if !fine(code) && count > 1 {
-            tracing::warn!("Streamline: {}x is refused ({}), 2x is tried", count + 1, abi::result_name(code));
-            (made, code) = (1, self.set(f, 1, retain, size));
+        let mut try_count = count;
+        let mut code = self.set(f, try_count, retain, size);
+        while !fine(code) && try_count > 1 {
+            tracing::warn!("Streamline: {}x is refused ({}), {}x is tried", try_count + 1, abi::result_name(code), try_count);
+            try_count -= 1;
+            code = self.set(f, try_count, retain, size);
             if fine(code) {
-                self.most = 1;
+                if unlocker {
+                    STEPPED_DOWN_MAX.store(try_count, Relaxed);
+                } else {
+                    self.most = try_count;
+                    MOST_OFFERED.store(try_count, Relaxed);
+                }
             }
         }
+        let made = try_count;
         if lets_go {
             // (Asked once, whatever it says.)
             self.retained = false;
@@ -1034,6 +1252,9 @@ pub(super) fn after_present() -> u32 {
         state.full = true;
         tracing::info!("Streamline: it says that the card's memory is full; it goes on");
     }
+    if fine(code) {
+        update_vsync_support(&said);
+    }
     let answered = if fine(code) { Ok(()) } else { well(code, "slDLSSGGetState") };
     let went = answered.and_then(|()| match said.status {
         0 => Ok(()),
@@ -1042,6 +1263,9 @@ pub(super) fn after_present() -> u32 {
     });
     state.status = said.status;
     if let Err(why) = went {
+        if state.had.field.is_some() {
+            state.field_refused = state.had.field;
+        }
         state.trouble(&why);
         return 0;
     }
@@ -1053,8 +1277,14 @@ pub(super) fn after_present() -> u32 {
     said.num_frames_actually_presented.saturating_sub(1).max(state.generated)
 }
 
+/// If Streamline rejected Frame Warp's bidirectional distortion field on the last present, returns the frame size it refused.
+pub(super) fn field_refused() -> Option<[u32; 2]> {
+    held(&STATE).field_refused.take()
+}
+
 /// The window's buffers are about to be made anew or to go.
 pub(super) fn off() {
+    super::fgpace::interrupt();
     if let Some(f) = FUNCTIONS.get().filter(|_| live()) {
         let mut state = held(&STATE);
         if state.on || state.retained {
@@ -1062,6 +1292,7 @@ pub(super) fn off() {
             tracing::info!("Streamline: frame generation off, the window's buffers change ({})", abi::result_name(code));
         }
         (state.on, state.generated, state.retained, state.earlier) = (false, 0, false, None);
+        state.had = Had::default();
         state.kept.clear();
     }
 }

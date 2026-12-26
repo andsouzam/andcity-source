@@ -750,11 +750,12 @@ fn write_first_start(
 /// where the list has it, else the largest 16:9 one inside it. None where the title's default
 /// (3840x2160) already fits.
 pub fn resolution_for_monitor((w, h): (u32, u32)) -> Option<&'static str> {
-    const LIST: [(&str, u32, u32); 7] = [
+    const LIST: [(&str, u32, u32); 8] = [
         ("3840x2160", 3840, 2160),
         ("5120x1440", 5120, 1440),
         ("3440x1440", 3440, 1440),
         ("2560x1440", 2560, 1440),
+        ("2560x1080", 2560, 1080),
         ("1920x1080", 1920, 1080),
         ("1664x936", 1664, 936),
         ("1280x720", 1280, 720),

@@ -117,6 +117,7 @@ fn meant(of: &Setting, text: &str) -> Option<f64> {
         Target::HudScale => part(text, 0.5, 1.5),
         Target::FrameWarpReach => text.trim_end_matches('°').trim().parse().ok().filter(|v| (0.5..=15.0).contains(v)),
         // (As a number: how many pictures there are then for each the engine makes.)
+        Target::FrameGeneration if matches!(word.as_str(), "auto" | "adaptive") => Some(6.0),
         Target::FrameGeneration if text.parse::<u32>().is_ok() => match text.parse().unwrap_or(0) {
             0u32 => Some(0.0),
             n @ 1..=6 => Some(f64::from(n.max(2) - 1)),
@@ -1011,6 +1012,8 @@ mod tests {
             ("hud_scale", "75%", Some(0.75)),
             ("hud_scale", "2", None),
             ("hud_placement", "Screen Edges", Some(1.0)),
+            ("frame_generation", "auto", Some(6.0)),
+            ("frame_generation", "adaptive", Some(6.0)),
             ("frame_generation", "1", Some(1.0)),
             ("frame_generation", "4", Some(3.0)),
             ("frame_generation", "6x", Some(5.0)),

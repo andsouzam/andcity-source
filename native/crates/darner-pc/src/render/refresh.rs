@@ -7,7 +7,7 @@
 //! late, each stays for one more; now and then one fewer is tried, and kept if no more than a sixth is late. From Darner's `refreshpace.rs`
 //! (GPL-3.0-or-later).
 use std::sync::atomic::{AtomicI32, AtomicU32, AtomicU64, Ordering::Relaxed};
-use std::sync::{Mutex, OnceLock, PoisonError};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Graphics::Dxgi::{IDXGIOutput, IDXGISwapChain3};
@@ -16,6 +16,12 @@ use windows::core::Interface;
 /// Nought: not at all; less: as few as go.
 static PACE: AtomicI32 = AtomicI32::new(0);
 static INTERVAL: AtomicU32 = AtomicU32::new(0);
+/// Runtime VSync override: 0 = unset (follow env/sync_interval), 1 = force off, 2 = force on, 3 = follow sync_interval.
+static VSYNC: AtomicU32 = AtomicU32::new(0);
+const VSYNC_UNSET: u32 = 0;
+const VSYNC_OFF: u32 = 1;
+const VSYNC_ON: u32 = 2;
+const VSYNC_FOLLOW: u32 = 3;
 
 pub(crate) fn set_pace(refreshes: i32) {
     PACE.store(refreshes.clamp(-1, 64), Relaxed);
@@ -26,13 +32,103 @@ pub(crate) fn set_interval(refreshes: Option<u32>) {
     INTERVAL.store(refreshes.unwrap_or(0).min(4), Relaxed);
 }
 
+fn env_vsync() -> Option<bool> {
+    std::env::var("DARNER_VSYNC").ok().and_then(|v| match v.trim().to_ascii_lowercase().as_str() {
+        "1" | "on" | "true" => Some(true),
+        "0" | "off" | "false" => Some(false),
+        _ => None,
+    })
+}
+
+/// Switch VSync at runtime (`Some(true)` = On, `Some(false)` = Off, `None` = follow `sync_interval`).
+pub(crate) fn set_vsync(mode: Option<bool>) {
+    let before = vsync_on();
+    let encoded = match mode {
+        Some(true) => VSYNC_ON,
+        Some(false) => VSYNC_OFF,
+        None => VSYNC_FOLLOW,
+    };
+    VSYNC.store(encoded, Relaxed);
+    let now = vsync_on();
+    if before != now || mode.is_some() {
+        let label = match mode {
+            Some(true) => "on",
+            Some(false) => "off",
+            None => if now { "auto (on via sync_interval)" } else { "auto (off via sync_interval)" },
+        };
+        tracing::info!("VSync: {label}");
+    }
+}
+
+/// Whether VSync is currently requested (`F1 > Output > VSync`, `DARNER_VSYNC`, or `sync_interval > 0` when Auto/unset).
+pub(crate) fn vsync_on() -> bool {
+    match VSYNC.load(Relaxed) {
+        VSYNC_OFF => false,
+        VSYNC_ON => true,
+        VSYNC_FOLLOW => INTERVAL.load(Relaxed) > 0,
+        _ => env_vsync().unwrap_or_else(|| INTERVAL.load(Relaxed) > 0),
+    }
+}
+
+/// Live status line for F1's VSync row.
+pub(crate) fn vsync_status() -> String {
+    let interval = INTERVAL.load(Relaxed);
+    let state = match VSYNC.load(Relaxed) {
+        VSYNC_ON => format!("VSync: on (interval {})", interval.max(1)),
+        VSYNC_OFF => "VSync: off".to_owned(),
+        VSYNC_FOLLOW => if interval > 0 { format!("VSync: auto (on, sync_interval = {interval})") } else { "VSync: auto (off, sync_interval = 0)".to_owned() },
+        _ => match env_vsync() {
+            Some(true) => format!("VSync: on via DARNER_VSYNC (interval {})", interval.max(1)),
+            Some(false) => "VSync: off via DARNER_VSYNC".to_owned(),
+            None if interval > 0 => format!("VSync: auto (on, sync_interval = {interval})"),
+            None => "VSync: auto (off, sync_interval = 0)".to_owned(),
+        },
+    };
+    if vsync_on() && super::streamline::live() && super::streamline::on() {
+        match super::streamline::dlssg_vsync_supported() {
+            Some(false) => format!("{state}; DLSS-G VSync unavailable on driver/display"),
+            Some(true) => format!("{state}; Streamline DLSS-G VSync active"),
+            None => state,
+        }
+    } else {
+        state
+    }
+}
+
+/// Resolved `(sync_interval, allow_tearing)` for `IDXGISwapChain::Present` across native, Streamline, FSR, and XeSS paths.
+pub(super) fn present_params(paced: bool, allow_tearing_if_unlocked: bool, dlssg_vsync: Option<bool>) -> (u32, bool) {
+    let (want_vsync, interval) = match VSYNC.load(Relaxed) {
+        VSYNC_OFF => (false, 0),
+        VSYNC_ON => (true, INTERVAL.load(Relaxed).max(1)),
+        VSYNC_FOLLOW => {
+            let n = INTERVAL.load(Relaxed);
+            (n > 0, n)
+        }
+        _ => match env_vsync() {
+            Some(false) => (false, 0),
+            Some(true) => (true, INTERVAL.load(Relaxed).max(1)),
+            None => {
+                let n = INTERVAL.load(Relaxed);
+                (n > 0, n)
+            }
+        },
+    };
+    if want_vsync {
+        if paced && dlssg_vsync == Some(false) {
+            static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if !SAID.swap(true, Relaxed) {
+                tracing::warn!("VSync: Streamline reports DLSS-G VSync unavailable on this driver/display (is_vsync_support_available=false); using sync_interval=0 without tearing");
+            }
+            return (0, false);
+        }
+        return (interval, false);
+    }
+    (0, allow_tearing_if_unlocked)
+}
+
 /// How many refreshes a present waits for (0: none).
 pub(super) fn interval() -> u32 {
-    static ALWAYS: OnceLock<bool> = OnceLock::new();
-    match INTERVAL.load(Relaxed) {
-        0 => u32::from(*ALWAYS.get_or_init(|| super::screen::on("DARNER_VSYNC"))),
-        n => n,
-    }
+    present_params(false, false, None).0
 }
 
 /// How even it is to be, and has been.
@@ -252,5 +348,27 @@ mod tests {
         assert_eq!(interval(), 3);
         set_interval(None);
         assert!(interval() <= 1);
+    }
+
+    #[test]
+    fn vsync_toggle_and_auto_follow_honor_paced_and_tearing() {
+        VSYNC.store(VSYNC_UNSET, Relaxed);
+        set_interval(Some(1));
+        assert!(vsync_on());
+        assert_eq!(present_params(true, true, Some(true)), (1, false));
+        assert_eq!(present_params(true, true, None), (1, false));
+        assert_eq!(present_params(false, true, None), (1, false));
+        assert_eq!(present_params(true, true, Some(false)), (0, false));
+        set_vsync(Some(true));
+        set_interval(Some(0));
+        assert_eq!(present_params(true, true, Some(true)), (1, false));
+        set_vsync(Some(false));
+        set_interval(Some(1));
+        assert_eq!(present_params(false, true, None), (0, true));
+        assert_eq!(present_params(true, false, None), (0, false));
+        set_vsync(None);
+        assert_eq!(present_params(true, true, Some(true)), (1, false));
+        VSYNC.store(VSYNC_UNSET, Relaxed);
+        set_interval(None);
     }
 }

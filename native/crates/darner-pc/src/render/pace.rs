@@ -110,6 +110,9 @@ impl Pace {
         let came = left <= limit;
         let slept = left.min(limit);
         sleep(slept);
+        if !slept.is_zero() {
+            super::fgpace::note_frame_wait(slept.as_micros() as u64);
+        }
         if came {
             let mut c = self.clock();
             c.last[place] = c.last[place].max(tick);

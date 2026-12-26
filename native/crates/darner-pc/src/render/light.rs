@@ -52,12 +52,16 @@ pub(crate) fn set(of: Light, value: Option<f64>) {
     if keep { WITHOUT.fetch_and(!part, Relaxed) } else { WITHOUT.fetch_or(part, Relaxed) };
 }
 
+pub(super) fn rays_wanted() -> bool {
+    RAYS.load(Relaxed) && std::env::var("DARNER_PC_RENDER_RAYS").map_or(true, |v| v.trim() != "0")
+}
+
 /// Whether rays find anything in this run: as it was wanted when somebody first asked. (The engine takes the memory for what they find as it loads it.)
 pub(super) fn rays() -> bool {
     static SAID: OnceLock<bool> = OnceLock::new();
     *SAID.get_or_init(|| {
         let traces = super::card::traces();
-        let on = traces && RAYS.load(Relaxed) && std::env::var("DARNER_PC_RENDER_RAYS").map_or(true, |v| v.trim() != "0");
+        let on = traces && rays_wanted();
         if !traces {
             tracing::warn!("PC renderer: this card traces no rays out of ordinary programs (DXR 1.1): the game runs with ray tracing off");
         }

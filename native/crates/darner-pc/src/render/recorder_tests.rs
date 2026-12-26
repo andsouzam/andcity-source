@@ -402,6 +402,10 @@ fn only_the_far_windows_wait_unasked() {
     assert!(waits_for_windows(Some(0xa09d_cf11_2c93_45a7), indirect));
     assert!(!waits_for_windows(Some(0xa09d_cf11_2c93_45a7), Work::Vertices { count: 3, instances: 1, first: 0 }));
     assert!(!waits_for_windows(Some(0xa09d_cf11_2c93_45a6), indirect) && !waits_for_windows(None, indirect));
+    assert!(sums_exposure(Some(0x214c_ae4f_6e1e_f745)));
+    for other in [None, Some(0), Some(0xd511_f57a_b09c_0a90), Some(0x5e43_6c09_d90e_d218)] {
+        assert!(!sums_exposure(other));
+    }
 }
 
 #[test]

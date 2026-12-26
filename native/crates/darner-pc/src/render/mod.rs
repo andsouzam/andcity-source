@@ -57,6 +57,7 @@ mod ends;
 mod even;
 pub(crate) mod engine;
 mod fast;
+pub(crate) mod fgpace;
 mod field;
 pub(crate) mod figures;
 mod filling;
@@ -130,6 +131,8 @@ mod turns;
 pub(crate) mod views;
 pub(crate) mod warp;
 mod work;
+mod xefg;
+mod xess;
 #[cfg(test)]
 pub(crate) mod testgpu;
 #[cfg(test)]
