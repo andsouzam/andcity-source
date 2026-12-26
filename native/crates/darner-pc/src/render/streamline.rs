@@ -107,7 +107,7 @@ fn stays_out(s: &Start) -> Option<&'static str> {
 /// Where its files are, all of them, and signed.
 fn files(folders: &[PathBuf], signed: impl Fn(&Path) -> bool) -> Result<PathBuf, String> {
     let all = || std::iter::once(INTERPOSER).chain(PLUGINS);
-    let Some(folder) = folders.iter().find(|f| f.join(INTERPOSER).is_file()) else { return Err(format!("{INTERPOSER} is not there (`darner get-dlss` fetches it)")) };
+    let Some(folder) = folders.iter().find(|f| f.join(INTERPOSER).is_file()) else { return Err(format!("{INTERPOSER} is not in dlss\\")) };
     if let Some(file) = all().find(|file| !folder.join(file).is_file()) {
         return Err(format!("{file} is missing in {}", folder.display()));
     }
@@ -399,12 +399,12 @@ pub(super) fn is_over() -> bool {
 
 /// For the menu's row.
 pub(crate) fn status() -> String {
-    const AUTO: &str = "Auto takes Streamline on an RTX 40 or 50 if its files are complete and signed and frame generation and the upscaler are on at the start; else Darner's own.";
+    const AUTO: &str = "Auto takes Streamline on an RTX 40 or 50 if its files are complete and signed and frame generation and the upscaler are on at the start; else AndCity's own.";
     if live() {
         return AUTO.into();
     }
     let why = held(&WHY);
-    if why.is_empty() { AUTO.into() } else { format!("Darner's own, because: {why}. {AUTO}") }
+    if why.is_empty() { AUTO.into() } else { format!("AndCity's own, because: {why}. {AUTO}") }
 }
 
 /// What it does now, for the row "Frame generation"; none: it is not the one who does it.

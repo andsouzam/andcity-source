@@ -113,7 +113,7 @@ const MAX_TRIES: usize = 24;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Entry {
     Achievements,
-    DarnerMenu,
+    AndCityMenu,
     LeonidaMap,
 }
 
@@ -121,7 +121,7 @@ impl Entry {
     fn label(self) -> u32 {
         match self {
             Entry::Achievements => ACH_LABEL,
-            Entry::DarnerMenu => MENU_LABEL,
+            Entry::AndCityMenu => MENU_LABEL,
             Entry::LeonidaMap => MAP_LABEL,
         }
     }
@@ -1055,7 +1055,7 @@ fn selected_entry() -> Result<Entry, &'static str> {
     }
     let id = selected_id(base, &scene).ok_or("selection unreadable")?;
     let row = scene.rows.iter().find(|r| word(r.node, 0x134) == Some(id)).ok_or("selected row not found")?;
-    let entry = [Entry::Achievements, Entry::DarnerMenu, Entry::LeonidaMap].into_iter().find(|e| e.label() == row.label).ok_or("not our row")?;
+    let entry = [Entry::Achievements, Entry::AndCityMenu, Entry::LeonidaMap].into_iter().find(|e| e.label() == row.label).ok_or("not our row")?;
     if scene.rows.iter().filter(|r| word(r.node, 0x134) == Some(id)).count() != 1 {
         return Err("row id not unique");
     }
@@ -1089,27 +1089,18 @@ fn confirm() -> Option<Entry> {
     }
 }
 
-/// How the settings' menu opens from here: the press is let go, the game gets Menu and leaves its pause menu, and has a moment for that.
+/// How our overlay opens from Pause: wait for the confirm press to be let go while keeping Pause open underneath; when F1/Map closes later, Pause returns right where the player left it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Resume {
     LetGo,
-    Press(Instant),
-    Settle(Instant),
 }
 
-const PRESS: Duration = Duration::from_millis(120);
-const SETTLE: Duration = Duration::from_millis(400);
-
 impl Resume {
-    /// What the frame at `now` gets, and what comes after; none: the menu opens.
-    fn step(self, held: bool, now: Instant) -> (Look, Option<Resume>) {
+    /// What the frame gets, and what comes after; none opens the overlay over Pause immediately.
+    fn step(self, held: bool, _now: Instant) -> (Look, Option<Resume>) {
         match self {
             Resume::LetGo if held => (Look::Ours, Some(self)),
-            Resume::LetGo => (Look::Menu, Some(Resume::Press(now + PRESS))),
-            Resume::Press(until) if now < until => (Look::Menu, Some(self)),
-            Resume::Press(_) => (Look::Games, Some(Resume::Settle(now + SETTLE))),
-            Resume::Settle(until) if now < until => (Look::Games, Some(self)),
-            Resume::Settle(_) => (Look::Games, None),
+            Resume::LetGo => (Look::Ours, None),
         }
     }
 }
@@ -1149,7 +1140,7 @@ pub(crate) fn first_look(confirms: bool, held: bool) -> Look {
     }
     match confirm() {
         Some(Entry::Achievements) => super::page::open(),
-        Some(Entry::DarnerMenu) => {
+        Some(Entry::AndCityMenu) => {
             first.open_map = false;
             first.resume = Some(Resume::LetGo);
         }
@@ -1199,16 +1190,10 @@ mod tests {
     }
 
     #[test]
-    fn the_menu_opens_once_the_game_has_left_its_own() {
+    fn the_menu_waits_for_release_and_keeps_pause_open() {
         let t = Instant::now();
-        let at = |ms| t + Duration::from_millis(ms);
         assert_eq!(Resume::LetGo.step(true, t), (Look::Ours, Some(Resume::LetGo)));
-        let (look, next) = Resume::LetGo.step(false, t);
-        assert_eq!((look, next), (Look::Menu, Some(Resume::Press(at(120)))));
-        let (look, next) = next.unwrap().step(false, at(120));
-        assert_eq!((look, next), (Look::Games, Some(Resume::Settle(at(520)))));
-        assert_eq!(next.unwrap().step(true, at(519)).1, next);
-        assert_eq!(next.unwrap().step(false, at(520)), (Look::Games, None));
+        assert_eq!(Resume::LetGo.step(false, t), (Look::Ours, None));
     }
 
 }

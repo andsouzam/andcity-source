@@ -130,19 +130,18 @@ pub(crate) fn there_are_any() -> bool {
     THREAD.get().is_some()
 }
 
-/// Opens the menu.
+/// Opens the menu (integrating cleanly over Pause Menu when invoked from Pause).
 pub(crate) fn open_menu() {
     if there_are_any() {
-        // (The thread opens it, as for the pad's combination.)
-        if !OPEN.load(Relaxed) {
-            tell(Event::Menu);
-        }
+        OPEN.store(true, Release);
+        tell(Event::Menu);
     }
 }
 
 /// Opens the F1 menu directly onto the Leonida Map tab.
 pub(crate) fn open_map() {
     if there_are_any() {
+        OPEN.store(true, Release);
         OPEN_ON_MAP.store(true, Release);
         tell(Event::Menu);
     }

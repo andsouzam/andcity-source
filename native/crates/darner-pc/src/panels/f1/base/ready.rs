@@ -8,8 +8,8 @@ pub(crate) const NO_VALUE: &str = "This version does not have that value yet.";
 use super::super::look::Item;
 use super::super::{State, extra, lighting};
 
-/// What the rows of Darner's own controls say while TrueKeys has the keyboard and the mouse.
-const TRUEKEYS: &str = "This is for Darner's own controls. TrueKeys has the keyboard and mouse now: its keys and options are in truekeys.ini.";
+/// What the rows of AndCity's own controls say while TrueKeys has the keyboard and the mouse.
+const TRUEKEYS: &str = "This is for AndCity's own controls. TrueKeys has the keyboard and mouse now: its keys and options are in truekeys.ini.";
 
 /// Such a row.
 fn of_darners_controls(item: Item) -> bool {
