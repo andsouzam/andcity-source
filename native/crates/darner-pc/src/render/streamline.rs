@@ -11,6 +11,7 @@ use std::ffi::{CStr, c_char, c_void};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering::*};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::LUID;
@@ -513,6 +514,43 @@ fn load(file: &Path) -> Result<Sl, String> {
 }
 
 /// What it says goes into the log, so much of it.
+/// What Streamline says when it has waited half a second for the card's work on its pictures and goes on without. The window stands still as long.
+const GAVE_UP_WAITING: &str = "Wait on gpu fence timed out";
+
+/// When it did, the last times.
+static LATE: Mutex<Late> = Mutex::new(Late(VecDeque::new()));
+
+#[derive(Default)]
+struct Late(VecDeque<Instant>);
+
+impl Late {
+    /// So often in so long is no start of a world and no hitch: it goes on for the whole session.
+    const OFTEN: usize = 5;
+    const WITHIN: Duration = Duration::from_secs(60);
+    /// It says it twice at a time, or a few times on end while a world is loaded.
+    const APART: Duration = Duration::from_secs(1);
+
+    fn again(&mut self, now: Instant) {
+        if self.0.back().is_none_or(|last| now.saturating_duration_since(*last) >= Self::APART) {
+            self.0.push_back(now);
+        }
+        while self.0.len() > Self::OFTEN {
+            self.0.pop_front();
+        }
+    }
+
+    fn too_often(&self) -> bool {
+        self.0.len() >= Self::OFTEN && self.0.back().zip(self.0.front()).is_some_and(|(last, first)| last.saturating_duration_since(*first) <= Self::WITHIN)
+    }
+}
+
+/// Whether it stands still so often that ours is better: not where the player chose it by name, nor where it alone makes more pictures.
+fn stands_still() -> Option<String> {
+    let kept = NAMED.load(Relaxed) || crate::mods::unlocker_loaded();
+    let often = !kept && LATE.lock().unwrap_or_else(|e| e.into_inner()).too_often();
+    often.then(|| format!("it stood still for half a second {} times in a minute, waiting for the card", Late::OFTEN))
+}
+
 unsafe extern "C" fn says(kind: u32, text: *const c_char) {
     if text.is_null() {
         return;
@@ -523,6 +561,9 @@ unsafe extern "C" fn says(kind: u32, text: *const c_char) {
     // (So says every part in the folder nobody asked for.)
     if text.contains("since it is was not requested by the host") {
         return;
+    }
+    if text.contains(GAVE_UP_WAITING) {
+        LATE.lock().unwrap_or_else(|e| e.into_inner()).again(Instant::now());
     }
     static SAID: AtomicU64 = AtomicU64::new(0);
     if !matches!(kind, abi::LOG_ERROR | abi::LOG_WARN) {
@@ -1117,7 +1158,7 @@ pub(super) fn before_present(shows: &Shows) {
     if let Err(why) = said.and(switched) {
         s.trouble(&why);
     }
-    let tired = s.tired(ENOUGH);
+    let tired = s.tired(ENOUGH).or_else(stands_still);
     drop(state);
     if let Some(why) = tired {
         retire(why);

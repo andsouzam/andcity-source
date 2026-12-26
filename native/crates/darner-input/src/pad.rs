@@ -218,6 +218,11 @@ fn other_pad_in_use_of(last: Option<LastInput>, other: bool) -> bool {
     last == Some(LastInput::Pad) && other
 }
 
+/// Whether the pad used last is a PlayStation's, also while the keyboard and mouse are used after it. A Steam Controller beside it lies still then.
+pub(crate) fn playstation_in_use() -> bool {
+    LAST_PAD.load(Relaxed) == LastInput::PlayStationPad.code()
+}
+
 /// The kind of device the player used last; `None` until any input is seen.
 pub(crate) fn last_input() -> Option<LastInput> {
     LastInput::from_code(LAST_INPUT.load(Relaxed))

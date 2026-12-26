@@ -19,6 +19,28 @@ fn the_row_says_who() {
 }
 
 #[test]
+fn it_is_left_when_it_stands_still_again_and_again() {
+    let start = Instant::now();
+    // The seconds it said so, in players' runs; whether that is too often by the last of them.
+    let after = |seconds: &[f64]| {
+        let mut late = Late::default();
+        let mut when = None;
+        for s in seconds {
+            late.again(start + Duration::from_secs_f64(*s));
+            when = when.or(late.too_often().then_some(*s));
+        }
+        when
+    };
+    assert_eq!(after(&[0.0, 48.6, 48.6, 51.4, 51.4, 59.1, 59.1, 62.2, 62.2, 63.8, 63.8]), Some(63.8));
+    assert_eq!(after(&[0.0, 1.3, 3.0, 4.4, 6.0, 7.6]), Some(6.0));
+    assert_eq!(after(&[0.0, 30.1, 50.1, 55.1, 60.2, 65.2]), Some(65.2));
+    // A world is loaded; now and then.
+    assert_eq!(after(&[0.0, 0.5, 1.0, 1.6, 2.4, 3.2, 4.1]), None);
+    assert_eq!(after(&[0.0, 90.3]), None);
+    assert_eq!(after(&[0.0, 20.0, 40.0, 65.0, 85.0, 105.0]), None);
+}
+
+#[test]
 fn the_log_says_why_there_are_no_pictures() {
     assert_eq!(off_for(0, false, true), "none are wanted now");
     assert_eq!(off_for(1, true, true), "another window is in front");
