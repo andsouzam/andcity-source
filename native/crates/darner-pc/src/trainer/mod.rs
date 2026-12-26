@@ -1446,6 +1446,39 @@ struct Thread {
     /// Auto-teleport to waypoint: the waypoint last seen (none: none set), so only a new one
     /// is gone to; `None` until the switch is first put on.
     waypoint_seen: Option<Option<[f32; 2]>>,
+    map_poll_at: Option<Instant>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct MapTelemetry {
+    pub player: [f32; 4],
+    pub waypoint: Option<[f32; 2]>,
+}
+
+static MAP_WANTED: AtomicBool = AtomicBool::new(false);
+static MAP_TELEPORT: Mutex<Option<[f32; 2]>> = Mutex::new(None);
+static MAP_TELEMETRY: Mutex<Option<MapTelemetry>> = Mutex::new(None);
+
+pub(crate) fn set_map_active(on: bool) {
+    MAP_WANTED.store(on, Ordering::Relaxed);
+}
+
+pub(crate) fn map_telemetry() -> Option<MapTelemetry> {
+    *MAP_TELEMETRY.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+pub(crate) fn request_map_teleport(gx: f32, gy: f32) -> &'static str {
+    if !ready() {
+        return "trainer.done.not_done";
+    }
+    if locked() {
+        return "map.done.locked";
+    }
+    if !(gx.is_finite() && gy.is_finite()) {
+        return "trainer.done.not_done";
+    }
+    *MAP_TELEPORT.lock().unwrap_or_else(|e| e.into_inner()) = Some([gx, gy]);
+    "trainer.done.teleporting"
 }
 
 /// The trainer's state, one for the process: the script update runs on whichever of the
@@ -1488,6 +1521,13 @@ pub(crate) fn tick() {
     let give = GIVE.swap(0, Ordering::Relaxed);
     let loadout = LOADOUT.lock().unwrap_or_else(|e| e.into_inner()).is_some();
     let pick = WEATHER_PICK.swap(usize::MAX, Ordering::Relaxed);
+    let map_tele = if locked() {
+        *MAP_TELEPORT.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        None
+    } else {
+        MAP_TELEPORT.lock().unwrap_or_else(|e| e.into_inner()).take()
+    };
+    let map_poll = MAP_WANTED.load(Ordering::Relaxed);
     hold_rain();
     hold_wind();
     hold_time();
@@ -1495,7 +1535,7 @@ pub(crate) fn tick() {
     hold_sea();
     let t = guard.get_or_insert_with(Thread::default);
     (|mut t: &mut Thread| {
-        if on == 0 && t.done == 0 && asked == 0 && t.landing.is_none() && WEATHER.load(Ordering::Relaxed) == 0 && t.more.idle() && t.spawning.is_none() && t.untrack.is_none() && spawn == 0 && give == 0 && !loadout && pick == usize::MAX {
+        if on == 0 && t.done == 0 && asked == 0 && t.landing.is_none() && WEATHER.load(Ordering::Relaxed) == 0 && t.more.idle() && t.spawning.is_none() && t.untrack.is_none() && spawn == 0 && give == 0 && !loadout && pick == usize::MAX && map_tele.is_none() && !map_poll {
             return;
         }
         let Some(p) = call(N::PlayerPedId, &[]) else { return };
@@ -1556,6 +1596,31 @@ pub(crate) fn tick() {
         }
         hold_weather(&mut t, now);
         landing_step(&mut t, now);
+        if map_poll && t.map_poll_at.is_none_or(|at| now.duration_since(at) >= Duration::from_millis(120)) {
+            t.map_poll_at = Some(now);
+            let e = c.carried();
+            if let Some(pos) = ent(N::GetEntityCoords, e, &[0]).map(|r| to_v3(&r))
+                && pos[0].is_finite()
+                && pos[1].is_finite()
+            {
+                let heading = ent(N::GetEntityRotation, e, &[2]).map_or(0.0, |r| to_v3(&r)[2]);
+                let waypoint = truthy(call(N::IsWaypointActive, &[]))
+                    .then(|| call(N::GetWaypointCoords, &[]).map(|r| to_v3(&r)))
+                    .flatten()
+                    .filter(|w| w[0].is_finite() && w[1].is_finite())
+                    .map(|w| [w[0], w[1]]);
+                *MAP_TELEMETRY.lock().unwrap_or_else(|e| e.into_inner()) = Some(MapTelemetry {
+                    player: [pos[0], pos[1], pos[2], heading],
+                    waypoint,
+                });
+            }
+        }
+        if let Some([gx, gy]) = map_tele {
+            let said = start_landing(&mut t, &c, gx, gy);
+            if said != "trainer.done.teleporting" {
+                note(said.to_owned());
+            }
+        }
     })(t);
 }
 

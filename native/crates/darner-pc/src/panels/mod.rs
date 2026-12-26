@@ -48,6 +48,8 @@ pub(crate) struct Pane {
 
 /// The menu is open, or what closed it is still held.
 static OPEN: AtomicBool = AtomicBool::new(false);
+/// Pending request to jump straight to F1's Map tab on open.
+static OPEN_ON_MAP: AtomicBool = AtomicBool::new(false);
 /// How much there is of the figures: none, how fast the game runs, all.
 static FIGURES: AtomicU8 = AtomicU8::new(0);
 /// The size of the pictures the panels lie over: width, height.
@@ -136,6 +138,18 @@ pub(crate) fn open_menu() {
             tell(Event::Menu);
         }
     }
+}
+
+/// Opens the F1 menu directly onto the Leonida Map tab.
+pub(crate) fn open_map() {
+    if there_are_any() {
+        OPEN_ON_MAP.store(true, Release);
+        tell(Event::Menu);
+    }
+}
+
+pub(crate) fn take_open_on_map() -> bool {
+    OPEN_ON_MAP.swap(false, AcqRel)
 }
 
 /// The achievements' page was opened, or shows something else.

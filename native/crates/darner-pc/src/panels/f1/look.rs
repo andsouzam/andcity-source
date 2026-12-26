@@ -157,6 +157,8 @@ pub(super) enum Item {
     Neural(&'static str),
     /// A row of the Online tab (`super::online`).
     Online(online::Row),
+    /// A row of the Map tab (`crate::map`).
+    Map(crate::map::Row),
     /// One of `super::extra::STARTS`.
     Start(usize),
     /// Writes every F10 setting to a shareable `.ini` (`super::share`).
@@ -1013,6 +1015,7 @@ const UNTESTED_INTO: [&str; 4] = ["look.tab.picture", "look.tab.shadows", "look.
 /// The trainer's tab (`super::trainer`).
 const TRAINER: &str = "look.tab.trainer";
 const ONLINE: &str = "online.tab";
+pub(super) const MAP: &str = "look.tab.map";
 /// The trainer tab's credit line: Darner's trainer is a small part of worldsmith's.
 const TRAINER_CREDIT: &str = "Based on worldsmith by worldsmithh (git.gtahub.st/WorldSmith/WorldSmithTrainerVI). \
     For a full trainer, we recommend using theirs.";
@@ -1120,6 +1123,7 @@ fn tabs(s: &State) -> Vec<Tab> {
     // Online, a tab of its own after the Trainer's (`super::online`).
     let after_trainer = tabs.iter().position(|t| t.name == TRAINER).or_else(|| tabs.iter().position(|t| t.name == "look.tab.controls")).map_or(tabs.len(), |i| i + 1);
     tabs.insert(after_trainer, Tab { name: ONLINE, sections: vec![Section { title: online::section(online::page()), items: online::rows(&s.path).into_iter().map(Item::Online).collect() }] });
+    tabs.insert(after_trainer + 1, Tab { name: MAP, sections: vec![Section { title: crate::map::section_title(), items: crate::map::rows().into_iter().map(Item::Map).collect() }] });
     fill_bindings(&mut tabs, mouse::profile());
     fill_pad_bindings(&mut tabs);
     // Controls was a mile long: Input mode Controller leaves out the keyboard's and mouse's
@@ -1186,7 +1190,7 @@ fn tabs(s: &State) -> Vec<Tab> {
                 pages.push(Tab { name, sections: page.sections });
             }
         }
-        let order = [QUICK, "look.tab.picture", "DLSS 5", "look.tab.controls", "look.tab.display", "look.tab.advanced", TRAINER, ONLINE];
+        let order = [QUICK, "look.tab.picture", "DLSS 5", "look.tab.controls", "look.tab.display", "look.tab.advanced", TRAINER, ONLINE, MAP];
         pages.sort_by_key(|p| order.iter().position(|&k| k == p.name).unwrap_or(order.len()));
         tabs = pages;
     }
@@ -1325,6 +1329,7 @@ fn label_of(s: &State, item: Item) -> String {
         Item::Text => t("look.text.label").to_owned(),
         Item::Neural(k) => neural::label(k),
         Item::Online(r) => online::label(&s.path, r),
+        Item::Map(r) => crate::map::label(r),
         Item::Trainer(i) => super::trainer::label(i),
         Item::TrainerFold(k) => super::trainer::fold_label(k),
         Item::TrainerVehicle(c) => super::trainer::class_label(c),
@@ -1944,7 +1949,11 @@ fn values_of(s: &State, item: &Item) -> Option<(usize, usize)> {
         }
         Item::Mnk if mnk_fixed().is_none() => Some((2, usize::from(mouse::live_enabled()))),
         Item::Profile => Some((mouse::Profile::ALL.len(), profile_index())),
-        Item::PadBind(i) => Some((bindings::ACTIONS.len(), pad_action_index(i))),
+        Item::Online(_) => None,
+        Item::Map(r) => {
+            let len = crate::map::choices(r).len();
+            (len > 0).then(|| crate::map::choice_index(r).map(|at| (len, at))).flatten()
+        }
         _ => None,
     }
 }
@@ -1957,6 +1966,7 @@ fn set_to(s: &mut State, item: Item, to: usize) {
         }
         // Online rows have one value: Enter runs them.
         Item::Online(_) => {}
+        Item::Map(r) => crate::map::set_choice(r, to),
         Item::TrainerVehicle(c) => {
             super::trainer::pick_vehicle(c, to);
             s.menu.note = Some(super::trainer::spawn_picked(c));
@@ -2062,29 +2072,67 @@ pub(super) fn mouse(s: &mut State) -> bool {
         studio::act(s,if notches>0 { UP } else { DOWN });
         return true;
     }
+    let point = cursor_on_output();
     if notches != 0 {
-        if s.menu.look.choosing.is_some() || (s.menu.look.ask_reset || s.menu.look.ask_tempt) {
+        if let Some(pt) = point
+            && dmenu::hit_at(pt) == Some(dmenu::Hit::MapCanvas)
+            && crate::map::on_canvas_wheel(pt, notches)
+        {
+            changed = true;
+        } else if s.menu.look.choosing.is_some() || (s.menu.look.ask_reset || s.menu.look.ask_tempt) {
             // A value list or the question: the wheel steps through it.
             let act = if notches > 0 { UP } else { DOWN };
             for _ in 0..notches.unsigned_abs().min(8) {
                 act_on(s, act);
             }
+            changed = true;
         } else {
             // The wheel scrolls the page, three rows a notch; the selection stays.
             let (tab, top, total, shown) = settle_top(s);
             let most = total.saturating_sub(shown) as i64;
             let to = (top as i64 - i64::from(notches) * 3).clamp(0, most) as usize;
             s.menu.look.top = Some((tab, to, true));
+            changed = true;
         }
-        changed = true;
     }
-    let point = cursor_on_output();
     if hover(s, point) {
         changed = true;
     }
     let hit_of = |(at, size): mouse::MenuClick| dmenu::painted_output().and_then(|output| client_to_output(at, size, output)).and_then(dmenu::hit_at);
-    if let Some(hit) = first_hit(clicks, hit_of) {
+    let mut map_clicked = false;
+    for &(at, size) in &clicks {
+        if let Some(output) = dmenu::painted_output()
+            && let Some(out_pt) = client_to_output(at, size, output)
+            && dmenu::hit_at(out_pt) == Some(dmenu::Hit::MapCanvas)
+        {
+            static LAST_MAP_CLICK: std::sync::Mutex<Option<(std::time::Instant, (u32, u32))>> = std::sync::Mutex::new(None);
+            let now = std::time::Instant::now();
+            let mut prev = LAST_MAP_CLICK.lock().unwrap_or_else(|e| e.into_inner());
+            let dbl = prev.is_some_and(|(t, p)| {
+                now.duration_since(t) <= std::time::Duration::from_millis(380)
+                    && (p.0 as i32 - out_pt.0 as i32).abs() <= 10
+                    && (p.1 as i32 - out_pt.1 as i32).abs() <= 10
+            });
+            *prev = if dbl { None } else { Some((now, out_pt)) };
+            // SAFETY: plain key-state query for Ctrl modifier.
+            let ctrl = unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(0x11) } < 0;
+            if let Some(note) = crate::map::on_canvas_click(out_pt, dbl || ctrl) {
+                s.menu.note = Some(note);
+            } else {
+                s.menu.note = None;
+            }
+            s.menu.look.bar = None;
+            s.menu.look.choosing = None;
+            map_clicked = true;
+            changed = true;
+            break;
+        }
+    }
+    if !map_clicked && let Some(hit) = first_hit(clicks, hit_of) {
         click(s, hit);
+        changed = true;
+    }
+    if s.menu.look.typing.is_none() && crate::map::on_canvas_drag(point, left_button_down()) {
         changed = true;
     }
     settle_top(s);
@@ -2290,13 +2338,21 @@ fn click_inner(s: &mut State, hit: dmenu::Hit) {
             // weather (but their back arrow): as Enter.
             if matches!(list.get(item), Some(Item::TrainerFold(_) | Item::TrainerTempt))
                 || (!back && matches!(list.get(item), Some(Item::TrainerVehicle(_))))
+                || matches!(list.get(item), Some(&Item::Map(r)) if crate::map::is_action(r))
                 || matches!(list.get(item), Some(&Item::Trainer(i))
                     if !super::trainer::is_toggle(i) && !(back && crate::panels::f1::base::trainer::is_list(i)))
             {
                 act_on(s, CONFIRM);
                 return;
             }
+            if let Some(&Item::Map(r)) = list.get(item) {
+                crate::map::preview_row(r);
+            }
             act_on(s, if back { LEFT } else { RIGHT });
+        }
+        dmenu::Hit::MapCanvas => {}
+        dmenu::Hit::MapExitFullscreen => {
+            crate::map::set_fullscreen(false);
         }
         // A trigger opens its menu and closes it again; another place acts at once.
         dmenu::Hit::Bar(spot) => {
@@ -2547,6 +2603,10 @@ pub(super) fn act_on(s: &mut State, act: u32) {
     if act & BACK != 0 && page_up(s, tab, tabs[tab].name) {
         return;
     }
+    if act & BACK != 0 && tabs[tab].name == MAP && crate::map::is_fullscreen() {
+        crate::map::set_fullscreen(false);
+        return;
+    }
     if at >= cards || act & (PREV_PAGE | NEXT_PAGE) != 0 {
         s.menu.look.editing = false;
     }
@@ -2587,12 +2647,18 @@ pub(super) fn act_on(s: &mut State, act: u32) {
             enter_bar(s, true);
         } else {
             s.menu.look.row[tab] = at - 1;
+            if let Some(&Item::Map(r)) = list.get(s.menu.look.row[tab]) {
+                crate::map::preview_row(r);
+            }
         }
     } else if act & DOWN != 0 {
         if at + 1 >= list.len() {
             enter_bar(s, false);
         } else {
             s.menu.look.row[tab] = at + 1;
+            if let Some(&Item::Map(r)) = list.get(s.menu.look.row[tab]) {
+                crate::map::preview_row(r);
+            }
         }
     } else if act & PREV_PAGE != 0 {
         s.menu.look.tab = (tab + n - 1) % n;
@@ -2703,6 +2769,19 @@ pub(super) fn act_on(s: &mut State, act: u32) {
                         s.menu.look.row[tab] = 0;
                         s.menu.look.top = None;
                     }
+                }
+            }
+            Some(&Item::Map(r)) => {
+                let step = if act & CONFIRM != 0 { 0 } else if back { -1 } else { 1 };
+                match crate::map::run(r, step, act & RESET != 0) {
+                    crate::map::Outcome::Note(n) => s.menu.note = (!n.is_empty()).then_some(n),
+                    crate::map::Outcome::OpenSearch => open_map_search_box(s),
+                    crate::map::Outcome::Quiet => {}
+                }
+                let new_len = crate::map::rows().len();
+                if new_len > 0 && s.menu.look.row[tab] >= new_len {
+                    s.menu.look.row[tab] = new_len - 1;
+                    s.menu.look.top = None;
                 }
             }
             Some(&Item::Neural(k)) => {
@@ -2956,6 +3035,8 @@ struct View {
     bar: Option<dmenu::ActionBar>,
     /// The text box, open.
     text_box: Option<dmenu::TextBox>,
+    /// Interactive Leonida Map pane state.
+    map: Option<Arc<crate::map::MapCanvasData>>,
 }
 
 /// The look's own words in the language shown.
@@ -3218,6 +3299,13 @@ fn view(s: &State) -> View {
                     let value = online::value(&s.path, r);
                     let control = online::switch(&s.path, r).map_or(Control::Choice, Control::Switch);
                     Line::Row { label: online::label(&s.path, r), value: value.clone(), values: vec![value], control, dim: false, pending: false }
+                }
+                Item::Map(r) => {
+                    let value = crate::map::value(r);
+                    let choices = crate::map::choices(r);
+                    let values = if choices.is_empty() { vec![value.clone()] } else { choices };
+                    let control = crate::map::switch(r).map_or(Control::Choice, Control::Switch);
+                    Line::Row { label: crate::map::label(r), value, values, control, dim: false, pending: false }
                 }
                 Item::Neural(k) => {
                     let r = neural::row(k);
@@ -3486,6 +3574,10 @@ fn view(s: &State) -> View {
         Some(&Item::Online(r)) => {
             let (about, chat) = online::about(r);
             (online::label(&s.path, r), about, Vec::new(), chat)
+        }
+        Some(&Item::Map(r)) => {
+            let (title, about, notes) = crate::map::about_row(r);
+            (title, about, Vec::new(), notes)
         }
         Some(&Item::Neural(k)) => {
             let r = neural::row(k);
@@ -3768,6 +3860,10 @@ fn view(s: &State) -> View {
             && !super::trainer::is_toggle(i)
         {
             kinds[line] = dmenu::RowKind::Action;
+        } else if let Item::Map(r) = item
+            && crate::map::is_action(r)
+        {
+            kinds[line] = dmenu::RowKind::Action;
         }
     }
     let mut view = View {
@@ -3794,6 +3890,7 @@ fn view(s: &State) -> View {
         waiting: waiting_card(s, &tabs, chinese),
         bar: Some(action_bar(s, chinese)),
         text_box: text_box_view(s),
+        map: (tabs[tab].name == MAP && !searching(s)).then(|| Arc::new(crate::map::snapshot())),
         hover_tab: s.menu.look.hover_tab,
         top: s.menu.look.top.filter(|&(t, ..)| t == tab).map(|(_, top, free)| (top, free)),
         chinese,
@@ -4068,8 +4165,31 @@ const PROBE: (u32, u32) = (1280, 720);
 /// `crate::panels::f1::base::achievements::pause`).
 pub(super) fn open_from_pause(s: &mut State) {
     menu::open_now(s);
+    if crate::panels::take_open_on_map() {
+        open_map_tab(s);
+    } else {
+        settle_top(s);
+        show(s);
+    }
+}
+
+pub(super) fn open_map_tab(s: &mut State) {
+    s.menu.look.search = None;
+    s.menu.look.bar = None;
+    s.menu.look.choosing = None;
+    if let Some(i) = tabs(s).iter().position(|t| t.name == MAP) {
+        s.menu.look.tab = i;
+        s.menu.look.row.resize(i + 1, 0);
+        s.menu.look.row[i] = 0;
+        s.menu.look.top = None;
+    }
+    crate::panels::f1::base::trainer::set_map_active(true);
     settle_top(s);
     show(s);
+}
+
+pub(super) fn on_map_tab(s: &State) -> bool {
+    tabs(s).get(s.menu.look.tab).is_some_and(|t| t.name == MAP) && !searching(s)
 }
 
 /// Shows the menu as it stands in the new look, from the next present on.
@@ -4213,6 +4333,7 @@ fn darner_view(v: &View) -> dmenu::MenuView {
         editing: v.editing,
         bar: v.bar.clone(),
         text_box: v.text_box.clone(),
+        map: v.map.clone(),
     }
 }
 
@@ -4224,7 +4345,17 @@ fn paint(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
 /// Opens the text box for `field`.
 fn open_text_box(s: &mut State, field: online::Field) {
     let (text, max, masked) = online::field(&s.path, field);
-    s.menu.look.typing = Some(textbox::TextBox::new(field, text, max, masked));
+    s.menu.look.typing = Some(textbox::TextBox::new(textbox::Target::Online(field), text, max, masked));
+    s.menu.look.choosing = None;
+}
+
+fn open_map_search_box(s: &mut State) {
+    s.menu.look.typing = Some(textbox::TextBox::new(
+        textbox::Target::MapSearch,
+        crate::map::current_search(),
+        48,
+        false,
+    ));
     s.menu.look.choosing = None;
 }
 
@@ -4232,8 +4363,19 @@ fn open_text_box(s: &mut State, field: online::Field) {
 fn close_text_box(s: &mut State, outcome: textbox::Outcome) {
     let Some(tb) = s.menu.look.typing.take() else { return };
     if let textbox::Outcome::Done(text) = outcome {
-        let n = online::commit(&s.path, tb.field, &text);
-        s.menu.note = (!n.is_empty()).then_some(n);
+        match tb.field {
+            textbox::Target::Online(field) => {
+                let n = online::commit(&s.path, field, &text);
+                s.menu.note = (!n.is_empty()).then_some(n);
+            }
+            textbox::Target::MapSearch => {
+                crate::map::apply_search(&text);
+                let tab = s.menu.look.tab;
+                s.menu.look.row.resize(tab + 1, 0);
+                s.menu.look.row[tab] = 0;
+                s.menu.look.top = None;
+            }
+        }
     }
 }
 
@@ -4283,8 +4425,12 @@ pub(super) fn text_poll(s: &mut State, held: u32, pad: u32, before: u32, keys: &
 /// What the open text box shows.
 fn text_box_view(s: &State) -> Option<dmenu::TextBox> {
     let tb = s.menu.look.typing.as_ref()?;
+    let title = match tb.field {
+        textbox::Target::Online(field) => t(online::field_title(field)).to_owned(),
+        textbox::Target::MapSearch => t("map.search.title").to_owned(),
+    };
     Some(dmenu::TextBox {
-        title: t(online::field_title(tb.field)).to_owned(),
+        title,
         text: tb.shown(),
         keys: (0..textbox::KEYS).map(|k| tb.label(k)).collect(),
         at: tb.at,

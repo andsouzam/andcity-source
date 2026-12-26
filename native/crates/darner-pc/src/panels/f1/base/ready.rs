@@ -76,7 +76,7 @@ pub(in crate::panels::f1) fn not_ready(s: &State, item: Item) -> Option<&'static
         Item::Start(i) if !start(extra::STARTS[i].key) => return Some(why(extra::STARTS[i].key)),
         Item::Start(_) | Item::Neural(_) => true,
         // (What it needs that is not there is said by the row when it is chosen.)
-        Item::Online(_) => true,
+        Item::Online(_) | Item::Map(_) => true,
         Item::Bind(control) => super::mouse::there_is(super::mouse::CONTROLS[control].key),
         Item::KeybindPresets | Item::Folder(_) | Item::Mnk | Item::PadMap | Item::PadFind | Item::PadBind(_) => true,
         Item::Export | Item::Import | Item::ExportControls | Item::ImportControls => true,

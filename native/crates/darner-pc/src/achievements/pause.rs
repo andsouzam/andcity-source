@@ -105,6 +105,7 @@ const RESET_LEAF_CODE: &str = "48 8D 05 D9 C9 63 04 48 8D 15 6A CA 63 04 4C 8D 0
 /// Our text keys (no text of the title's has them).
 const ACH_LABEL: u32 = 0x4D52_4C41;
 const MENU_LABEL: u32 = 0x4452_4E52;
+const MAP_LABEL: u32 = 0x4D41_505F;
 /// How many times a page is looked at before giving up on it.
 const MAX_TRIES: usize = 24;
 
@@ -113,6 +114,7 @@ const MAX_TRIES: usize = 24;
 enum Entry {
     Achievements,
     DarnerMenu,
+    LeonidaMap,
 }
 
 impl Entry {
@@ -120,6 +122,7 @@ impl Entry {
         match self {
             Entry::Achievements => ACH_LABEL,
             Entry::DarnerMenu => MENU_LABEL,
+            Entry::LeonidaMap => MAP_LABEL,
         }
     }
 }
@@ -386,14 +389,21 @@ unsafe extern "system" fn exit(p: *mut c_void, a: usize, b: usize, c: usize) -> 
 
 /// Our two texts in the player's language, with a nought at the end; kept for good.
 fn label_text(label: u32) -> *const c_char {
-    static TEXTS: OnceLock<[CString; 2]> = OnceLock::new();
+    static TEXTS: OnceLock<[CString; 3]> = OnceLock::new();
     let of = |key: &str| CString::new(super::text(key).replace('\0', "")).unwrap_or_default();
-    let texts = TEXTS.get_or_init(|| ["achievements.pause_entry", "achievements.pause_menu_entry"].map(of));
-    texts[usize::from(label != ACH_LABEL)].as_ptr()
+    let texts = TEXTS.get_or_init(|| ["achievements.pause_entry", "achievements.pause_menu_entry", "achievements.pause_map_entry"].map(of));
+    let idx = if label == ACH_LABEL {
+        0
+    } else if label == MENU_LABEL {
+        1
+    } else {
+        2
+    };
+    texts[idx].as_ptr()
 }
 
 unsafe extern "system" fn text_lookup(ctx: *mut c_void, key: u32, flag: u32) -> *const c_char {
-    if key == ACH_LABEL || key == MENU_LABEL {
+    if key == ACH_LABEL || key == MENU_LABEL || key == MAP_LABEL {
         return label_text(key);
     }
     // SAFETY: the detour's copy of the title's function.
@@ -526,7 +536,7 @@ unsafe fn scan(base: usize, host: usize) -> Result<Scene, &'static str> {
         // SAFETY: forwarded.
         let sub = unsafe { walk(base, node, 128, 8) }.ok_or("row tree incomplete")?;
         let labels: Vec<u32> = sub.iter().filter_map(|&(p, c)| (c == TEXT_WIDGET).then(|| word(p, 0x198)).flatten()).collect();
-        let label = [ACH_LABEL, MENU_LABEL, SETTINGS_LABEL]
+        let label = [ACH_LABEL, MENU_LABEL, MAP_LABEL, SETTINGS_LABEL]
             .into_iter()
             .find(|l| labels.contains(l))
             .unwrap_or_else(|| labels.first().copied().unwrap_or(0));
@@ -571,8 +581,8 @@ unsafe fn inspect_page(host: usize) {
             return;
         }
     };
-    // (Without achievements only the second.)
-    let wanted: &[u32] = if super::kept() { &[ACH_LABEL, MENU_LABEL] } else { &[MENU_LABEL] };
+    // (Without achievements, the menu and map entries.)
+    let wanted: &[u32] = if super::kept() { &[ACH_LABEL, MENU_LABEL, MAP_LABEL] } else { &[MENU_LABEL, MAP_LABEL] };
     for &label in wanted {
         if scene.rows.iter().any(|r| r.label == label) || CLONE_DISABLED.load(O) {
             continue;
@@ -1045,7 +1055,7 @@ fn selected_entry() -> Result<Entry, &'static str> {
     }
     let id = selected_id(base, &scene).ok_or("selection unreadable")?;
     let row = scene.rows.iter().find(|r| word(r.node, 0x134) == Some(id)).ok_or("selected row not found")?;
-    let entry = [Entry::Achievements, Entry::DarnerMenu].into_iter().find(|e| e.label() == row.label).ok_or("not our row")?;
+    let entry = [Entry::Achievements, Entry::DarnerMenu, Entry::LeonidaMap].into_iter().find(|e| e.label() == row.label).ok_or("not our row")?;
     if scene.rows.iter().filter(|r| word(r.node, 0x134) == Some(id)).count() != 1 {
         return Err("row id not unique");
     }
@@ -1107,6 +1117,7 @@ impl Resume {
 struct First {
     confirmed: bool,
     resume: Option<Resume>,
+    open_map: bool,
 }
 
 impl First {
@@ -1118,14 +1129,18 @@ impl First {
 
 /// A frame's input before the game has it ([`darner_input::Host::first_look`]): a press that confirms one of our entries is ours.
 pub(crate) fn first_look(confirms: bool, held: bool) -> Look {
-    static FIRST: Mutex<First> = Mutex::new(First { confirmed: false, resume: None });
+    static FIRST: Mutex<First> = Mutex::new(First { confirmed: false, resume: None, open_map: false });
     let mut first = FIRST.lock().unwrap_or_else(PoisonError::into_inner);
     let new = first.is_new(confirms);
     if let Some(step) = first.resume {
         let (look, next) = step.step(held, Instant::now());
         first.resume = next;
         if next.is_none() {
-            crate::panels::open_menu();
+            if std::mem::take(&mut first.open_map) {
+                crate::panels::open_map();
+            } else {
+                crate::panels::open_menu();
+            }
         }
         return look;
     }
@@ -1134,7 +1149,14 @@ pub(crate) fn first_look(confirms: bool, held: bool) -> Look {
     }
     match confirm() {
         Some(Entry::Achievements) => super::page::open(),
-        Some(Entry::DarnerMenu) => first.resume = Some(Resume::LetGo),
+        Some(Entry::DarnerMenu) => {
+            first.open_map = false;
+            first.resume = Some(Resume::LetGo);
+        }
+        Some(Entry::LeonidaMap) => {
+            first.open_map = true;
+            first.resume = Some(Resume::LetGo);
+        }
         None => return Look::Games,
     }
     Look::Ours
@@ -1150,7 +1172,7 @@ mod tests {
 
     #[test]
     fn every_press_that_confirms_is_looked_at_once() {
-        let mut first = First { confirmed: false, resume: None };
+        let mut first = First { confirmed: false, resume: None, open_map: false };
         let frames = [false, true, true, false, false, true, false, true, true];
         assert_eq!(frames.map(|confirms| first.is_new(confirms)), [false, true, false, false, false, true, false, true, false]);
     }

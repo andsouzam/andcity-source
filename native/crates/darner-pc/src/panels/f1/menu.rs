@@ -673,9 +673,15 @@ pub fn input_with_state(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
     let mask = if typing { !(PREV_PAGE | NEXT_PAGE | RESET | RESET_ALL | BACK) } else { !0 };
     let pressed = held & mask & !s.menu.held;
     s.menu.held = held;
-    // The live card beside the values (fps, the card's memory) is read again every second.
-    if s.menu.open && s.menu.look.live_at.is_none_or(|at| now.duration_since(at) >= Duration::from_secs(1)) {
-        super::look::studio::tick(s);
+    // The live card beside the values (fps, the card's memory) is read again every second,
+    // and live GPS telemetry on the Map tab refreshes smoothly every 160 ms.
+    let on_map = s.menu.open && super::look::on_map_tab(s);
+    crate::panels::f1::base::trainer::set_map_active(on_map);
+    let live_every = if on_map { Duration::from_millis(160) } else { Duration::from_secs(1) };
+    if s.menu.open && s.menu.look.live_at.is_none_or(|at| now.duration_since(at) >= live_every) {
+        if !on_map {
+            super::look::studio::tick(s);
+        }
         s.menu.look.live_at = Some(now);
         show(s);
     }
@@ -697,7 +703,11 @@ pub fn input_with_state(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
             s.menu.open = true;
             super::set_menu_open(true);
             s.menu.swallow = None;
-            show(s);
+            if crate::panels::take_open_on_map() {
+                super::look::open_map_tab(s);
+            } else {
+                show(s);
+            }
         }
         return true;
     }
@@ -769,6 +779,7 @@ pub(super) fn open_now(s: &mut State) {
 
 pub(super) fn close(s: &mut State) {
     s.menu.open = false;
+    crate::panels::f1::base::trainer::set_map_active(false);
     s.menu.look.shortcut = None;
     s.menu.look.choosing = None;
     s.menu.look.editing = false;

@@ -211,6 +211,7 @@ fn set_up() -> Result<Option<usize>, String> {
         advice::begins();
         achievements::install(base);
         achievements::pause::install(base);
+        crate::pause_exit::install(title::BUILD, base);
         update_check::start();
         // (Only with `DARNER_SCENE`: a test's.)
         scene::install(base, image.info(), &game.temporary);

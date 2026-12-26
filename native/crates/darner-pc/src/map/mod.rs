@@ -1,0 +1,1345 @@
+//! Interactive Leonida Map (`F1 > Map` and Pause Menu > `Leonida Map`).
+//!
+//! Uses stitched day/night raster tiles and merged PT-BR/EN location metadata exported from our
+//! `vice-mapa` data set (`CC BY 4.0`). Supports live player GPS (`trainer`), search, category
+//! filters, pan/zoom/click selection, safe ground-probing teleportation, and deep-linking to the
+//! live web atlas.
+
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+
+use darner_core::i18n;
+
+const DAY_JPG: &[u8] = include_bytes!("map_day.jpg");
+const NIGHT_JPG: &[u8] = include_bytes!("map_night.jpg");
+const POIS_ZLIB: &[u8] = include_bytes!("map_pois.tsv.z");
+
+pub(crate) const WEB_BASE_URL: &str = "https://andsouzam.github.io/vice-mapa/";
+
+/// Tile coverage in map units (`coords.ts`: `160..832 x 160..800`), stitched at `3 px / unit` (`2016 x 1920`).
+const TILE_MIN_X: f32 = 160.0;
+const TILE_MAX_X: f32 = 832.0;
+const TILE_MIN_Y: f32 = 160.0;
+const TILE_MAX_Y: f32 = 800.0;
+const IMG_SCALE: f32 = 3.0;
+
+const DEFAULT_CENTER: [f32; 2] = [496.0, 480.0];
+const DEFAULT_ZOOM: f32 = 1.0;
+const MIN_ZOOM: f32 = 0.55;
+const MAX_ZOOM: f32 = 16.0;
+const ZOOM_STEPS: [f32; 7] = [0.7, 1.0, 1.6, 2.8, 4.5, 8.0, 13.0];
+
+const POI_LIST_CAP: usize = 160;
+const DECOMPRESS_LIMIT: usize = 4 * 1024 * 1024;
+
+#[derive(Clone, Debug)]
+pub(crate) struct KindMeta {
+    pub key: String,
+    pub group_pt: String,
+    pub group_en: String,
+    pub name_pt: String,
+    pub name_en: String,
+    pub rgb: [u8; 3],
+    pub pinnable: bool,
+    pub completion: bool,
+    pub count: usize,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Poi {
+    pub id: String,
+    pub kind_idx: u16,
+    pub x: f32,
+    pub y: f32,
+    pub name_pt: String,
+    pub name_en: String,
+    pub type_pt: String,
+    pub type_en: String,
+    pub area: String,
+    pub desc_pt: String,
+    pub desc_en: String,
+}
+
+pub(crate) struct Catalog {
+    pub kinds: Vec<KindMeta>,
+    pub kind_order: Vec<usize>,
+    pub pois: Vec<Poi>,
+}
+
+struct BaseImage {
+    width: u32,
+    height: u32,
+    bgra: Vec<u8>,
+}
+
+#[derive(Clone, Debug)]
+struct ViewMetrics {
+    /// Bounding rectangle in canvas coordinates `[x0, y0, x1, y1]`.
+    canvas_rect: [i32; 4],
+    /// Top-left corner of the painted menu box inside the full output image.
+    output_at: (u32, u32),
+    /// Menu UI scale factor.
+    k: f32,
+    center: [f32; 2],
+    px_per_unit: f32,
+    /// POI index + canvas coordinates `[cx, cy]` for crisp hit testing.
+    drawn_pins: Vec<(usize, f32, f32)>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct MapCanvasData {
+    pub center: [f32; 2],
+    pub zoom: f32,
+    pub night: bool,
+    pub fullscreen: bool,
+    pub follow_player: bool,
+    pub kind_filter: Option<usize>,
+    pub search: String,
+    pub filtered: Arc<Vec<usize>>,
+    pub selected_poi: Option<usize>,
+    pub custom_pin: Option<[f32; 2]>,
+    pub player: Option<[f32; 4]>,
+    pub waypoint: Option<[f32; 2]>,
+    pub pt: bool,
+    pub has_hovered_target: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Row {
+    FocusPlayer,
+    Style,
+    Category,
+    Search,
+    Zoom,
+    Fullscreen,
+    Teleport,
+    OpenWeb,
+    Poi(usize),
+}
+
+struct State {
+    center: [f32; 2],
+    zoom: f32,
+    night: bool,
+    fullscreen: bool,
+    follow_player: bool,
+    /// Index in `Catalog.kind_order` + 1 (`0` = all categories).
+    category_pick: usize,
+    search: String,
+    filtered: Arc<Vec<usize>>,
+    selected_poi: Option<usize>,
+    custom_pin: Option<[f32; 2]>,
+    drag_last_out: Option<(i32, i32)>,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        let mut s = Self {
+            center: DEFAULT_CENTER,
+            zoom: DEFAULT_ZOOM,
+            night: false,
+            fullscreen: false,
+            follow_player: true,
+            category_pick: 0,
+            search: String::new(),
+            filtered: Arc::new(Vec::new()),
+            selected_poi: None,
+            custom_pin: None,
+            drag_last_out: None,
+        };
+        rebuild_filter(&mut s);
+        s
+    }
+}
+
+static CATALOG: OnceLock<Catalog> = OnceLock::new();
+static DAY_IMAGE: OnceLock<Option<BaseImage>> = OnceLock::new();
+static NIGHT_IMAGE: OnceLock<Option<BaseImage>> = OnceLock::new();
+static STATE: Mutex<Option<State>> = Mutex::new(None);
+static LAST_METRICS: Mutex<Option<ViewMetrics>> = Mutex::new(None);
+
+fn state_guard() -> std::sync::MutexGuard<'static, Option<State>> {
+    STATE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> R {
+    let mut guard = state_guard();
+    let st = guard.get_or_insert_with(State::default);
+    f(st)
+}
+
+fn is_portuguese() -> bool {
+    i18n::language().starts_with("pt")
+}
+
+fn catalog() -> &'static Catalog {
+    CATALOG.get_or_init(parse_catalog)
+}
+
+fn parse_hex_rgb(hex: &str) -> [u8; 3] {
+    let h = hex.trim().trim_start_matches('#');
+    if h.len() != 6 {
+        return [120, 215, 255];
+    }
+    let byte = |i| u8::from_str_radix(&h[i..i + 2], 16).unwrap_or(180);
+    [byte(0), byte(2), byte(4)]
+}
+
+fn parse_catalog() -> Catalog {
+    let mut groups_pt = std::collections::HashMap::<String, String>::new();
+    let mut kinds = Vec::<KindMeta>::new();
+    let mut kind_map = std::collections::HashMap::<String, u16>::new();
+    let mut pois = Vec::<Poi>::new();
+
+    let mut out = vec![0u8; DECOMPRESS_LIMIT];
+    let text = match darner_deflate::Decompressor::new().and_then(|mut d| d.zlib(POIS_ZLIB, &mut out).ok()) {
+        Some(len) => String::from_utf8_lossy(&out[..len]).into_owned(),
+        None => {
+            tracing::warn!("map: could not decompress POI database");
+            String::new()
+        }
+    };
+
+    for line in text.lines() {
+        let cols: Vec<&str> = line.split('\t').collect();
+        match cols.first().copied() {
+            Some("G") if cols.len() >= 3 => {
+                groups_pt.insert(cols[1].to_owned(), cols[2].to_owned());
+            }
+            Some("K") if cols.len() >= 8 => {
+                let idx = kinds.len() as u16;
+                let group_en = cols[2].to_owned();
+                let group_pt = groups_pt.get(&group_en).cloned().unwrap_or_else(|| group_en.clone());
+                kind_map.insert(cols[1].to_owned(), idx);
+                kinds.push(KindMeta {
+                    key: cols[1].to_owned(),
+                    group_pt,
+                    group_en,
+                    name_pt: cols[3].to_owned(),
+                    name_en: cols[4].to_owned(),
+                    rgb: parse_hex_rgb(cols[5]),
+                    pinnable: cols[6] == "1",
+                    completion: cols[7] == "1",
+                    count: 0,
+                });
+            }
+            Some("P") if cols.len() >= 12 => {
+                let kind_idx = kind_map.get(cols[2]).copied().unwrap_or(0);
+                let x = cols[3].parse::<f32>().unwrap_or(512.0);
+                let y = cols[4].parse::<f32>().unwrap_or(512.0);
+                let name_en = cols[6].to_owned();
+                let name_pt = if cols[5] == "=" { name_en.clone() } else { cols[5].to_owned() };
+                let desc_en = cols[11].to_owned();
+                let desc_pt = if cols[10] == "=" { desc_en.clone() } else { cols[10].to_owned() };
+                if let Some(k) = kinds.get_mut(usize::from(kind_idx)) {
+                    k.count += 1;
+                }
+                pois.push(Poi {
+                    id: cols[1].to_owned(),
+                    kind_idx,
+                    x,
+                    y,
+                    name_pt,
+                    name_en,
+                    type_pt: cols[7].to_owned(),
+                    type_en: cols[8].to_owned(),
+                    area: cols[9].to_owned(),
+                    desc_pt,
+                    desc_en,
+                });
+            }
+            _ => {}
+        }
+    }
+
+    let mut kind_order: Vec<usize> = (0..kinds.len()).filter(|&i| kinds[i].count > 0).collect();
+    kind_order.sort_by(|&a, &b| kinds[a].name_pt.to_lowercase().cmp(&kinds[b].name_pt.to_lowercase()));
+    Catalog { kinds, kind_order, pois }
+}
+
+fn base_image(night: bool) -> Option<&'static BaseImage> {
+    let slot = if night { &NIGHT_IMAGE } else { &DAY_IMAGE };
+    let bytes = if night { NIGHT_JPG } else { DAY_JPG };
+    slot.get_or_init(|| match decode_jpeg_bgra(bytes) {
+        Ok(img) => Some(img),
+        Err(err) => {
+            tracing::warn!(night, "map: failed to decode base map JPEG: {err}");
+            None
+        }
+    })
+    .as_ref()
+}
+
+fn decode_jpeg_bgra(bytes: &[u8]) -> windows::core::Result<BaseImage> {
+    use windows::Win32::Graphics::Imaging::{
+        CLSID_WICImagingFactory, GUID_WICPixelFormat32bppBGRA, IWICBitmapSource, IWICImagingFactory, IWICPalette,
+        WICBitmapDitherTypeNone, WICBitmapPaletteTypeCustom, WICDecodeMetadataCacheOnDemand,
+    };
+    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
+    use windows::core::Interface;
+    // SAFETY: local COM decoding of static memory slice; decoder objects stay on this thread and release before return.
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let factory: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+        let stream = factory.CreateStream()?;
+        stream.InitializeFromMemory(bytes)?;
+        let decoder = factory.CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)?;
+        let frame = decoder.GetFrame(0)?;
+        let (mut width, mut height) = (0u32, 0u32);
+        frame.GetSize(&mut width, &mut height)?;
+        let converter = factory.CreateFormatConverter()?;
+        converter.Initialize(
+            &frame,
+            &GUID_WICPixelFormat32bppBGRA,
+            WICBitmapDitherTypeNone,
+            None::<&IWICPalette>,
+            0.0,
+            WICBitmapPaletteTypeCustom,
+        )?;
+        let source: IWICBitmapSource = converter.cast()?;
+        let mut bgra = vec![0u8; (width * height * 4) as usize];
+        source.CopyPixels(std::ptr::null(), width * 4, &mut bgra)?;
+        Ok(BaseImage { width, height, bgra })
+    }
+}
+
+pub(crate) fn game_to_map(gx: f32, gy: f32) -> [f32; 2] {
+    [(gx + 16_384.0) / 32.0, (16_384.0 - gy) / 32.0]
+}
+
+pub(crate) fn map_to_game(mx: f32, my: f32) -> [f32; 2] {
+    [mx * 32.0 - 16_384.0, 16_384.0 - my * 32.0]
+}
+
+fn clamp_center(c: [f32; 2]) -> [f32; 2] {
+    [c[0].clamp(80.0, 944.0), c[1].clamp(80.0, 944.0)]
+}
+
+fn selected_kind_index(st: &State, cat: &Catalog) -> Option<usize> {
+    st.category_pick.checked_sub(1).and_then(|i| cat.kind_order.get(i).copied())
+}
+
+fn rebuild_filter(st: &mut State) {
+    let cat = catalog();
+    let kind_filter = selected_kind_index(st, cat);
+    let q = st.search.trim().to_lowercase();
+    let terms: Vec<&str> = q.split_whitespace().collect();
+    let mut matches: Vec<usize> = cat
+        .pois
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| {
+            if let Some(k) = kind_filter
+                && usize::from(p.kind_idx) != k
+            {
+                return false;
+            }
+            if terms.is_empty() {
+                return true;
+            }
+            let hay_pt = format!(
+                "{} {} {} {} {} {}",
+                p.name_pt, p.name_en, p.type_pt, p.type_en, p.area, p.desc_pt
+            )
+            .to_lowercase();
+            terms.iter().all(|t| hay_pt.contains(t))
+        })
+        .map(|(i, _)| i)
+        .collect();
+
+    // Prioritize pinnable items first and sort closer items first when narrowed.
+    if !terms.is_empty() || kind_filter.is_some() {
+        let [cx, cy] = st.center;
+        matches.sort_by(|&a, &b| {
+            let pa = &cat.pois[a];
+            let pb = &cat.pois[b];
+            let da = (pa.x - cx).powi(2) + (pa.y - cy).powi(2);
+            let db = (pb.x - cx).powi(2) + (pb.y - cy).powi(2);
+            da.total_cmp(&db)
+        });
+    } else {
+        matches.sort_by(|&a, &b| {
+            let ka = &cat.kinds[usize::from(cat.pois[a].kind_idx)];
+            let kb = &cat.kinds[usize::from(cat.pois[b].kind_idx)];
+            (kb.completion as u8).cmp(&(ka.completion as u8)).then_with(|| a.cmp(&b))
+        });
+    }
+    st.filtered = Arc::new(matches);
+}
+
+pub(crate) fn rows() -> Vec<Row> {
+    with_state(|st| {
+        let mut out = vec![
+            Row::FocusPlayer,
+            Row::Style,
+            Row::Category,
+            Row::Search,
+            Row::Zoom,
+            Row::Fullscreen,
+            Row::Teleport,
+            Row::OpenWeb,
+        ];
+        let cap = if st.fullscreen { 0 } else { POI_LIST_CAP.min(st.filtered.len()) };
+        for &poi_idx in &st.filtered[..cap] {
+            out.push(Row::Poi(poi_idx));
+        }
+        out
+    })
+}
+
+pub(crate) fn is_fullscreen() -> bool {
+    with_state(|st| st.fullscreen)
+}
+
+pub(crate) fn set_fullscreen(on: bool) {
+    with_state(|st| st.fullscreen = on);
+}
+
+pub(crate) fn snapshot() -> MapCanvasData {
+    let tel = crate::trainer::map_telemetry();
+    let pt = is_portuguese();
+    with_state(|st| {
+        if st.follow_player
+            && let Some(t) = tel
+        {
+            st.center = clamp_center(game_to_map(t.player[0], t.player[1]));
+        }
+        let cat = catalog();
+        let has_hovered_target = st.selected_poi.is_some()
+            || st.custom_pin.is_some()
+            || tel.and_then(|t| t.waypoint).is_some();
+        MapCanvasData {
+            center: st.center,
+            zoom: st.zoom,
+            night: st.night,
+            fullscreen: st.fullscreen,
+            follow_player: st.follow_player,
+            kind_filter: selected_kind_index(st, cat),
+            search: st.search.clone(),
+            filtered: st.filtered.clone(),
+            selected_poi: st.selected_poi,
+            custom_pin: st.custom_pin,
+            player: tel.map(|t| t.player),
+            waypoint: tel.and_then(|t| t.waypoint).map(|w| game_to_map(w[0], w[1])),
+            pt,
+            has_hovered_target,
+        }
+    })
+}
+
+pub(crate) fn section_title() -> &'static str {
+    "map.section"
+}
+
+pub(crate) fn label(row: Row) -> String {
+    let pt = is_portuguese();
+    let cat = catalog();
+    match row {
+        Row::FocusPlayer => i18n::text("map.row.gps").to_owned(),
+        Row::Style => i18n::text("map.row.style").to_owned(),
+        Row::Category => i18n::text("map.row.category").to_owned(),
+        Row::Search => i18n::text("map.row.search").to_owned(),
+        Row::Zoom => i18n::text("map.row.zoom").to_owned(),
+        Row::Fullscreen => i18n::text("map.row.fullscreen").to_owned(),
+        Row::Teleport => i18n::text("map.row.teleport").to_owned(),
+        Row::OpenWeb => i18n::text("map.row.open_web").to_owned(),
+        Row::Poi(idx) => cat
+            .pois
+            .get(idx)
+            .map(|p| if pt { p.name_pt.clone() } else { p.name_en.clone() })
+            .unwrap_or_default(),
+    }
+}
+
+pub(crate) fn value(row: Row) -> String {
+    let pt = is_portuguese();
+    let cat = catalog();
+    let tel = crate::trainer::map_telemetry();
+    with_state(|st| match row {
+        Row::FocusPlayer => {
+            if st.follow_player {
+                i18n::text("map.value.gps_follow").to_owned()
+            } else {
+                i18n::text("map.value.gps_free").to_owned()
+            }
+        }
+        Row::Style => i18n::text(if st.night { "map.style.night" } else { "map.style.day" }).to_owned(),
+        Row::Category => match selected_kind_index(st, cat) {
+            None => format!("{} ({})", i18n::text("map.category.all"), cat.pois.len()),
+            Some(ki) => {
+                let k = &cat.kinds[ki];
+                let name = if pt { &k.name_pt } else { &k.name_en };
+                format!("{name} ({})", k.count)
+            }
+        },
+        Row::Search => {
+            if st.search.is_empty() {
+                format!("{} ({})", i18n::text("map.search.none"), st.filtered.len())
+            } else {
+                format!("\"{}\" ({})", st.search, st.filtered.len())
+            }
+        }
+        Row::Zoom => format!("{:.1}x", st.zoom),
+        Row::Fullscreen => i18n::text(if st.fullscreen { "map.mode.fullscreen" } else { "map.mode.side" }).to_owned(),
+        Row::Teleport => target_name(st, cat, tel, pt).unwrap_or_else(|| i18n::text("map.teleport.pick").to_owned()),
+        Row::OpenWeb => "andsouzam.github.io".to_owned(),
+        Row::Poi(idx) => {
+            let Some(p) = cat.pois.get(idx) else { return String::new() };
+            if let Some(t) = tel {
+                let [px, py] = game_to_map(t.player[0], t.player[1]);
+                let meters = ((p.x - px).hypot(p.y - py) * 32.0).round() as i32;
+                format!("{meters} m")
+            } else if pt {
+                p.type_pt.clone()
+            } else {
+                p.type_en.clone()
+            }
+        }
+    })
+}
+
+pub(crate) fn choices(row: Row) -> Vec<String> {
+    let pt = is_portuguese();
+    let cat = catalog();
+    match row {
+        Row::FocusPlayer => vec![i18n::text("map.value.gps_free").to_owned(), i18n::text("map.value.gps_follow").to_owned()],
+        Row::Style => vec![i18n::text("map.style.day").to_owned(), i18n::text("map.style.night").to_owned()],
+        Row::Category => {
+            let mut out = vec![format!("{} ({})", i18n::text("map.category.all"), cat.pois.len())];
+            for &ki in &cat.kind_order {
+                let k = &cat.kinds[ki];
+                let name = if pt { &k.name_pt } else { &k.name_en };
+                out.push(format!("{name} ({})", k.count));
+            }
+            out
+        }
+        Row::Zoom => ZOOM_STEPS.iter().map(|z| format!("{z:.1}x")).collect(),
+        Row::Fullscreen => vec![i18n::text("map.mode.side").to_owned(), i18n::text("map.mode.fullscreen").to_owned()],
+        _ => Vec::new(),
+    }
+}
+
+pub(crate) fn choice_index(row: Row) -> Option<usize> {
+    with_state(|st| match row {
+        Row::FocusPlayer => Some(usize::from(st.follow_player)),
+        Row::Style => Some(usize::from(st.night)),
+        Row::Category => Some(st.category_pick),
+        Row::Zoom => ZOOM_STEPS
+            .iter()
+            .enumerate()
+            .min_by(|(_, a), (_, b)| (st.zoom - *a).abs().total_cmp(&(st.zoom - *b).abs()))
+            .map(|(i, _)| i),
+        Row::Fullscreen => Some(usize::from(st.fullscreen)),
+        _ => None,
+    })
+}
+
+pub(crate) fn set_choice(row: Row, idx: usize) {
+    with_state(|st| match row {
+        Row::FocusPlayer => {
+            st.follow_player = idx != 0;
+            if st.follow_player
+                && let Some(t) = crate::trainer::map_telemetry()
+            {
+                st.center = clamp_center(game_to_map(t.player[0], t.player[1]));
+            }
+        }
+        Row::Style => st.night = idx != 0,
+        Row::Category => {
+            let total = catalog().kind_order.len() + 1;
+            st.category_pick = idx % total;
+            rebuild_filter(st);
+            if let Some(&first) = st.filtered.first()
+                && !st.follow_player
+            {
+                st.selected_poi = Some(first);
+                st.custom_pin = None;
+            }
+        }
+        Row::Zoom => {
+            if let Some(&z) = ZOOM_STEPS.get(idx) {
+                st.zoom = z;
+            }
+        }
+        Row::Fullscreen => st.fullscreen = idx != 0,
+        _ => {}
+    });
+}
+
+pub(crate) fn switch(row: Row) -> Option<bool> {
+    with_state(|st| match row {
+        Row::FocusPlayer => Some(st.follow_player),
+        Row::Fullscreen => Some(st.fullscreen),
+        _ => None,
+    })
+}
+
+pub(crate) fn is_action(row: Row) -> bool {
+    matches!(row, Row::Search | Row::Teleport | Row::OpenWeb)
+}
+
+pub(crate) fn selected_about() -> (String, String, Vec<String>) {
+    let pt = is_portuguese();
+    let cat = catalog();
+    let tel = crate::trainer::map_telemetry();
+    with_state(|st| {
+        if let Some(poi_idx) = st.selected_poi
+            && let Some(p) = cat.pois.get(poi_idx)
+        {
+            let k = &cat.kinds[usize::from(p.kind_idx)];
+            let title = if pt { &p.name_pt } else { &p.name_en };
+            let kind_name = if pt { &k.name_pt } else { &k.name_en };
+            let [gx, gy] = map_to_game(p.x, p.y);
+            let mut body_parts = Vec::new();
+            let desc = if pt { &p.desc_pt } else { &p.desc_en };
+            if !desc.is_empty() {
+                body_parts.push(desc.clone());
+            }
+            if !p.area.is_empty() {
+                body_parts.push(format!("{}: {}", i18n::text("map.about.area"), p.area));
+            }
+            let body = if body_parts.is_empty() {
+                format!("{kind_name}  •  X {:.0}, Y {:.0}", gx, gy)
+            } else {
+                body_parts.join("\n\n")
+            };
+            let mut notes = Vec::new();
+            let mut meta = format!("{kind_name}\tX {:.0}, Y {:.0}", gx, gy);
+            if let Some(t) = tel {
+                let [px, py] = game_to_map(t.player[0], t.player[1]);
+                let meters = ((p.x - px).hypot(p.y - py) * 32.0).round() as i32;
+                meta.push_str(&format!("  •  {meters} m"));
+            }
+            notes.push(meta);
+            return (title.clone(), body, notes);
+        }
+        if let Some([mx, my]) = st.custom_pin {
+            let [gx, gy] = map_to_game(mx, my);
+            let title = i18n::text("map.pin.custom").to_owned();
+            let mut notes = vec![format!("X {:.0}, Y {:.0}", gx, gy)];
+            if let Some(t) = tel {
+                let [px, py] = game_to_map(t.player[0], t.player[1]);
+                let meters = ((mx - px).hypot(my - py) * 32.0).round() as i32;
+                notes.push(format!("{}\t{meters} m", i18n::text("map.about.distance")));
+            }
+            return (title, i18n::text("map.pin.help").to_owned(), notes);
+        }
+        let title = i18n::text("map.about.title").to_owned();
+        let body = i18n::text("map.about.body").to_owned();
+        let mut notes = Vec::new();
+        if let Some(t) = tel {
+            notes.push(format!("{}\tX {:.0}, Y {:.0}", i18n::text("map.about.player"), t.player[0], t.player[1]));
+        }
+        notes.push(format!("{}\t{}", i18n::text("map.about.count"), st.filtered.len()));
+        (title, body, notes)
+    })
+}
+
+pub(crate) fn about_row(row: Row) -> (String, String, Vec<String>) {
+    if matches!(row, Row::Poi(_) | Row::Teleport | Row::FocusPlayer) {
+        selected_about()
+    } else {
+        let key = match row {
+            Row::Style => "map.about.style",
+            Row::Category => "map.about.category",
+            Row::Search => "map.about.search",
+            Row::Zoom => "map.about.zoom",
+            Row::Fullscreen => "map.about.fullscreen",
+            Row::OpenWeb => "map.about.web",
+            Row::FocusPlayer | Row::Teleport | Row::Poi(_) => unreachable!(),
+        };
+        let (title, body, mut notes) = selected_about();
+        let hint = i18n::text(key).to_owned();
+        notes.insert(0, hint);
+        (title, body, notes)
+    }
+}
+
+pub(crate) fn current_search() -> String {
+    with_state(|st| st.search.clone())
+}
+
+pub(crate) fn apply_search(query: &str) {
+    let trimmed = query.trim().to_owned();
+    with_state(|st| {
+        st.search = trimmed;
+        rebuild_filter(st);
+        if let Some(&first) = st.filtered.first() {
+            let cat = catalog();
+            let p = &cat.pois[first];
+            st.selected_poi = Some(first);
+            st.custom_pin = None;
+            st.follow_player = false;
+            st.center = clamp_center([p.x, p.y]);
+            st.zoom = st.zoom.max(2.0);
+        }
+    });
+}
+
+pub(crate) enum Outcome {
+    Quiet,
+    Note(String),
+    OpenSearch,
+}
+
+pub(crate) fn preview_row(row: Row) {
+    if let Row::Poi(idx) = row {
+        with_state(|st| {
+            if let Some(p) = catalog().pois.get(idx) {
+                st.selected_poi = Some(idx);
+                st.custom_pin = None;
+                st.follow_player = false;
+                st.center = clamp_center([p.x, p.y]);
+                if st.zoom < 1.6 {
+                    st.zoom = 2.0;
+                }
+            }
+        });
+    }
+}
+
+pub(crate) fn run(row: Row, step: i32, reset: bool) -> Outcome {
+    if reset {
+        match row {
+            Row::Search => {
+                apply_search("");
+                return Outcome::Quiet;
+            }
+            Row::Category => {
+                set_choice(Row::Category, 0);
+                return Outcome::Quiet;
+            }
+            Row::Zoom => {
+                with_state(|st| st.zoom = DEFAULT_ZOOM);
+                return Outcome::Quiet;
+            }
+            Row::FocusPlayer => {
+                with_state(|st| {
+                    st.follow_player = true;
+                    st.selected_poi = None;
+                    st.custom_pin = None;
+                });
+                return Outcome::Quiet;
+            }
+            _ => return Outcome::Quiet,
+        }
+    }
+
+    match row {
+        Row::FocusPlayer => {
+            with_state(|st| {
+                st.follow_player = if step == 0 { !st.follow_player } else { step > 0 };
+                if st.follow_player
+                    && let Some(t) = crate::trainer::map_telemetry()
+                {
+                    st.center = clamp_center(game_to_map(t.player[0], t.player[1]));
+                }
+            });
+            Outcome::Quiet
+        }
+        Row::Style => {
+            with_state(|st| st.night = !st.night);
+            Outcome::Quiet
+        }
+        Row::Category => {
+            let total = catalog().kind_order.len() + 1;
+            with_state(|st| {
+                let d = if step < 0 { total - 1 } else { 1 };
+                st.category_pick = (st.category_pick + d) % total;
+                rebuild_filter(st);
+                if let Some(&first) = st.filtered.first() {
+                    st.selected_poi = Some(first);
+                    st.custom_pin = None;
+                    let p = &catalog().pois[first];
+                    if !st.follow_player {
+                        st.center = clamp_center([p.x, p.y]);
+                    }
+                }
+            });
+            Outcome::Quiet
+        }
+        Row::Search => {
+            if step == 0 {
+                Outcome::OpenSearch
+            } else {
+                apply_search("");
+                Outcome::Quiet
+            }
+        }
+        Row::Zoom => {
+            with_state(|st| {
+                let factor = if step < 0 { 1.0 / 1.35 } else { 1.35 };
+                st.zoom = (st.zoom * factor).clamp(MIN_ZOOM, MAX_ZOOM);
+            });
+            Outcome::Quiet
+        }
+        Row::Fullscreen => {
+            with_state(|st| st.fullscreen = !st.fullscreen);
+            Outcome::Quiet
+        }
+        Row::Teleport => teleport_to_target(),
+        Row::OpenWeb => {
+            let url = web_url();
+            open_url(&url);
+            Outcome::Note(i18n::text("map.done.opened_web").to_owned())
+        }
+        Row::Poi(idx) => {
+            preview_row(Row::Poi(idx));
+            if step == 0 {
+                teleport_to_target()
+            } else {
+                Outcome::Quiet
+            }
+        }
+    }
+}
+
+fn target_name(st: &State, cat: &Catalog, tel: Option<crate::trainer::MapTelemetry>, pt: bool) -> Option<String> {
+    if let Some(idx) = st.selected_poi
+        && let Some(p) = cat.pois.get(idx)
+    {
+        return Some(if pt { p.name_pt.clone() } else { p.name_en.clone() });
+    }
+    if let Some([mx, my]) = st.custom_pin {
+        let [gx, gy] = map_to_game(mx, my);
+        return Some(format!("X {:.0}, Y {:.0}", gx, gy));
+    }
+    if let Some(t) = tel
+        && t.waypoint.is_some()
+    {
+        return Some(i18n::text("map.target.waypoint").to_owned());
+    }
+    None
+}
+
+pub(crate) fn teleport_to_target() -> Outcome {
+    let tel = crate::trainer::map_telemetry();
+    let target = with_state(|st| {
+        if let Some(idx) = st.selected_poi
+            && let Some(p) = catalog().pois.get(idx)
+        {
+            return Some(map_to_game(p.x, p.y));
+        }
+        if let Some([mx, my]) = st.custom_pin {
+            return Some(map_to_game(mx, my));
+        }
+        tel.and_then(|t| t.waypoint)
+    });
+    let Some([gx, gy]) = target else {
+        return Outcome::Note(i18n::text("map.done.no_target").to_owned());
+    };
+    Outcome::Note(i18n::text(crate::trainer::request_map_teleport(gx, gy)).to_owned())
+}
+
+pub(crate) fn web_url() -> String {
+    with_state(|st| {
+        let leaflet_z = st.zoom.max(0.5).log2().clamp(-1.0, 5.0);
+        let style = if st.night { "night" } else { "day" };
+        let lang = if is_portuguese() { "pt-BR" } else { "en" };
+        if let Some(idx) = st.selected_poi
+            && let Some(p) = catalog().pois.get(idx)
+        {
+            return format!("{WEB_BASE_URL}?lang={lang}&style={style}&id={}&view={:.1}/{:.1}/{:.1}", p.id, leaflet_z.max(2.0), p.x, p.y);
+        }
+        format!("{WEB_BASE_URL}?lang={lang}&style={style}&view={:.1}/{:.1}/{:.1}", leaflet_z, st.center[0], st.center[1])
+    })
+}
+
+fn open_url(url: &str) {
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn ShellExecuteW(
+            hwnd: *mut std::ffi::c_void,
+            verb: *const u16,
+            file: *const u16,
+            params: *const u16,
+            dir: *const u16,
+            show: i32,
+        ) -> isize;
+    }
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let (verb, target) = (wide("open"), wide(url));
+    // SAFETY: null-terminated UTF-16 strings outliving the call; opening a standard HTTPS URL.
+    unsafe {
+        ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), target.as_ptr(), std::ptr::null(), std::ptr::null(), 1);
+    }
+}
+
+// --- Mouse & Drag / Wheel Interactions -----------------------------------------------------------------------------
+
+fn canvas_point_from_output(m: &ViewMetrics, (ox, oy): (u32, u32)) -> Option<(f32, f32)> {
+    let cx = ox as i32 - m.output_at.0 as i32;
+    let cy = oy as i32 - m.output_at.1 as i32;
+    let [x0, y0, x1, y1] = m.canvas_rect;
+    (cx >= x0 && cx < x1 && cy >= y0 && cy < y1).then_some((cx as f32, cy as f32))
+}
+
+pub(crate) fn on_canvas_click(output_pt: (u32, u32), ctrl_or_dbl: bool) -> Option<String> {
+    let m = LAST_METRICS.lock().unwrap_or_else(PoisonError::into_inner).clone()?;
+    let (cx, cy) = canvas_point_from_output(&m, output_pt)?;
+    let hit_r2 = (13.0 * m.k).powi(2);
+    let best_pin = m
+        .drawn_pins
+        .iter()
+        .filter_map(|&(poi_idx, px, py)| {
+            let d2 = (px - cx).powi(2) + (py - cy).powi(2);
+            (d2 <= hit_r2).then_some((poi_idx, d2))
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(i, _)| i);
+
+    let [x0, y0, x1, y1] = m.canvas_rect;
+    let mid_x = (x0 + x1) as f32 * 0.5;
+    let mid_y = (y0 + y1) as f32 * 0.5;
+    let mx = m.center[0] + (cx - mid_x) / m.px_per_unit;
+    let my = m.center[1] + (cy - mid_y) / m.px_per_unit;
+
+    with_state(|st| {
+        st.follow_player = false;
+        if let Some(poi_idx) = best_pin {
+            st.selected_poi = Some(poi_idx);
+            st.custom_pin = None;
+        } else {
+            st.selected_poi = None;
+            st.custom_pin = Some([mx.clamp(0.0, 1024.0), my.clamp(0.0, 1024.0)]);
+        }
+        st.drag_last_out = Some((output_pt.0 as i32, output_pt.1 as i32));
+    });
+
+    if ctrl_or_dbl {
+        if let Outcome::Note(msg) = teleport_to_target() {
+            return Some(msg);
+        }
+    }
+    None
+}
+
+pub(crate) fn on_canvas_drag(output_pt: Option<(u32, u32)>, button_down: bool) -> bool {
+    if !button_down {
+        return with_state(|st| st.drag_last_out.take().is_some());
+    }
+    let Some(pt) = output_pt else { return false };
+    let m = LAST_METRICS.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    let Some(m) = m else { return false };
+    let cur = (pt.0 as i32, pt.1 as i32);
+    with_state(|st| {
+        let Some(prev) = st.drag_last_out else {
+            if canvas_point_from_output(&m, pt).is_some() {
+                st.drag_last_out = Some(cur);
+            }
+            return false;
+        };
+        let dx = (cur.0 - prev.0) as f32;
+        let dy = (cur.1 - prev.1) as f32;
+        if dx.abs() < 1.0 && dy.abs() < 1.0 {
+            return false;
+        }
+        st.drag_last_out = Some(cur);
+        st.follow_player = false;
+        st.center = clamp_center([st.center[0] - dx / m.px_per_unit, st.center[1] - dy / m.px_per_unit]);
+        true
+    })
+}
+
+pub(crate) fn on_canvas_wheel(output_pt: (u32, u32), delta: i32) -> bool {
+    let m = LAST_METRICS.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    let Some(m) = m else { return false };
+    let Some((cx, cy)) = canvas_point_from_output(&m, output_pt) else { return false };
+    let [x0, y0, x1, y1] = m.canvas_rect;
+    let mid_x = (x0 + x1) as f32 * 0.5;
+    let mid_y = (y0 + y1) as f32 * 0.5;
+    let anchor_mx = m.center[0] + (cx - mid_x) / m.px_per_unit;
+    let anchor_my = m.center[1] + (cy - mid_y) / m.px_per_unit;
+    let factor = if delta > 0 { 1.24 } else { 1.0 / 1.24 };
+
+    with_state(|st| {
+        let next_zoom = (st.zoom * factor).clamp(MIN_ZOOM, MAX_ZOOM);
+        let ratio = next_zoom / st.zoom.max(0.01);
+        st.zoom = next_zoom;
+        let new_px_per_unit = m.px_per_unit * ratio;
+        st.follow_player = false;
+        st.center = clamp_center([
+            anchor_mx - (cx - mid_x) / new_px_per_unit,
+            anchor_my - (cy - mid_y) / new_px_per_unit,
+        ]);
+    });
+    true
+}
+
+// --- Software Rasterizer into Canvas BGRA Buffer -------------------------------------------------------------------
+
+#[inline]
+fn blend_px(buf: &mut [u8], w: i32, h: i32, x: i32, y: i32, rgb: [u8; 3], a: u8) {
+    if x < 0 || y < 0 || x >= w || y >= h || a == 0 {
+        return;
+    }
+    let idx = (y * w + x) as usize * 4;
+    if a == 255 {
+        buf[idx] = rgb[2];
+        buf[idx + 1] = rgb[1];
+        buf[idx + 2] = rgb[0];
+        buf[idx + 3] = 255;
+        return;
+    }
+    let alpha = u16::from(a);
+    let inv = 255 - alpha;
+    buf[idx] = ((u16::from(buf[idx]) * inv + u16::from(rgb[2]) * alpha) / 255) as u8;
+    buf[idx + 1] = ((u16::from(buf[idx + 1]) * inv + u16::from(rgb[1]) * alpha) / 255) as u8;
+    buf[idx + 2] = ((u16::from(buf[idx + 2]) * inv + u16::from(rgb[0]) * alpha) / 255) as u8;
+    buf[idx + 3] = 255;
+}
+
+fn fill_circle_aa(buf: &mut [u8], w: i32, h: i32, clip: [i32; 4], cx: f32, cy: f32, r: f32, rgb: [u8; 3], alpha: f32) {
+    let min_x = (cx - r - 1.0).floor() as i32;
+    let max_x = (cx + r + 1.0).ceil() as i32;
+    let min_y = (cy - r - 1.0).floor() as i32;
+    let max_y = (cy + r + 1.0).ceil() as i32;
+    for y in min_y.max(clip[1])..=max_y.min(clip[3] - 1) {
+        for x in min_x.max(clip[0])..=max_x.min(clip[2] - 1) {
+            let d = (x as f32 + 0.5 - cx).hypot(y as f32 + 0.5 - cy);
+            let cov = (r + 0.5 - d).clamp(0.0, 1.0) * alpha;
+            if cov > 0.01 {
+                blend_px(buf, w, h, x, y, rgb, (cov * 255.0).round() as u8);
+            }
+        }
+    }
+}
+
+fn ring_aa(buf: &mut [u8], w: i32, h: i32, clip: [i32; 4], cx: f32, cy: f32, r: f32, thick: f32, rgb: [u8; 3], alpha: f32) {
+    let half = thick * 0.5;
+    let outer = r + half + 1.0;
+    let min_x = (cx - outer).floor() as i32;
+    let max_x = (cx + outer).ceil() as i32;
+    let min_y = (cy - outer).floor() as i32;
+    let max_y = (cy + outer).ceil() as i32;
+    for y in min_y.max(clip[1])..=max_y.min(clip[3] - 1) {
+        for x in min_x.max(clip[0])..=max_x.min(clip[2] - 1) {
+            let dist = ((x as f32 + 0.5 - cx).hypot(y as f32 + 0.5 - cy) - r).abs();
+            let cov = (half + 0.6 - dist).clamp(0.0, 1.0) * alpha;
+            if cov > 0.01 {
+                blend_px(buf, w, h, x, y, rgb, (cov * 255.0).round() as u8);
+            }
+        }
+    }
+}
+
+fn draw_line(buf: &mut [u8], w: i32, h: i32, clip: [i32; 4], p0: [f32; 2], p1: [f32; 2], rgb: [u8; 3], alpha: u8, dashed: bool) {
+    let dx = p1[0] - p0[0];
+    let dy = p1[1] - p0[1];
+    let steps = dx.abs().max(dy.abs()).ceil() as i32;
+    if steps <= 0 || steps > 4000 {
+        return;
+    }
+    for i in 0..=steps {
+        if dashed && (i / 6) % 2 == 1 {
+            continue;
+        }
+        let t = i as f32 / steps as f32;
+        let x = (p0[0] + dx * t).round() as i32;
+        let y = (p0[1] + dy * t).round() as i32;
+        if x >= clip[0] && x < clip[2] && y >= clip[1] && y < clip[3] {
+            blend_px(buf, w, h, x, y, rgb, alpha);
+            blend_px(buf, w, h, x + 1, y, rgb, alpha / 2);
+            blend_px(buf, w, h, x, y + 1, rgb, alpha / 2);
+        }
+    }
+}
+
+fn draw_player_arrow(buf: &mut [u8], w: i32, h: i32, clip: [i32; 4], cx: f32, cy: f32, heading_deg: f32, k: f32) {
+    // Title yaw: 0 = North (-Y on map), +90 = West (-X) or East (+X). Check game +Z rotation: North = 0, West = +90 -> map angle:
+    let rad = heading_deg.to_radians();
+    let dir_x = -rad.sin();
+    let dir_y = -rad.cos();
+    let right_x = -dir_y;
+    let right_y = dir_x;
+    let sz = (11.0 * k).max(8.0);
+    let tip = [cx + dir_x * sz, cy + dir_y * sz];
+    let left = [cx - dir_x * sz * 0.65 - right_x * sz * 0.65, cy - dir_y * sz * 0.65 - right_y * sz * 0.65];
+    let right = [cx - dir_x * sz * 0.65 + right_x * sz * 0.65, cy - dir_y * sz * 0.65 + right_y * sz * 0.65];
+    let tail = [cx - dir_x * sz * 0.25, cy - dir_y * sz * 0.25];
+
+    fill_circle_aa(buf, w, h, clip, cx, cy, sz * 1.15, [64, 224, 255], 0.24);
+    let pts = [tip, left, tail, right];
+    let min_x = pts.iter().map(|p| p[0]).fold(f32::MAX, f32::min).floor() as i32 - 2;
+    let max_x = pts.iter().map(|p| p[0]).fold(f32::MIN, f32::max).ceil() as i32 + 2;
+    let min_y = pts.iter().map(|p| p[1]).fold(f32::MAX, f32::min).floor() as i32 - 2;
+    let max_y = pts.iter().map(|p| p[1]).fold(f32::MIN, f32::max).ceil() as i32 + 2;
+
+    let tri = |px: f32, py: f32, a: [f32; 2], b: [f32; 2], c: [f32; 2]| -> bool {
+        let s = |u: [f32; 2], v: [f32; 2]| (px - v[0]) * (u[1] - v[1]) - (u[0] - v[0]) * (py - v[1]);
+        let (d1, d2, d3) = (s(a, b), s(b, c), s(c, a));
+        !(d1 < 0.0 || d2 < 0.0 || d3 < 0.0) || !(d1 > 0.0 || d2 > 0.0 || d3 > 0.0)
+    };
+    for y in min_y.max(clip[1])..=max_y.min(clip[3] - 1) {
+        for x in min_x.max(clip[0])..=max_x.min(clip[2] - 1) {
+            let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
+            if tri(fx, fy, tip, left, tail) || tri(fx, fy, tip, tail, right) {
+                blend_px(buf, w, h, x, y, [78, 240, 255], 255);
+            }
+        }
+    }
+    for e in [(tip, left), (left, tail), (tail, right), (right, tip)] {
+        draw_line(buf, w, h, clip, e.0, e.1, [12, 16, 28], 240, false);
+    }
+}
+
+/// Draws map tiles, grid, pins, target ring, route line and player arrow directly into `dst_bgra`,
+/// recording `ViewMetrics` for subsequent mouse/wheel interaction.
+pub(crate) fn rasterize_into(
+    dst_bgra: &mut [u8],
+    dst_w: u32,
+    dst_h: u32,
+    rect: [i32; 4],
+    output_at: (u32, u32),
+    k: f32,
+    snap: &MapCanvasData,
+) {
+    let [x0, y0, x1, y1] = [rect[0].max(0), rect[1].max(0), rect[2].min(dst_w as i32), rect[3].min(dst_h as i32)];
+    if x1 <= x0 || y1 <= y0 {
+        return;
+    }
+    let clip = [x0, y0, x1, y1];
+    let (w, h) = (dst_w as i32, dst_h as i32);
+    let px_per_unit = (snap.zoom * k).max(0.4);
+    let mid_x = (x0 + x1) as f32 * 0.5;
+    let mid_y = (y0 + y1) as f32 * 0.5;
+    let ocean = if snap.night { [11, 17, 28] } else { [22, 53, 77] };
+
+    // 1. Base map satellite imagery (`map_day.jpg` or `map_night.jpg`)
+    if let Some(img) = base_image(snap.night) {
+        let iw = img.width as i32;
+        let ih = img.height as i32;
+        let inv_scale = IMG_SCALE / px_per_unit;
+        let origin_ix = (snap.center[0] - TILE_MIN_X) * IMG_SCALE - (mid_x - x0 as f32) * inv_scale;
+        let bilinear = px_per_unit > IMG_SCALE * 1.15;
+
+        for y in y0..y1 {
+            let my = snap.center[1] + (y as f32 + 0.5 - mid_y) / px_per_unit;
+            let fiy = (my - TILE_MIN_Y) * IMG_SCALE;
+            let row_out = (y * w) as usize * 4;
+            if fiy < 0.0 || fiy >= (ih - 1) as f32 {
+                for x in x0..x1 {
+                    let at = row_out + (x as usize) * 4;
+                    dst_bgra[at] = ocean[2];
+                    dst_bgra[at + 1] = ocean[1];
+                    dst_bgra[at + 2] = ocean[0];
+                    dst_bgra[at + 3] = 255;
+                }
+                continue;
+            }
+            let iy0 = fiy as i32;
+            let wy = fiy - iy0 as f32;
+            let row_src0 = (iy0 * iw) as usize * 4;
+            let row_src1 = ((iy0 + 1).min(ih - 1) * iw) as usize * 4;
+
+            for x in x0..x1 {
+                let fix = origin_ix + (x - x0) as f32 * inv_scale;
+                let at = row_out + (x as usize) * 4;
+                if fix < 0.0 || fix >= (iw - 1) as f32 {
+                    dst_bgra[at] = ocean[2];
+                    dst_bgra[at + 1] = ocean[1];
+                    dst_bgra[at + 2] = ocean[0];
+                    dst_bgra[at + 3] = 255;
+                    continue;
+                }
+                let ix0 = fix as i32;
+                let si00 = row_src0 + (ix0 as usize) * 4;
+                if !bilinear {
+                    dst_bgra[at] = img.bgra[si00];
+                    dst_bgra[at + 1] = img.bgra[si00 + 1];
+                    dst_bgra[at + 2] = img.bgra[si00 + 2];
+                    dst_bgra[at + 3] = 255;
+                } else {
+                    let wx = fix - ix0 as f32;
+                    let ix1 = (ix0 + 1).min(iw - 1) as usize * 4;
+                    let si01 = row_src0 + ix1;
+                    let si10 = row_src1 + (ix0 as usize) * 4;
+                    let si11 = row_src1 + ix1;
+                    let w00 = (1.0 - wx) * (1.0 - wy);
+                    let w01 = wx * (1.0 - wy);
+                    let w10 = (1.0 - wx) * wy;
+                    let w11 = wx * wy;
+                    for c in 0..3 {
+                        dst_bgra[at + c] = (img.bgra[si00 + c] as f32 * w00
+                            + img.bgra[si01 + c] as f32 * w01
+                            + img.bgra[si10 + c] as f32 * w10
+                            + img.bgra[si11 + c] as f32 * w11)
+                            .round() as u8;
+                    }
+                    dst_bgra[at + 3] = 255;
+                }
+            }
+        }
+    } else {
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let at = ((y * w + x) as usize) * 4;
+                dst_bgra[at] = ocean[2];
+                dst_bgra[at + 1] = ocean[1];
+                dst_bgra[at + 2] = ocean[0];
+                dst_bgra[at + 3] = 255;
+            }
+        }
+    }
+
+    // 2. Subtle grid every 100 map units
+    let map_left = snap.center[0] - (mid_x - x0 as f32) / px_per_unit;
+    let map_right = snap.center[0] + (x1 as f32 - mid_x) / px_per_unit;
+    let map_top = snap.center[1] - (mid_y - y0 as f32) / px_per_unit;
+    let map_bot = snap.center[1] + (y1 as f32 - mid_y) / px_per_unit;
+    let grid_rgb = if snap.night { [255, 255, 255] } else { [14, 24, 42] };
+    let start_gx = (map_left / 100.0).ceil() as i32 * 100;
+    let end_gx = (map_right / 100.0).floor() as i32 * 100;
+    for gmx in (start_gx..=end_gx).step_by(100) {
+        let sx = (mid_x + (gmx as f32 - snap.center[0]) * px_per_unit).round() as i32;
+        if sx >= x0 && sx < x1 {
+            for sy in (y0..y1).step_by(2) {
+                blend_px(dst_bgra, w, h, sx, sy, grid_rgb, 24);
+            }
+        }
+    }
+    let start_gy = (map_top / 100.0).ceil() as i32 * 100;
+    let end_gy = (map_bot / 100.0).floor() as i32 * 100;
+    for gmy in (start_gy..=end_gy).step_by(100) {
+        let sy = (mid_y + (gmy as f32 - snap.center[1]) * px_per_unit).round() as i32;
+        if sy >= y0 && sy < y1 {
+            for sx in (x0..x1).step_by(2) {
+                blend_px(dst_bgra, w, h, sx, sy, grid_rgb, 24);
+            }
+        }
+    }
+
+    let to_screen = |mx: f32, my: f32| -> [f32; 2] {
+        [
+            mid_x + (mx - snap.center[0]) * px_per_unit,
+            mid_y + (my - snap.center[1]) * px_per_unit,
+        ]
+    };
+
+    // 3. Visible POI markers with clean grid decluttering (selected POI always rendered on top)
+    let cat = catalog();
+    let mut occupied = HashSet::<(i32, i32)>::new();
+    let cell = if snap.zoom >= 4.0 { 8.0 * k } else { 12.0 * k };
+    let r_pin = (if snap.zoom >= 3.0 { 4.2 } else { 3.3 }) * k;
+    let mut drawn_pins = Vec::<(usize, f32, f32)>::new();
+    let margin = 12.0 / px_per_unit;
+
+    for &poi_idx in snap.filtered.iter() {
+        if Some(poi_idx) == snap.selected_poi {
+            continue;
+        }
+        let p = &cat.pois[poi_idx];
+        if p.x < map_left - margin || p.x > map_right + margin || p.y < map_top - margin || p.y > map_bot + margin {
+            continue;
+        }
+        let [sx, sy] = to_screen(p.x, p.y);
+        let key = ((sx / cell).floor() as i32, (sy / cell).floor() as i32);
+        if !occupied.insert(key) {
+            continue;
+        }
+        let rgb = cat.kinds[usize::from(p.kind_idx)].rgb;
+        fill_circle_aa(dst_bgra, w, h, clip, sx, sy, r_pin + 1.4 * k, [12, 16, 26], 0.92);
+        fill_circle_aa(dst_bgra, w, h, clip, sx, sy, r_pin, rgb, 1.0);
+        drawn_pins.push((poi_idx, sx, sy));
+        if drawn_pins.len() >= 550 {
+            break;
+        }
+    }
+
+    // 4. Route line from Player -> Target (POI, Custom Pin, or Game Waypoint)
+    let target_map = snap
+        .selected_poi
+        .and_then(|i| cat.pois.get(i).map(|p| [p.x, p.y]))
+        .or(snap.custom_pin)
+        .or(snap.waypoint);
+    if let (Some(pl), Some(tmap)) = (snap.player, target_map) {
+        let [pmx, pmy] = game_to_map(pl[0], pl[1]);
+        draw_line(dst_bgra, w, h, clip, to_screen(pmx, pmy), to_screen(tmap[0], tmap[1]), [78, 240, 255], 165, true);
+    }
+
+    // 5. Game Waypoint marker (amber double ring)
+    if let Some([wx, wy]) = snap.waypoint {
+        let [sx, sy] = to_screen(wx, wy);
+        ring_aa(dst_bgra, w, h, clip, sx, sy, 8.0 * k, 2.2 * k, [255, 194, 71], 0.95);
+        fill_circle_aa(dst_bgra, w, h, clip, sx, sy, 3.2 * k, [255, 194, 71], 1.0);
+    }
+
+    // 6. Selected POI / Custom Pin highlight
+    if let Some(poi_idx) = snap.selected_poi
+        && let Some(p) = cat.pois.get(poi_idx)
+    {
+        let [sx, sy] = to_screen(p.x, p.y);
+        let rgb = cat.kinds[usize::from(p.kind_idx)].rgb;
+        ring_aa(dst_bgra, w, h, clip, sx, sy, 10.5 * k, 2.2 * k, [255, 255, 255], 0.95);
+        ring_aa(dst_bgra, w, h, clip, sx, sy, 7.2 * k, 2.0 * k, [78, 240, 255], 1.0);
+        fill_circle_aa(dst_bgra, w, h, clip, sx, sy, 5.2 * k, [12, 16, 26], 1.0);
+        fill_circle_aa(dst_bgra, w, h, clip, sx, sy, 4.0 * k, rgb, 1.0);
+        drawn_pins.push((poi_idx, sx, sy));
+    } else if let Some([mx, my]) = snap.custom_pin {
+        let [sx, sy] = to_screen(mx, my);
+        ring_aa(dst_bgra, w, h, clip, sx, sy, 9.5 * k, 2.2 * k, [255, 92, 178], 0.95);
+        fill_circle_aa(dst_bgra, w, h, clip, sx, sy, 3.8 * k, [255, 255, 255], 1.0);
+    }
+
+    // 7. Live Player GPS directional arrow
+    if let Some(pl) = snap.player {
+        let [pmx, pmy] = game_to_map(pl[0], pl[1]);
+        let [sx, sy] = to_screen(pmx, pmy);
+        draw_player_arrow(dst_bgra, w, h, clip, sx, sy, pl[3], k);
+    }
+
+    *LAST_METRICS.lock().unwrap_or_else(PoisonError::into_inner) = Some(ViewMetrics {
+        canvas_rect: clip,
+        output_at,
+        k,
+        center: snap.center,
+        px_per_unit,
+        drawn_pins,
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn coords_roundtrip_matches_vice_mapa() {
+        let [mx, my] = game_to_map(0.0, 0.0);
+        assert!((mx - 512.0).abs() < 1e-4 && (my - 512.0).abs() < 1e-4);
+        let [gx, gy] = map_to_game(mx, my);
+        assert!(gx.abs() < 1e-3 && gy.abs() < 1e-3);
+        let [mx2, my2] = game_to_map(1640.0, -920.0);
+        let [gx2, gy2] = map_to_game(mx2, my2);
+        assert!((gx2 - 1640.0).abs() < 1e-2 && (gy2 + 920.0).abs() < 1e-2);
+    }
+
+    #[test]
+    fn embedded_poi_catalog_decompresses_and_filters() {
+        let cat = catalog();
+        assert!(cat.pois.len() >= 10_500, "got {} pois", cat.pois.len());
+        assert!(cat.kinds.len() >= 50, "got {} kinds", cat.kinds.len());
+        assert!(cat.pois.iter().any(|p| p.kind_idx < cat.kinds.len() as u16 && !p.name_pt.is_empty()));
+        apply_search("Vice Beach");
+        assert!(rows().iter().any(|r| matches!(r, Row::Poi(_))));
+        apply_search("");
+    }
+
+    #[test]
+    fn embedded_day_and_night_jpegs_decode_and_rasterize() {
+        let day = base_image(false).expect("day JPEG");
+        let night = base_image(true).expect("night JPEG");
+        assert_eq!((day.width, day.height), (2016, 1920));
+        assert_eq!((night.width, night.height), (2016, 1920));
+        let mut buf = vec![0u8; 320 * 240 * 4];
+        let snap = snapshot();
+        rasterize_into(&mut buf, 320, 240, [0, 0, 320, 240], (0, 0), 1.0, &snap);
+        assert!(buf.chunks_exact(4).any(|p| p[0] != 0 || p[1] != 0 || p[2] != 0));
+    }
+
+    #[test]
+    fn web_url_uses_expected_vice_mapa_query_format() {
+        let u = web_url();
+        assert!(u.starts_with(WEB_BASE_URL));
+        assert!(u.contains("view="));
+    }
+}

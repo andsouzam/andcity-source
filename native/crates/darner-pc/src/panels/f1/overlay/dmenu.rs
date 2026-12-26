@@ -273,6 +273,8 @@ pub struct MenuView {
     pub editing: bool,
     /// The action bar under the list (none: the list runs to the foot).
     pub bar: Option<ActionBar>,
+    /// Interactive Leonida Map pane state, shown on the Map tab.
+    pub map: Option<std::sync::Arc<crate::map::MapCanvasData>>,
 }
 
 /// The box in units: its size, the list (its left and right, the first row's top, a row's
@@ -466,6 +468,8 @@ pub enum Hit {
     Bar(BarSpot),
     Entry(usize),
     OffMenu,
+    MapCanvas,
+    MapExitFullscreen,
 }
 
 /// Where the parts of the box last painted are, in pixels of the output, and the output's
@@ -477,6 +481,7 @@ struct Hits {
     /// in the middle.
     at: (u32, u32),
     window:Option<[u32;4]>,
+    map: Option<[u32; 4]>,
     shortcuts: Vec<(Hit, [u32; 4])>,
     tabs: Vec<(usize, [u32; 4])>,
     /// Each row: its rect, its left arrow's span and its tags' span (x, from the box's left).
@@ -561,6 +566,11 @@ impl Hits {
         }
         if let Some((tab, _)) = h.tabs.iter().find(|(_, r)| inside(*r, at)) {
             return Some(Hit::Tab(*tab));
+        }
+        if let Some(map_r) = h.map
+            && inside(map_r, at)
+        {
+            return Some(Hit::MapCanvas);
         }
         let (row, _, back, tag) = h.rows.iter().find(|(_, r, _, _)| inside(*r, at))?;
         Some(Hit::Row {
@@ -940,11 +950,11 @@ fn draw_menu(c: &mut Canvas, menu: &BarMenu, places: &BarPlaces, text: f32, k: f
 
 /// The box's picture for a picture `height` lines high: its size and the canvas.
 fn render(v: &MenuView, height: u32) -> Option<(Canvas, Hits)> {
-    render_in(v, height, height)
+    render_in(v, height, height, None)
 }
 
 /// [`render`] on an output `out_h` pixels high (the column takes its whole height).
-fn render_in(v: &MenuView, height: u32, out_h: u32) -> Option<(Canvas, Hits)> {
+fn render_in(v: &MenuView, height: u32, out_h: u32, out_size: Option<(u32, u32)>) -> Option<(Canvas, Hits)> {
     let (k, width, box_h) = layout(height);
     let g = if v.dock { Geo::docked(out_h as f32 / k) } else { Geo::boxed() };
     DOCK_ROWS.store(if g.dock { g.rows } else { 0 }, std::sync::atomic::Ordering::Relaxed);
@@ -1195,16 +1205,22 @@ fn render_in(v: &MenuView, height: u32, out_h: u32) -> Option<(Canvas, Hits)> {
         0.8,
     );
 
+    let fullscreen_map = !g.dock && v.map.as_ref().is_some_and(|m| m.fullscreen);
+
     // The list: the rows, fewer over the action bar.
     let listed: Vec<usize> = (0..v.rows.len()).collect();
     let shown = if v.bar.is_some() { g.rows_over_bar } else { g.rows };
     // The QUICK tab's cards: its first settings, three a line, over the rest of the list.
-    let cards: Vec<usize> = listed
-        .iter()
-        .copied()
-        .filter(|&i| matches!(v.rows[i], MenuRow::Setting { .. }))
-        .take(v.quick)
-        .collect();
+    let cards: Vec<usize> = if fullscreen_map {
+        Vec::new()
+    } else {
+        listed
+            .iter()
+            .copied()
+            .filter(|&i| matches!(v.rows[i], MenuRow::Setting { .. }))
+            .take(v.quick)
+            .collect()
+    };
     // The heading over the cards is the cards' own: not a line of the list.
     let last_card = cards.last().copied();
     let listed: Vec<usize> = listed
@@ -1283,7 +1299,7 @@ fn render_in(v: &MenuView, height: u32, out_h: u32) -> Option<(Canvas, Hits)> {
         }
         hits.rows.push((i, rect(x0, y0, x1, y1), None, None));
     }
-    let total = listed.len();
+    let total = if fullscreen_map { 0 } else { listed.len() };
     let picked_at = listed.iter().position(|&i| i == v.picked);
     let top_row = list_top(v.top, picked_at, total, shown);
     hits.list = (v.tab, top_row, total, shown);
@@ -1291,7 +1307,7 @@ fn render_in(v: &MenuView, height: u32, out_h: u32) -> Option<(Canvas, Hits)> {
         .iter()
         .map(|&i| (i, &v.rows[i]))
         .skip(top_row)
-        .take(shown)
+        .take(if fullscreen_map { 0 } else { shown })
         .enumerate()
     {
         let top = list_top_at + slot as f32 * ROW_H;
@@ -1571,7 +1587,7 @@ fn render_in(v: &MenuView, height: u32, out_h: u32) -> Option<(Canvas, Hits)> {
 
     // Beside the list: what the row picked is and does.
     let right = px(w - 36.0);
-    let left = px(g.about_left);
+    let mut left = px(if fullscreen_map { LIST_LEFT } else { g.about_left });
     // The description stops above the bar.
     let mut floor = if g.dock {
         // The column: over the note's line above the buttons.
@@ -1588,7 +1604,7 @@ fn render_in(v: &MenuView, height: u32, out_h: u32) -> Option<(Canvas, Hits)> {
     let card_face = font(13.0, true);
     let line_face = font(14.0, false);
     // Two lines each, so the row's text and values keep the room (F1 feedback, 12-16).
-    if let Some(waiting) = &v.waiting {
+    if let Some(waiting) = v.waiting.as_ref().filter(|_| !fullscreen_map) {
         let height = px(46.0);
         let (y0, y1) = match stack { Some(t) => (t, t + height), None => (floor - height, floor) };
         c.round_rect((left as f32, y0 as f32, right as f32, y1 as f32), p(5.0), theme::GRAPH_BG, theme::GRAPH_BG, 1.0, None);
@@ -1601,7 +1617,7 @@ fn render_in(v: &MenuView, height: u32, out_h: u32) -> Option<(Canvas, Hits)> {
         c.text_mid(left + px(12.0), y0 + px(33.0), &rows, line_face, theme::TEXT, false);
         match stack.as_mut() { Some(t) => *t = y1 + px(8.0), None => floor = y0 - px(8.0) }
     }
-    if let Some(live) = &v.live {
+    if let Some(live) = v.live.as_ref().filter(|_| !fullscreen_map) {
         let height = px(if live.memory.is_some() { 58.0 } else { 34.0 });
         let (y0, y1) = match stack { Some(t) => (t, t + height), None => (floor - height, floor) };
         if g.dock || y0 > px(g.about_top + 160.0) {
@@ -1628,7 +1644,7 @@ fn render_in(v: &MenuView, height: u32, out_h: u32) -> Option<(Canvas, Hits)> {
         }
     }
     let graph_room = match stack { Some(t) => floor - t > px(260.), None => floor > px(g.about_top + 280.) };
-    if !v.graph.is_empty() && graph_room {
+    if v.map.is_none() && !v.graph.is_empty() && graph_room {
         let y = stack.unwrap_or(floor - px(88.));
         for (j,(name,ink)) in [("Frame ms",theme::CYAN),("GPU %",theme::PINK),("VRAM %",theme::MINT)].into_iter().enumerate() {
             let mid=y+px(12.+j as f32*25.);
@@ -1645,7 +1661,127 @@ fn render_in(v: &MenuView, height: u32, out_h: u32) -> Option<(Canvas, Hits)> {
     }
     let head = font(23.0, true);
     let mut top = stack.map_or(px(g.about_top), |t| t + px(10.0));
-    if v.preview && !g.dock && v.question.is_none() && v.bar.as_ref().is_none_or(|b|b.open.is_none()) && floor>px(440.) {
+    if let Some(map_data) = &v.map
+        && v.question.is_none()
+        && v.text_box.is_none()
+        && v.bar.as_ref().is_none_or(|b| b.open.is_none())
+    {
+        let map_top = if fullscreen_map {
+            px(136.0)
+        } else {
+            stack.unwrap_or(px(g.about_top))
+        };
+        let avail = (floor - map_top).max(0);
+        let map_h = if fullscreen_map {
+            (avail - px(106.0)).max(px(220.0))
+        } else {
+            ((avail as f32) * if g.dock { 0.48 } else { 0.58 }).round() as i32
+        };
+        if map_h >= px(120.0) {
+            let map_bot = (map_top + map_h).min(floor - px(48.0));
+            if map_bot > map_top + px(60.0) {
+                let mrect = [left, map_top, right, map_bot];
+                hits.map = Some([
+                    mrect[0].max(0) as u32,
+                    mrect[1].max(0) as u32,
+                    mrect[2].max(0) as u32,
+                    mrect[3].max(0) as u32,
+                ]);
+                if let Some(out_wh) = out_size {
+                    let out_at = super::middle_at((c.width, c.height), out_wh);
+                    let (cw, ch, bgra) = c.pixels_bgra_mut();
+                    crate::map::rasterize_into(bgra, cw, ch, mrect, out_at, k, map_data);
+                } else {
+                    c.round_rect(
+                        (mrect[0] as f32, mrect[1] as f32, mrect[2] as f32, mrect[3] as f32),
+                        p(6.0),
+                        theme::GRAPH_BG,
+                        theme::GRAPH_BG,
+                        1.0,
+                        None,
+                    );
+                }
+                c.round_rect(
+                    (mrect[0] as f32, mrect[1] as f32, mrect[2] as f32, mrect[3] as f32),
+                    p(4.0),
+                    theme::CYAN,
+                    theme::PINK,
+                    0.8,
+                    Some(hair),
+                );
+                let hud_face = font(12.5, true);
+                let style_label = if map_data.night {
+                    if map_data.pt { "Noite" } else { "Night" }
+                } else if map_data.pt {
+                    "Dia"
+                } else {
+                    "Day"
+                };
+                let badge = format!(
+                    "{style_label} · {:.1}x · {}",
+                    map_data.zoom,
+                    if map_data.follow_player { "GPS" } else if map_data.pt { "Livre" } else { "Free" }
+                );
+                let bw = c.text_size(&badge, hud_face).0 + px(18.0);
+                let bx0 = mrect[0] + px(8.0);
+                let by0 = mrect[1] + px(8.0);
+                c.round_rect(
+                    (bx0 as f32, by0 as f32, (bx0 + bw) as f32, (by0 + px(22.0)) as f32),
+                    p(4.0),
+                    theme::BG,
+                    theme::MENU_BG,
+                    0.86,
+                    Some(hair),
+                );
+                c.text_mid(bx0 + px(9.0), by0 + px(11.0), &badge, hud_face, theme::CYAN, false);
+
+                if fullscreen_map {
+                    let exit_txt = if map_data.pt { "ESC / VOLTAR" } else { "ESC / EXIT FULLSCREEN" };
+                    let ew = c.text_size(exit_txt, hud_face).0 + px(20.0);
+                    let ex1 = mrect[2] - px(8.0);
+                    let ex0 = ex1 - ew;
+                    c.round_rect(
+                        (ex0 as f32, by0 as f32, ex1 as f32, (by0 + px(22.0)) as f32),
+                        p(4.0),
+                        theme::PINK,
+                        theme::CYAN,
+                        0.92,
+                        None,
+                    );
+                    c.text_mid(ex1 - px(10.0), by0 + px(11.0), exit_txt, hud_face, theme::BG, true);
+                    hits.shortcuts.push((
+                        Hit::MapExitFullscreen,
+                        [ex0.max(0) as u32, by0.max(0) as u32, ex1.max(0) as u32, (by0 + px(24.0)).max(0) as u32],
+                    ));
+                    left = px(LIST_LEFT);
+                }
+                let hint_txt = if map_data.pt {
+                    "Clique: Marcar · Duplo clique: Teleportar · Roda: Zoom · Arraste"
+                } else {
+                    "Click: Pin · Double-click: Teleport · Wheel: Zoom · Drag"
+                };
+                let hw = c.text_size(hint_txt, font(11.5, false)).0 + px(14.0);
+                if hw < (mrect[2] - mrect[0]) - px(16.0) {
+                    let hx0 = mrect[0] + px(8.0);
+                    let hy1 = mrect[3] - px(6.0);
+                    let hy0 = hy1 - px(20.0);
+                    c.round_rect(
+                        (hx0 as f32, hy0 as f32, (hx0 + hw) as f32, hy1 as f32),
+                        p(4.0),
+                        theme::BG,
+                        theme::MENU_BG,
+                        0.82,
+                        None,
+                    );
+                    c.text_mid(hx0 + px(7.0), hy0 + px(10.0), hint_txt, font(11.5, false), theme::LABEL, false);
+                }
+                top = map_bot + px(10.0);
+                if let Some(st) = stack.as_mut() {
+                    *st = top;
+                }
+            }
+        }
+    } else if v.preview && !g.dock && v.question.is_none() && v.bar.as_ref().is_none_or(|b|b.open.is_none()) && floor>px(440.) {
         hits.window=Some(rect(g.about_left,140.,w-36.,242.));
         let hold = if v.tools_key == "T" { "Hold V for fullscreen" } else { "Hold L3 for fullscreen" };
         c.text_mid(left,px(256.),&format!("Live scene    •    {hold}"),font(14.,true),theme::CYAN,false);
@@ -2033,7 +2169,7 @@ fn ground(r: u8, g: u8, b: u8) -> bool {
 pub fn paint(v: &MenuView, width: u32, height: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
     let side = if !v.dock { 0 } else if v.dock_right { 2 } else { 1 };
     super::MENU_DOCK.store(side, std::sync::atomic::Ordering::Relaxed);
-    let (picture, hits) = paint_scaled(v, (width, height), height.saturating_mul(v.scale)/100)?;
+    let (picture, hits) = paint_scaled(v, (width, height), height.saturating_mul(v.scale) / 100, true)?;
     keep_places(hits);
     Some(picture)
 }
@@ -2043,7 +2179,7 @@ pub fn paint(v: &MenuView, width: u32, height: u32) -> Option<(u32, u32, Vec<[u8
 /// parts' places as they are: a click is tested against the box on screen, and a trial
 /// at another size in between made the box's rows and tabs jump under the mouse.
 pub fn fits(v: &MenuView, width: u32, height: u32) -> bool {
-    paint_scaled(v, (width, height), height.saturating_mul(v.scale)/100).is_some()
+    paint_scaled(v, (width, height), height.saturating_mul(v.scale) / 100, false).is_some()
 }
 
 /// [`paint`], the box laid out as for a picture `scale` lines high, with where its parts are.
@@ -2051,8 +2187,9 @@ fn paint_scaled(
     v: &MenuView,
     (width, height): (u32, u32),
     scale: u32,
+    publish_map: bool,
 ) -> Option<((u32, u32, Vec<[u8; 4]>), Hits)> {
-    let (c, mut hits) = render_in(v, scale, height)?;
+    let (c, mut hits) = render_in(v, scale, height, publish_map.then_some((width, height)))?;
     if c.width > width.max(1) || c.height > height.max(1) {
         // A picture smaller than the box (a small window): the box at the scale it fits.
         let fits = (scale as f32 * width as f32 / c.width as f32)
@@ -2060,12 +2197,20 @@ fn paint_scaled(
         if fits < 200 || fits >= scale {
             return None;
         }
-        return paint_scaled(v, (width, height), fits);
+        return paint_scaled(v, (width, height), fits, publish_map);
     }
     let ground_alpha = ((100 - u32::from(v.see.min(100))) * 255 / 100) as u8;
     let mut px = c.rgba(theme::BG, 0xFF);
     if ground_alpha < 0xFF {
-        for p in &mut px {
+        let map_r = hits.map;
+        for (idx, p) in px.iter_mut().enumerate() {
+            let x = (idx as u32) % c.width;
+            let y = (idx as u32) / c.width;
+            if let Some([mx0, my0, mx1, my1]) = map_r
+                && x >= mx0 && x < mx1 && y >= my0 && y < my1
+            {
+                continue;
+            }
             if ground(p[0], p[1], p[2]) {
                 p[3] = ground_alpha;
             }

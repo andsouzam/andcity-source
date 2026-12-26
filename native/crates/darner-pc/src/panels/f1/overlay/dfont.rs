@@ -379,6 +379,10 @@ impl Canvas {
         }
     }
 
+    pub(in crate::panels) fn pixels_bgra_mut(&mut self) -> (u32, u32, &mut [u8]) {
+        (self.width, self.height, self.pixels_mut())
+    }
+
     fn pixels_mut(&mut self) -> &mut [u8] {
         // SAFETY: as `pixels`, and ours alone.
         unsafe {

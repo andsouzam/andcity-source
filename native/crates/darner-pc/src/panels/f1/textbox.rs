@@ -10,6 +10,12 @@ use std::time::{Duration, Instant};
 
 use super::online::Field;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Target {
+    Online(Field),
+    MapSearch,
+}
+
 /// The keys drawn: five lines of ten, then a line of [`SPECIAL`].
 pub(super) const CHARS: [&str; 5] = ["1234567890", "qwertyuiop", "asdfghjkl:", "zxcvbnm.-_", "!?,'@#[]/+"];
 /// The last line's keys, after the 50 letters.
@@ -32,7 +38,7 @@ pub(super) enum Special {
 /// shown as dots (a password), the key the pad is on, Caps, and a held direction's repeat.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct TextBox {
-    pub field: Field,
+    pub field: Target,
     pub text: String,
     pub max: usize,
     pub masked: bool,
@@ -69,7 +75,7 @@ pub(super) const PAD_LB: u32 = 0x400;
 pub(super) const PAD_RB: u32 = 0x800;
 
 impl TextBox {
-    pub(super) fn new(field: Field, text: String, max: usize, masked: bool) -> Self {
+    pub(super) fn new(field: Target, text: String, max: usize, masked: bool) -> Self {
         let text = text.chars().take(max).collect();
         // The cursor starts on q.
         Self { field, text, max, masked, at: COLS, caps: false, repeat: None }
@@ -271,7 +277,7 @@ mod tests {
 
     #[test]
     fn special_key_labels_follow_pt_locale() {
-        let b = TextBox::new(Field::Chat, String::new(), 16, false);
+        let b = TextBox::new(Target::Online(Field::Chat), String::new(), 16, false);
         assert_eq!(b.label_for(LETTERS, true), "Caps");
         assert_eq!(b.label_for(LETTERS + 1, true), "Espaço");
         assert_eq!(b.label_for(LETTERS + 2, true), "Apagar");
