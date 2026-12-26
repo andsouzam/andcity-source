@@ -293,6 +293,7 @@ fn watch(mut game: std::process::Child, log: Option<&Path>, folder: &Path) -> Re
             let said = said(log, folder);
             let why = said.as_ref().and_then(|(_, text)| cannot(text)).unwrap_or_else(|| ended.to_string());
             let its = match said {
+                None if wrong_library(ended.code()) => strange_libraries(folder),
                 Some((at, _)) => format!(" (its log: {})", at.display()),
                 None if log.is_some() => match label::says(&folder.join(PROGRAM)) {
                     Some(why) => format!(" ({why})"),
@@ -310,6 +311,23 @@ fn watch(mut game: std::process::Child, log: Option<&Path>, folder: &Path) -> Re
     Ok(())
 }
 
+/// Windows could not put the program together: a library lacks what is asked of it, is missing, or is no 64-bit one.
+fn wrong_library(code: Option<i32>) -> bool {
+    const CODES: [u32; 3] = [0xC000_0139, 0xC000_0135, 0xC000_007B];
+    code.is_some_and(|code| CODES.contains(&(code as u32)))
+}
+
+/// The libraries in the program's folder that are none of ours: Windows takes them in place of its own.
+fn strange_libraries(folder: &Path) -> String {
+    const OURS: [&str; 2] = ["darner_native.dll", "darner_nvngx.dll"];
+    let files = std::fs::read_dir(folder).into_iter().flatten().flatten().filter_map(|file| file.file_name().into_string().ok());
+    let mut names: Vec<_> = files.filter(|name| name.to_ascii_lowercase().ends_with(".dll") && !OURS.iter().any(|ours| name.eq_ignore_ascii_case(ours))).collect();
+    names.sort_unstable();
+    if names.is_empty() {
+        return " (Windows found a library it needs missing or damaged: install Microsoft's Visual C++ Redistributable for x64 again)".to_owned();
+    }
+    format!(" (Windows could not use a library it found. These are not AndCity's: {}. Move them out of {} and start again)", names.join(", "), folder.display())
+}
 /// What the program has said so far, and where: in the log it was given, else in the one beside it.
 fn said(log: Option<&Path>, folder: &Path) -> Option<(PathBuf, String)> {
     [log?.to_owned(), folder.join(LOG_BESIDE)].into_iter().find_map(|at| {
@@ -541,6 +559,15 @@ mod tests {
         assert!(watch(ends("3"), None, &at.0).unwrap_err().to_string().contains('3'));
         // Without that log: the one beside the program, or that there is none.
         let none = at.0.join("none.log");
+        // Another program's library is in the way: it is named, ours are not.
+        let wrong = || ends(&(0xC000_0139_u32 as i32).to_string());
+        let why = watch(wrong(), Some(&none), &at.0).unwrap_err().to_string();
+        assert!(why.contains("Visual C++"), "{why}");
+        for name in ["darner_native.dll", "winmm.dll", "DXGI.DLL", "notes.txt"] {
+            std::fs::write(at.0.join(name), "").unwrap();
+        }
+        let why = watch(wrong(), Some(&none), &at.0).unwrap_err().to_string();
+        assert!(why.contains("not AndCity's: DXGI.DLL, winmm.dll. Move them out of "), "{why}");
         let why = watch(ends("1"), Some(&none), &at.0).unwrap_err().to_string();
         assert!(why.contains("it left no log"), "{why}");
         std::fs::create_dir_all(at.0.join("logs")).unwrap();
