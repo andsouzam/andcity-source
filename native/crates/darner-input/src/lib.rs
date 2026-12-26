@@ -285,6 +285,11 @@ pub fn paused() -> bool {
     HOST.get().is_some_and(|host| unsafe { mouselook::paused(host.image.base()) })
 }
 
+/// Pulses controller `B` for one short window so menus exit cleanly even when TrueKeys is in pad mode.
+pub fn pulse_pause_back() {
+    frame::pulse_pause_back();
+}
+
 /// Whether somebody presses something this very moment, whatever the frames do. (While they go on, [`untouched_for`] says it.)
 pub fn stirs() -> bool {
     frame::stirs()

@@ -674,6 +674,7 @@ pub(super) fn run(t: &mut Thread, c: &Ctx, key: &str) -> Option<&'static str> {
             if c.veh.is_some() {
                 ent(N::SetVehicleOnGroundProperly, e, &[0, 0, 0]);
             }
+            super::record_map_telemetry_for_entity(e);
             "trainer.done.teleported"
         }
         "save_position" => {
@@ -686,6 +687,7 @@ pub(super) fn run(t: &mut Thread, c: &Ctx, key: &str) -> Option<&'static str> {
             let e = c.carried();
             t.back = coords(e);
             put(e, [to[0], to[1], to[2] + 0.3]);
+            super::record_map_telemetry_for_entity(e);
             "trainer.done.teleported"
         }
         "reveal_map" => {

@@ -1455,16 +1455,80 @@ pub(crate) struct MapTelemetry {
     pub waypoint: Option<[f32; 2]>,
 }
 
-static MAP_WANTED: AtomicBool = AtomicBool::new(false);
+static F1_MAP_ACTIVE: AtomicBool = AtomicBool::new(false);
+static PAGE_MAP_ACTIVE: AtomicBool = AtomicBool::new(false);
+static MAP_POLL_NOW: AtomicBool = AtomicBool::new(false);
+static LANDING_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
 static MAP_TELEPORT: Mutex<Option<[f32; 2]>> = Mutex::new(None);
 static MAP_TELEMETRY: Mutex<Option<MapTelemetry>> = Mutex::new(None);
 
+fn map_wanted() -> bool {
+    F1_MAP_ACTIVE.load(Ordering::Relaxed) || PAGE_MAP_ACTIVE.load(Ordering::Relaxed)
+}
+
 pub(crate) fn set_map_active(on: bool) {
-    MAP_WANTED.store(on, Ordering::Relaxed);
+    let was = F1_MAP_ACTIVE.swap(on, Ordering::Relaxed);
+    if on && !was {
+        MAP_POLL_NOW.store(true, Ordering::Relaxed);
+    }
+}
+
+pub(crate) fn set_fullscreen_map_active(on: bool) {
+    let was = PAGE_MAP_ACTIVE.swap(on, Ordering::Relaxed);
+    if on && !was {
+        MAP_POLL_NOW.store(true, Ordering::Relaxed);
+    }
 }
 
 pub(crate) fn map_telemetry() -> Option<MapTelemetry> {
     *MAP_TELEMETRY.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn read_waypoint_coords() -> Option<[f32; 2]> {
+    truthy(call(N::IsWaypointActive, &[]))
+        .then(|| call(N::GetWaypointCoords, &[]).map(|r| to_v3(&r)))
+        .flatten()
+        .filter(|w| w[0].is_finite() && w[1].is_finite())
+        .map(|w| [w[0], w[1]])
+}
+
+fn store_map_telemetry(pos: [f32; 3], heading: f32) {
+    let waypoint = read_waypoint_coords();
+    *MAP_TELEMETRY.lock().unwrap_or_else(|e| e.into_inner()) = Some(MapTelemetry {
+        player: [pos[0], pos[1], pos[2], heading],
+        waypoint,
+    });
+    if crate::map::page::is_open() {
+        crate::panels::page_changed();
+    }
+}
+
+pub(super) fn record_map_telemetry_for_entity(e: [u64; 2]) {
+    if let Some(pos) = ent(N::GetEntityCoords, e, &[0]).map(|r| to_v3(&r))
+        && pos[0].is_finite()
+        && pos[1].is_finite()
+    {
+        let heading = ent(N::GetEntityRotation, e, &[2]).map_or(0.0, |r| to_v3(&r)[2]);
+        store_map_telemetry(pos, heading);
+    }
+}
+
+fn record_map_telemetry_at(e: [u64; 2], at: [f32; 3]) {
+    let heading = ent(N::GetEntityRotation, e, &[2]).map_or(0.0, |r| to_v3(&r)[2]);
+    store_map_telemetry(at, heading);
+}
+
+fn preview_map_telemetry_xy(gx: f32, gy: f32) {
+    let mut tel = MAP_TELEMETRY.lock().unwrap_or_else(|e| e.into_inner());
+    let next = match *tel {
+        Some(mut prev) => {
+            prev.player[0] = gx;
+            prev.player[1] = gy;
+            prev
+        }
+        None => MapTelemetry { player: [gx, gy, 0.0, 0.0], waypoint: None },
+    };
+    *tel = Some(next);
 }
 
 pub(crate) fn request_map_teleport(gx: f32, gy: f32) -> &'static str {
@@ -1478,6 +1542,10 @@ pub(crate) fn request_map_teleport(gx: f32, gy: f32) -> &'static str {
         return "trainer.done.not_done";
     }
     *MAP_TELEPORT.lock().unwrap_or_else(|e| e.into_inner()) = Some([gx, gy]);
+    MAP_POLL_NOW.store(true, Ordering::Relaxed);
+    if !LANDING_IN_PROGRESS.load(Ordering::Relaxed) {
+        preview_map_telemetry_xy(gx, gy);
+    }
     "trainer.done.teleporting"
 }
 
@@ -1527,7 +1595,7 @@ pub(crate) fn tick() {
     } else {
         MAP_TELEPORT.lock().unwrap_or_else(|e| e.into_inner()).take()
     };
-    let map_poll = MAP_WANTED.load(Ordering::Relaxed);
+    let map_poll = map_wanted() || MAP_POLL_NOW.swap(false, Ordering::Relaxed);
     hold_rain();
     hold_wind();
     hold_time();
@@ -1595,31 +1663,19 @@ pub(crate) fn tick() {
             set_weather(&mut t, pick);
         }
         hold_weather(&mut t, now);
-        landing_step(&mut t, now);
-        if map_poll && t.map_poll_at.is_none_or(|at| now.duration_since(at) >= Duration::from_millis(120)) {
-            t.map_poll_at = Some(now);
-            let e = c.carried();
-            if let Some(pos) = ent(N::GetEntityCoords, e, &[0]).map(|r| to_v3(&r))
-                && pos[0].is_finite()
-                && pos[1].is_finite()
-            {
-                let heading = ent(N::GetEntityRotation, e, &[2]).map_or(0.0, |r| to_v3(&r)[2]);
-                let waypoint = truthy(call(N::IsWaypointActive, &[]))
-                    .then(|| call(N::GetWaypointCoords, &[]).map(|r| to_v3(&r)))
-                    .flatten()
-                    .filter(|w| w[0].is_finite() && w[1].is_finite())
-                    .map(|w| [w[0], w[1]]);
-                *MAP_TELEMETRY.lock().unwrap_or_else(|e| e.into_inner()) = Some(MapTelemetry {
-                    player: [pos[0], pos[1], pos[2], heading],
-                    waypoint,
-                });
-            }
-        }
         if let Some([gx, gy]) = map_tele {
             let said = start_landing(&mut t, &c, gx, gy);
             if said != "trainer.done.teleporting" {
                 note(said.to_owned());
             }
+        }
+        landing_step(&mut t, now);
+        if map_poll
+            && t.landing.is_none()
+            && t.map_poll_at.is_none_or(|at| now.duration_since(at) >= Duration::from_millis(120))
+        {
+            t.map_poll_at = Some(now);
+            record_map_telemetry_for_entity(c.carried());
         }
     })(t);
 }
@@ -1870,6 +1926,7 @@ fn run(t: &mut Thread, c: &Ctx, key: &str) -> &'static str {
             if c.veh.is_some() {
                 ent(N::SetVehicleOnGroundProperly, e, &[0, 0, 0]);
             }
+            record_map_telemetry_for_entity(e);
             "trainer.done.teleported"
         }
         "nearest_vehicle" => {
@@ -1887,6 +1944,7 @@ fn run(t: &mut Thread, c: &Ctx, key: &str) -> &'static str {
             let here = ent(N::GetEntityCoords, e, &[0]).map(|r| to_v3(&r));
             put(e, [to[0], to[1], to[2] + 0.3]);
             t.back = here;
+            record_map_telemetry_for_entity(e);
             "trainer.done.teleported"
         }
         _ => more::run(t, c, key).or_else(|| direct::run(key)).unwrap_or("trainer.done.not_done"),
@@ -1938,6 +1996,10 @@ fn start_landing(t: &mut Thread, c: &Ctx, x: f32, y: f32) -> &'static str {
     t.back = Some(home);
     let now = Instant::now();
     ent(N::FreezeEntityPosition, e, &[1]);
+    put(e, [x, y, LANDING_STEPS[0].0]);
+    let heading = ent(N::GetEntityRotation, e, &[2]).map_or(0.0, |r| to_v3(&r)[2]);
+    store_map_telemetry([x, y, home[2]], heading);
+    LANDING_IN_PROGRESS.store(true, Ordering::Relaxed);
     t.landing = Some(Landing { e, car: c.veh.is_some(), x, y, home, started: now, step: 0, step_at: now, ground: None });
     "trainer.done.teleporting"
 }
@@ -2121,8 +2183,13 @@ fn water(x: f32, y: f32, above: f32) -> Option<f32> {
 /// [`LANDING_STEPS`] while the ground there loads, then put on it.
 fn landing_step(t: &mut Thread, now: Instant) {
     let Some(l) = t.landing.as_mut() else { return };
+    if l.ground.is_none() && darner_input::paused() {
+        // Keep collision search alive while the player stays inside Pause or the fullscreen map.
+        l.started = now;
+    }
     let up = if l.car { 1.5 } else { 1.0 };
     let finish = |e: [u64; 2], at: [f32; 3], car: bool| {
+        LANDING_IN_PROGRESS.store(false, Ordering::Relaxed);
         put(e, at);
         ent(N::FreezeEntityPosition, e, &[0]);
         let zero = v3([0.0; 3]);
@@ -2130,6 +2197,8 @@ fn landing_step(t: &mut Thread, now: Instant) {
         if car {
             ent(N::SetVehicleOnGroundProperly, e, &[0, 0, 0]);
         }
+        MAP_POLL_NOW.store(true, Ordering::Relaxed);
+        record_map_telemetry_at(e, at);
     };
     if let Some((ground, since)) = l.ground {
         // Found: settle a moment on it while more of it loads.
@@ -2173,6 +2242,7 @@ fn landing_step(t: &mut Thread, now: Instant) {
     put(l.e, [l.x, l.y, h]);
     if let Some(z) = probe(l.x, l.y) {
         l.ground = Some((z, now));
+        record_map_telemetry_at(l.e, [l.x, l.y, z + up]);
     }
 }
 
@@ -2934,5 +3004,40 @@ mod tests {
         assert!(ASKED.load() >> heal & 1 == 1);
         assert!(!is_on(heal));
         fire(usize::MAX);
+    }
+
+    #[test]
+    fn map_active_tracks_f1_and_fullscreen_map_independently() {
+        set_map_active(false);
+        set_fullscreen_map_active(false);
+        assert!(!map_wanted());
+
+        set_fullscreen_map_active(true);
+        assert!(map_wanted());
+        // Closing F1 overlay or leaving F1 Map tab must not disable fullscreen map telemetry.
+        set_map_active(false);
+        assert!(map_wanted());
+
+        set_fullscreen_map_active(false);
+        assert!(!map_wanted());
+
+        set_map_active(true);
+        assert!(map_wanted());
+        set_map_active(false);
+        assert!(!map_wanted());
+    }
+
+    #[test]
+    fn preview_map_telemetry_updates_player_xy_and_preserves_waypoint() {
+        let prev = *MAP_TELEMETRY.lock().unwrap_or_else(|e| e.into_inner());
+        *MAP_TELEMETRY.lock().unwrap_or_else(|e| e.into_inner()) = Some(MapTelemetry {
+            player: [10.0, 20.0, 30.0, 90.0],
+            waypoint: Some([100.0, 200.0]),
+        });
+        preview_map_telemetry_xy(-412.5, 888.25);
+        let updated = map_telemetry().expect("telemetry");
+        assert_eq!(updated.player, [-412.5, 888.25, 30.0, 90.0]);
+        assert_eq!(updated.waypoint, Some([100.0, 200.0]));
+        *MAP_TELEMETRY.lock().unwrap_or_else(|e| e.into_inner()) = prev;
     }
 }

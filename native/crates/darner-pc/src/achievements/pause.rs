@@ -133,21 +133,30 @@ impl Entry {
     }
 }
 
-/// Whether the game's Pause Menu landing page is currently active.
+/// Whether the game's Pause Menu landing or Game tab page is currently active.
 pub(crate) fn is_landing_active() -> bool {
-    ACTIVE.load(O) != 0
+    ACTIVE.load(O) != 0 || GAME_ACTIVE.load(O) != 0
 }
 
 static BASE: AtomicUsize = AtomicUsize::new(0);
 static ENABLED: AtomicBool = AtomicBool::new(false);
 static ORIGINAL: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
 static ORIGINAL_TEXT: AtomicUsize = AtomicUsize::new(0);
+static TEXT_LANG: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// Base FWUI page vtable slots (`0x062F_2250`), sibling of `SLOTS` (`0x062F_6D60`), sharing `enter`/`exit`.
+const BASE_SLOTS: [usize; 2] = [0x062F_2298, 0x062F_22A0];
 /// The landing page now entered (its object), `0` when none.
 static ACTIVE: AtomicUsize = AtomicUsize::new(0);
 static TRIES: AtomicUsize = AtomicUsize::new(0);
-/// Set after a failed copy: no further change to the menu this run.
+/// The Pause > Game page now entered (its object and page ID), `0` when none.
+static GAME_ACTIVE: AtomicUsize = AtomicUsize::new(0);
+static GAME_PAGE_ID: AtomicU32 = AtomicU32::new(0);
+static GAME_TRIES: AtomicUsize = AtomicUsize::new(0);
+/// Set after a failed copy: no further change to the landing or game page this run.
 static CLONE_DISABLED: AtomicBool = AtomicBool::new(false);
+static GAME_CLONE_DISABLED: AtomicBool = AtomicBool::new(false);
 static SCENE: Mutex<Option<Scene>> = Mutex::new(None);
+static GAME_SCENE: Mutex<Option<Scene>> = Mutex::new(None);
 static SAID: AtomicU32 = AtomicU32::new(0);
 
 #[derive(Clone)]
@@ -171,7 +180,9 @@ struct Row {
 #[derive(Clone)]
 struct Scene {
     host: usize,
+    page_id: u32,
     panel: usize,
+    panel_id: u32,
     group: usize,
     rows: Vec<Row>,
 }
@@ -356,6 +367,21 @@ pub(crate) unsafe fn install(base: usize) {
             return tracing::warn!("pause menu entries: none: the page's callback {i}");
         }
     }
+    if (0..BASE_SLOTS.len()).all(|i| ptr(base + BASE_SLOTS[i], 0) == Some(base + TARGETS[i])) {
+        let mut ok = true;
+        for i in 0..BASE_SLOTS.len() {
+            if !swap_slot(base + BASE_SLOTS[i], base + TARGETS[i], hooks[i]) {
+                for j in (0..i).rev() {
+                    swap_slot(base + BASE_SLOTS[j], hooks[j], base + TARGETS[j]);
+                }
+                ok = false;
+                break;
+            }
+        }
+        if ok {
+            tracing::info!("pause menu entries: subpage hook active");
+        }
+    }
     ENABLED.store(true, O);
     tracing::info!("pause menu entries: ready");
 }
@@ -374,7 +400,8 @@ unsafe extern "system" fn enter(p: *mut c_void, a: usize, b: usize, c: usize) ->
     // SAFETY: forwarded as called.
     let result = unsafe { forward(0, p, a, b, c) };
     let page = p as usize;
-    if word(page, 0x188) == Some(LANDING) {
+    let page_id = word(page, 0x188).unwrap_or(0);
+    if page_id == LANDING {
         if ACTIVE.swap(page, O) != page {
             TRIES.store(0, O);
             if let Ok(mut s) = SCENE.try_lock() {
@@ -385,14 +412,35 @@ unsafe extern "system" fn enter(p: *mut c_void, a: usize, b: usize, c: usize) ->
             // SAFETY: on the title's UI thread, in its page callback.
             unsafe { inspect_page(page) };
         }
+    } else if page != 0 && page_id != 0 {
+        let prev_host = GAME_ACTIVE.swap(page, O);
+        let prev_id = GAME_PAGE_ID.swap(page_id, O);
+        if prev_host != page || prev_id != page_id {
+            GAME_TRIES.store(0, O);
+            if let Ok(mut s) = GAME_SCENE.try_lock() {
+                *s = None;
+            }
+        }
+        if read::<1>(page + 0x181).is_some_and(|[ready]| ready != 0) && ENABLED.load(O) {
+            // SAFETY: on the title's UI thread, in its page callback.
+            unsafe { inspect_game_page(page, page_id) };
+        }
     }
     result
 }
 
 unsafe extern "system" fn exit(p: *mut c_void, a: usize, b: usize, c: usize) -> usize {
     let page = p as usize;
-    if page != 0 && word(page, 0x188) == Some(LANDING) {
-        let _ = ACTIVE.compare_exchange(page, 0, O, O);
+    if page != 0 {
+        match word(page, 0x188) {
+            Some(LANDING) => {
+                let _ = ACTIVE.compare_exchange(page, 0, O, O);
+            }
+            Some(_) => {
+                let _ = GAME_ACTIVE.compare_exchange(page, 0, O, O);
+            }
+            None => {}
+        }
     }
     // SAFETY: forwarded as called.
     unsafe { forward(1, p, a, b, c) }
@@ -430,10 +478,45 @@ unsafe extern "system" fn text_lookup(ctx: *mut c_void, key: u32, flag: u32) -> 
     if key == ACH_LABEL || key == MENU_LABEL || key == MAP_LABEL || key == HOMESTEAD_LABEL || key == IMPORT_LABEL {
         return label_text(key);
     }
+    if TEXT_LANG.load(Ordering::Relaxed) == 0 && !ctx.is_null() {
+        if let Some(bytes) = read::<8>(ctx as usize) {
+            TEXT_LANG.store(u64::from_le_bytes(bytes), Ordering::Relaxed);
+        }
+    }
     // SAFETY: the detour's copy of the title's function.
     let f: TextFn = unsafe { std::mem::transmute(ORIGINAL_TEXT.load(Ordering::Relaxed)) };
     // SAFETY: the title's arguments.
     unsafe { f(ctx, key, flag) }
+}
+
+/// Resolves a title localization key to UTF-8 on the UI thread via the detour's original `TEXT` function.
+unsafe fn resolve_label_text(key: u32) -> Option<String> {
+    if key == 0 {
+        return None;
+    }
+    let orig = ORIGINAL_TEXT.load(Ordering::Relaxed);
+    if orig == 0 {
+        return None;
+    }
+    let mut lang = TEXT_LANG.load(Ordering::Relaxed);
+    // SAFETY: `orig` is `0x0375_D280` whose context parameter starts with the two-word locale id;
+    // when zero, `0x0375_80D0` falls back cleanly to the title's global language.
+    let f: TextFn = unsafe { std::mem::transmute(orig) };
+    let ptr = unsafe { f((&raw mut lang).cast(), key, 0) } as usize;
+    if ptr < 0x10000 {
+        return None;
+    }
+    let mut buf = [0u8; 128];
+    let mut n = 0usize;
+    while n < buf.len() {
+        let [b] = read::<1>(ptr + n)?;
+        if b == 0 {
+            break;
+        }
+        buf[n] = b;
+        n += 1;
+    }
+    Some(String::from_utf8_lossy(&buf[..n]).into_owned())
 }
 
 /// A widget's children (through the title's container cast; UI thread only).
@@ -581,7 +664,257 @@ unsafe fn scan(base: usize, host: usize) -> Result<Scene, &'static str> {
     if groups.len() != 1 {
         return Err("focus group missing or twice");
     }
-    Ok(Scene { host, panel, group: groups[0], rows })
+    Ok(Scene { host, page_id: LANDING, panel, panel_id: PANEL_ID, group: groups[0], rows })
+}
+
+fn contains_any_term(lower: &str, terms: &[&str]) -> bool {
+    terms.iter().any(|t| lower.contains(t))
+}
+
+fn is_exit_game_label(text: &str) -> bool {
+    let lower = text.trim().to_lowercase();
+    if lower.is_empty()
+        || contains_any_term(&lower, &["online", "sessão", "sessao", "session", "story", "história", "historia", "rockstar"])
+    {
+        return false;
+    }
+    contains_any_term(
+        &lower,
+        &[
+            "sair do jogo",
+            "sair",
+            "exit game",
+            "quit game",
+            "salir del juego",
+            "salir",
+            "quitter le jeu",
+            "quitter",
+            "spiel verlassen",
+            "spiel beenden",
+            "beenden",
+            "esci dal gioco",
+            "esci",
+            "wyjdź z gry",
+            "wyjdź",
+            "выйти из игры",
+            "выйти",
+            "выход",
+            "oyundan çık",
+            "çık",
+            "退出游戏",
+            "退出",
+            "離開遊戲",
+            "離開",
+        ],
+    )
+}
+
+fn is_game_tab_save_or_load_label(text: &str) -> bool {
+    let lower = text.trim().to_lowercase();
+    contains_any_term(
+        &lower,
+        &[
+            "salvar",
+            "recarregar",
+            "iniciar novo",
+            "novo jogo",
+            "save game",
+            "save",
+            "reload",
+            "load game",
+            "new game",
+            "start new",
+            "replay",
+            "guardar",
+            "cargar",
+            "nueva partida",
+            "enregistrer",
+            "charger",
+            "nouvelle partie",
+            "speichern",
+            "laden",
+            "neues spiel",
+            "salva",
+            "carica",
+            "nuova partita",
+            "zapisz",
+            "wczytaj",
+            "nowa gra",
+            "сохран",
+            "загруз",
+            "новая игра",
+            "kaydet",
+            "yükle",
+            "yeni oyun",
+            "保存",
+            "載入",
+            "加载",
+            "新游戏",
+            "新遊戲",
+        ],
+    )
+}
+
+/// Identifies the Pause > Game button list and returns the index of its "Exit Game" / "Sair" row.
+fn detect_game_exit_row(rows: &[(u32, String)]) -> Option<usize> {
+    if rows.len() < 2 || rows.len() > 16 || rows.iter().any(|(k, _)| *k == SETTINGS_LABEL) {
+        return None;
+    }
+    let has_save_or_load = rows.iter().any(|(_, text)| is_game_tab_save_or_load_label(text));
+    if !has_save_or_load {
+        return None;
+    }
+    rows.iter().rposition(|(_, text)| is_exit_game_label(text))
+}
+
+unsafe fn find_group_in_view(base: usize, view: usize, panel: usize, panel_id: u32, rows: &[Row]) -> Option<usize> {
+    if let Some(set) = ptr(panel, 0x78)
+        && let (Some(values), Some(n)) = (ptr(set, 0), half(set, 8))
+        && (1..=64).contains(&n)
+    {
+        let groups: Vec<usize> =
+            (0..n as usize).filter_map(|i| ptr(values, i * 8)).filter(|&p| p != 0 && class(base, p) == Some(GROUP)).collect();
+        if groups.len() == 1 {
+            return Some(groups[0]);
+        }
+    }
+    let mut todo = std::collections::VecDeque::from([(view, 0usize)]);
+    let mut seen = Vec::new();
+    let row_ids: Vec<u32> = rows.iter().filter_map(|r| word(r.node, 0x134)).filter(|&id| id != 0).collect();
+    while let Some((node, depth)) = todo.pop_front() {
+        if seen.contains(&node) || seen.len() >= 768 {
+            continue;
+        }
+        seen.push(node);
+        if let Some(set) = ptr(node, 0x78)
+            && let (Some(values), Some(n)) = (ptr(set, 0), half(set, 8))
+            && (1..=64).contains(&n)
+        {
+            for i in 0..n as usize {
+                if let Some(g) = ptr(values, i * 8).filter(|&p| p != 0 && class(base, p) == Some(GROUP))
+                    && let (Some(path), Some(len)) = (ptr(g, 0x78), ptr(g, 0x80))
+                    && (2..=24).contains(&len)
+                    && (word(path, (len - 2) * 4) == Some(panel_id) || row_ids.contains(&word(path, (len - 1) * 4).unwrap_or(0)))
+                {
+                    return Some(g);
+                }
+            }
+        }
+        if depth < 16
+            && let Some(children) = unsafe { kids(base, node) }
+            && todo.len() + children.len() <= 768
+        {
+            todo.extend(children.into_iter().map(|p| (p, depth + 1)));
+        }
+    }
+    None
+}
+
+unsafe fn scan_game_page(base: usize, host: usize, page_id: u32) -> Result<(Scene, u32), &'static str> {
+    if !helpers_ok(base) {
+        return Err("helper code changed");
+    }
+    type Resolve = unsafe extern "system" fn(u32, *mut u32);
+    type Lookup = unsafe extern "system" fn(u32) -> *mut c_void;
+    let (resolve, lookup): (Resolve, Lookup) = unsafe { (std::mem::transmute(base + RESOLVE), std::mem::transmute(base + VIEW)) };
+    let mut key = 0;
+    unsafe { resolve(page_id, &mut key) };
+    if key == 0 {
+        return Err("page key not resolved");
+    }
+    let view = unsafe { lookup(key) } as usize;
+    if view == 0 {
+        return Err("no live view");
+    }
+    let mut todo = std::collections::VecDeque::from([(view, 0usize)]);
+    let mut seen = Vec::new();
+    while let Some((node, depth)) = todo.pop_front() {
+        if seen.contains(&node) {
+            continue;
+        }
+        if seen.len() >= 768 {
+            break;
+        }
+        seen.push(node);
+        if class(base, node) == Some(LIST)
+            && let Some(panel_id) = word(node, 0x134).filter(|&id| id != 0)
+            && let Some(children) = unsafe { kids(base, node) }
+        {
+            let mut rows = Vec::new();
+            let mut labeled = Vec::new();
+            for (index, child) in children.into_iter().enumerate() {
+                if class(base, child) != Some(BUTTON) {
+                    continue;
+                }
+                let Some(sub) = (unsafe { walk(base, child, 128, 8) }) else { continue };
+                let labels: Vec<u32> = sub
+                    .iter()
+                    .filter_map(|&(p, c)| (c == TEXT_WIDGET).then(|| word(p, 0x198)).flatten().filter(|&k| k != 0))
+                    .collect();
+                let label = if labels.contains(&IMPORT_LABEL) {
+                    IMPORT_LABEL
+                } else {
+                    labels.first().copied().unwrap_or(0)
+                };
+                let text = sub.iter().find(|&&(p, c)| c == TEXT_WIDGET && word(p, 0x198) == Some(label)).map_or(0, |&(p, _)| p);
+                let resolved = if label == IMPORT_LABEL {
+                    "Importar Save".to_owned()
+                } else {
+                    unsafe { resolve_label_text(label) }.unwrap_or_default()
+                };
+                let focus = sub.iter().flat_map(|&(owner, kind)| own_focus(base, owner, kind)).collect();
+                labeled.push((label, resolved));
+                rows.push(Row { index, label, node: child, text, focus });
+            }
+            if let Some(exit_idx) = detect_game_exit_row(&labeled)
+                && let Some(group) = unsafe { find_group_in_view(base, view, node, panel_id, &rows) }
+            {
+                let exit_label = rows[exit_idx].label;
+                return Ok((Scene { host, page_id, panel: node, panel_id, group, rows }, exit_label));
+            }
+        }
+        if depth < 16
+            && let Some(children) = unsafe { kids(base, node) }
+            && todo.len() + children.len() <= 768
+        {
+            todo.extend(children.into_iter().map(|p| (p, depth + 1)));
+        }
+    }
+    Err("not pause game page")
+}
+
+unsafe fn inspect_game_page(host: usize, page_id: u32) {
+    let base = BASE.load(O);
+    let Ok(mut current) = GAME_SCENE.try_lock() else { return };
+    if current.as_ref().is_some_and(|s| s.host == host && s.page_id == page_id) {
+        return;
+    }
+    let attempt = GAME_TRIES.fetch_add(1, O);
+    if attempt >= MAX_TRIES {
+        return;
+    }
+    let (mut scene, exit_label) = match unsafe { scan_game_page(base, host, page_id) } {
+        Ok(res) => res,
+        Err(_) => return,
+    };
+    if !scene.rows.iter().any(|r| r.label == IMPORT_LABEL) && !GAME_CLONE_DISABLED.load(O) {
+        if exit_label == 0 {
+            GAME_CLONE_DISABLED.store(true, O);
+            return;
+        }
+        match unsafe { add_entry_before(base, &scene, IMPORT_LABEL, exit_label, None) }
+            .and_then(|()| unsafe { scan_game_page(base, host, page_id) }.map_err(String::from))
+        {
+            Ok((fresh, _)) => scene = fresh,
+            Err(why) => {
+                tracing::warn!(why, page_id = format_args!("{page_id:#010x}"), "pause game menu: Importar Save not added");
+                GAME_CLONE_DISABLED.store(true, O);
+                return;
+            }
+        }
+    }
+    tracing::info!(page_id = format_args!("{page_id:#010x}"), rows = scene.rows.len(), "pause game menu: Importar Save ready");
+    *current = Some(scene);
 }
 
 unsafe fn inspect_page(host: usize) {
@@ -605,8 +938,8 @@ unsafe fn inspect_page(host: usize) {
             return;
         }
     };
-    // (Without achievements, the menu, map, Homestead if loaded, and save import entries.)
-    let mut wanted: Vec<u32> = Vec::with_capacity(5);
+    // Achievements, Menu AndCity, Leonida Map, and Homestead if loaded (Importar Save lives in Pause > Game).
+    let mut wanted: Vec<u32> = Vec::with_capacity(4);
     if super::kept() {
         wanted.push(ACH_LABEL);
     }
@@ -614,13 +947,12 @@ unsafe fn inspect_page(host: usize) {
     if crate::mods::homestead_loaded() {
         wanted.push(HOMESTEAD_LABEL);
     }
-    wanted.push(IMPORT_LABEL);
     for label in wanted {
         if scene.rows.iter().any(|r| r.label == label) || CLONE_DISABLED.load(O) {
             continue;
         }
         // SAFETY: as above.
-        let added = unsafe { add_entry(base, &scene, label) };
+        let added = unsafe { add_entry_before(base, &scene, label, SETTINGS_LABEL, Some(SETTINGS_ID)) };
         match added.and_then(|()| unsafe { scan(base, host) }.map_err(String::from)) {
             Ok(fresh) => scene = fresh,
             Err(why) => {
@@ -889,14 +1221,14 @@ fn separate(base: usize, stock: &Tree, copy: &Tree) -> Result<usize, String> {
     Ok(edits.len())
 }
 
-/// Adds one copy of the Settings row, labelled `label`, before the Settings row.
-unsafe fn add_entry(base: usize, scene: &Scene, label: u32) -> Result<(), String> {
+/// Adds one copy of the `stock_label` row, labelled `label`, immediately above `stock_label`.
+unsafe fn add_entry_before(base: usize, scene: &Scene, label: u32, stock_label: u32, stock_id: Option<u32>) -> Result<(), String> {
     if !helpers_ok(base) {
         return Err("helper code changed".into());
     }
-    let stock = scene.rows.iter().find(|r| r.label == SETTINGS_LABEL).ok_or("no Settings row")?;
-    if !row_is_live(base, scene, stock) || word(stock.node, 0x134) != Some(SETTINGS_ID) {
-        return Err("Settings row not as 1.0.2.1 has it".into());
+    let stock = scene.rows.iter().find(|r| r.label == stock_label).ok_or("no stock row")?;
+    if !row_is_live(base, scene, stock) || stock_id.is_some_and(|want| word(stock.node, 0x134) != Some(want)) {
+        return Err("stock row not as expected".into());
     }
     // SAFETY: forwarded (UI thread).
     let before = unsafe { kids(base, scene.panel) }.ok_or("sidebar unreadable")?;
@@ -961,7 +1293,7 @@ unsafe fn add_entry(base: usize, scene: &Scene, label: u32) -> Result<(), String
         let texts: Vec<usize> = copy_tree
             .nodes
             .iter()
-            .filter_map(|&(p, k)| (k == TEXT_WIDGET && word(p, 0x198) == Some(SETTINGS_LABEL)).then_some(p))
+            .filter_map(|&(p, k)| (k == TEXT_WIDGET && word(p, 0x198) == Some(stock_label)).then_some(p))
             .collect();
         let [text] = texts[..] else {
             return Err("copy's label not found once".into());
@@ -969,14 +1301,14 @@ unsafe fn add_entry(base: usize, scene: &Scene, label: u32) -> Result<(), String
         if ptr(text, 0x190) != Some(0) {
             return Err("copy has its own text buffer".into());
         }
-        if !replace_u32(text + 0x198, SETTINGS_LABEL, label) {
+        if !replace_u32(text + 0x198, stock_label, label) {
             return Err("label write failed".into());
         }
         let assign: Assign = std::mem::transmute(base + ASSIGN_ID);
         let insert: Insert = std::mem::transmute(base + INSERT);
         let refresh: Refresh = std::mem::transmute(base + REFRESH);
         let set_focus: SetFocus = std::mem::transmute(base + SET_FOCUS);
-        if class(base, scene.panel) != Some(LIST) || word(scene.panel, 0x134) != Some(PANEL_ID) {
+        if class(base, scene.panel) != Some(LIST) || word(scene.panel, 0x134) != Some(scene.panel_id) {
             return Err("sidebar changed".into());
         }
         let after = kids(base, scene.panel).ok_or("sidebar unreadable")?;
@@ -1013,20 +1345,25 @@ unsafe fn add_entry(base: usize, scene: &Scene, label: u32) -> Result<(), String
 
 // --- Confirm -------------------------------------------------------------------
 
-/// The id of the selected sidebar row, from the focus group's path.
+/// The id of the selected row in `scene`, from the focus group's path.
 fn selected_id(base: usize, scene: &Scene) -> Option<u32> {
     if ptr(scene.group, 0) != Some(base + GROUP) {
         return None;
     }
     let path = ptr(scene.group, 0x78)?;
-    if ptr(scene.group, 0x80) != Some(11) {
+    let len = ptr(scene.group, 0x80)?;
+    if scene.page_id == LANDING {
+        if len != 11 || PATH_PREFIX.iter().enumerate().any(|(i, v)| word(path, i * 4) != Some(*v)) {
+            return None;
+        }
+        let id = word(path, 40)?;
+        return (ptr(scene.group, 0x78) == Some(path) && ptr(scene.group, 0x80) == Some(11)).then_some(id);
+    }
+    if !(2..=24).contains(&len) || word(path, (len - 2) * 4) != Some(scene.panel_id) {
         return None;
     }
-    if PATH_PREFIX.iter().enumerate().any(|(i, v)| word(path, i * 4) != Some(*v)) {
-        return None;
-    }
-    let id = word(path, 40)?;
-    (ptr(scene.group, 0x78) == Some(path) && ptr(scene.group, 0x80) == Some(11)).then_some(id)
+    let id = word(path, (len - 1) * 4)?;
+    (ptr(scene.group, 0x78) == Some(path) && ptr(scene.group, 0x80) == Some(len)).then_some(id)
 }
 
 /// The one row whose focus flag is up (`None` for none, more than one, or an unreadable flag).
@@ -1050,11 +1387,13 @@ fn focused_row(base: usize, scene: &Scene) -> Option<usize> {
     selected
 }
 
-/// Whether the landing page's list still holds its focus group, once (the page
-/// is still up: the enter and exit callbacks only bracket a short part of its life).
+/// Whether the landing or sub-page's list still holds its focus group.
 fn group_still_owned(base: usize, scene: &Scene) -> bool {
-    if ptr(scene.panel, 0) != Some(base + LIST) || word(scene.panel, 0x134) != Some(PANEL_ID) || ptr(scene.group, 0) != Some(base + GROUP) {
+    if ptr(scene.panel, 0) != Some(base + LIST) || word(scene.panel, 0x134) != Some(scene.panel_id) || ptr(scene.group, 0) != Some(base + GROUP) {
         return false;
+    }
+    if scene.page_id != LANDING {
+        return ptr(scene.group, 0x78).is_some() && ptr(scene.group, 0x80).is_some_and(|len| (2..=24).contains(&len));
     }
     let Some(set) = ptr(scene.panel, 0x78) else { return false };
     let Some(array) = ptr(set, 0) else { return false };
@@ -1072,38 +1411,46 @@ fn group_still_owned(base: usize, scene: &Scene) -> bool {
     unique == 1 && ptr(scene.panel, 0x78) == Some(set) && ptr(set, 0) == Some(array)
 }
 
-/// Which of our entries is selected on the landing page that is up now, or why none is.
+fn check_scene_entry(base: usize, scene: &Scene, expected_page: u32, allowed: &[Entry]) -> Result<Entry, &'static str> {
+    if word(scene.host, 0x188) != Some(expected_page) {
+        return Err("wrong page");
+    }
+    if !group_still_owned(base, scene) {
+        return Err("page gone");
+    }
+    let id = selected_id(base, scene).ok_or("selection unreadable")?;
+    let row = scene.rows.iter().find(|r| word(r.node, 0x134) == Some(id)).ok_or("selected row not found")?;
+    let entry = allowed.iter().copied().find(|e| e.label() == row.label).ok_or("not our row")?;
+    if scene.rows.iter().filter(|r| word(r.node, 0x134) == Some(id)).count() != 1 {
+        return Err("row id not unique");
+    }
+    if !row_is_live(base, scene, row) {
+        return Err("row not live");
+    }
+    if focused_row(base, scene) != Some(row.index) {
+        return Err("focus differs");
+    }
+    if selected_id(base, scene) != Some(id) {
+        return Err("selection moved");
+    }
+    Ok(entry)
+}
+
+/// Which of our entries is selected on the landing or Pause > Game page up now, or why none is.
 fn selected_entry() -> Result<Entry, &'static str> {
     if !ENABLED.load(O) {
         return Err("entries off");
     }
     let base = BASE.load(O);
+    if GAME_ACTIVE.load(O) != 0
+        && let Ok(guard) = GAME_SCENE.try_lock()
+        && let Some(game) = guard.as_ref()
+        && let Ok(entry) = check_scene_entry(base, game, game.page_id, &[Entry::ImportSaves])
+    {
+        return Ok(entry);
+    }
     let scene = SCENE.try_lock().map_err(|_| "page busy")?.as_ref().ok_or("no page read")?.clone();
-    if word(scene.host, 0x188) != Some(LANDING) {
-        return Err("not the landing page");
-    }
-    if !group_still_owned(base, &scene) {
-        return Err("page gone");
-    }
-    let id = selected_id(base, &scene).ok_or("selection unreadable")?;
-    let row = scene.rows.iter().find(|r| word(r.node, 0x134) == Some(id)).ok_or("selected row not found")?;
-    let entry = [Entry::Achievements, Entry::AndCityMenu, Entry::LeonidaMap, Entry::Homestead, Entry::ImportSaves]
-        .into_iter()
-        .find(|e| e.label() == row.label)
-        .ok_or("not our row")?;
-    if scene.rows.iter().filter(|r| word(r.node, 0x134) == Some(id)).count() != 1 {
-        return Err("row id not unique");
-    }
-    if !row_is_live(base, &scene, row) {
-        return Err("row not live");
-    }
-    if focused_row(base, &scene) != Some(row.index) {
-        return Err("focus differs");
-    }
-    if selected_id(base, &scene) != Some(id) {
-        return Err("selection moved");
-    }
-    Ok(entry)
+    check_scene_entry(base, &scene, LANDING, &[Entry::Achievements, Entry::AndCityMenu, Entry::LeonidaMap, Entry::Homestead])
 }
 
 /// The entry that is chosen, for a press that confirms.
@@ -1246,6 +1593,37 @@ mod tests {
         let t = Instant::now();
         assert_eq!(Resume::LetGo.step(true, t), (Look::Ours, Some(Resume::LetGo)));
         assert_eq!(Resume::LetGo.step(false, t), (Look::Ours, None));
+    }
+
+    #[test]
+    fn detects_pause_game_list_above_exit_across_locales() {
+        let pt_br = vec![
+            (1, "Salvar jogo".to_owned()),
+            (2, "Recarregar jogo".to_owned()),
+            (3, "Iniciar novo jogo".to_owned()),
+            (4, "Sair".to_owned()),
+        ];
+        assert_eq!(detect_game_exit_row(&pt_br), Some(3));
+
+        let en_us = vec![
+            (1, "Save Game".to_owned()),
+            (2, "Reload Game".to_owned()),
+            (3, "Start New Game".to_owned()),
+            (4, "Exit Game".to_owned()),
+        ];
+        assert_eq!(detect_game_exit_row(&en_us), Some(3));
+
+        let online_quit = vec![
+            (1, "Join Friends".to_owned()),
+            (2, "Leave GTA Online".to_owned()),
+        ];
+        assert_eq!(detect_game_exit_row(&online_quit), None);
+
+        let landing = vec![
+            (SETTINGS_LABEL, "Settings".to_owned()),
+            (4, "Exit Game".to_owned()),
+        ];
+        assert_eq!(detect_game_exit_row(&landing), None);
     }
 
 }

@@ -2394,7 +2394,7 @@
         "map.teleport.pick": "Click map or list",
         "map.value.gps_follow": "Following player",
         "map.value.gps_free": "Free pan",
-        "achievements.pause_import_entry": "Import saves (VODKA / LMB)",
+        "achievements.pause_import_entry": "Importer sauvegarde",
         "look.import_save.external_source": "Import save ({0})",
         "look.import_save.external_files": "{0} files · backup + achievements",
         "look.import_save.external_again": "Press again to import from {0} (auto backup + achievements) and restart.",

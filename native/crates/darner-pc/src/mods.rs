@@ -229,24 +229,48 @@ fn spawn_homestead_trigger(from_pause: bool) {
         {
             if from_pause {
                 const VK_ESCAPE: u16 = 0x1B;
-                std::thread::sleep(std::time::Duration::from_millis(90));
-                for _ in 0..3 {
-                    if !crate::achievements::pause::is_landing_active() {
+                let still_paused = || darner_input::paused() || crate::achievements::pause::is_landing_active();
+                // Wait briefly for any overlay/confirm transition to settle before backing out of Pause.
+                std::thread::sleep(std::time::Duration::from_millis(80));
+                for attempt in 0..8 {
+                    if !still_paused() {
                         break;
                     }
-                    send_vk_tap(VK_ESCAPE, 65);
+                    let pad_mode = darner_input::last_pad_used().is_some();
+                    if pad_mode || attempt % 2 == 1 {
+                        // In TrueKeys pad mode keyboard ESC is dropped, so pulse B through darner_input.
+                        darner_input::pulse_pause_back();
+                    }
+                    if !pad_mode || attempt % 2 == 1 {
+                        send_vk_tap(VK_ESCAPE, 65);
+                    }
                     for _ in 0..10 {
-                        if !crate::achievements::pause::is_landing_active() {
+                        if !still_paused() {
                             break;
                         }
                         std::thread::sleep(std::time::Duration::from_millis(25));
                     }
                 }
-                std::thread::sleep(std::time::Duration::from_millis(320));
+                // Wait until Rockstar's pause fade-out finishes so Homestead's 60ms pause-state check
+                // and script tick run cleanly in free roam.
+                for _ in 0..24 {
+                    if !still_paused() {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(240));
             } else {
-                std::thread::sleep(std::time::Duration::from_millis(110));
+                // Wait for F1 overlay closing frame, then fire keystroke once free roam regains focus.
+                for _ in 0..12 {
+                    if !crate::panels::open() {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
             }
-            send_vk_tap(vk, 85);
+            send_vk_tap(vk, 95);
         }
         HOMESTEAD_PENDING.store(false, std::sync::atomic::Ordering::Release);
     });
@@ -436,5 +460,12 @@ mod tests {
         let custom = "# homestead settings 2\n100\t100\t6\t6144\t116\n# end\n";
         assert_eq!(super::parse_homestead_vk(custom), 116);
         assert_eq!(super::parse_homestead_vk("bad\n"), 0x48);
+    }
+
+    #[test]
+    fn homestead_hotkey_trigger_is_noop_when_unloaded() {
+        assert!(!super::homestead_loaded());
+        super::trigger_homestead_from_pause();
+        super::trigger_homestead();
     }
 }

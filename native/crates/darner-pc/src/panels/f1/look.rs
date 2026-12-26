@@ -1790,8 +1790,9 @@ fn run_action(s: &mut State, item: Item, armed: bool) {
         Item::SaveQuit => super::tools::save_and_quit(s),
         Item::SaveNow => super::tools::save_now(s),
         Item::Homestead => {
+            let from_pause = s.menu.look.fullscreen;
             menu::close(s);
-            if s.menu.look.fullscreen {
+            if from_pause {
                 crate::mods::trigger_homestead_from_pause();
             } else {
                 crate::mods::trigger_homestead();

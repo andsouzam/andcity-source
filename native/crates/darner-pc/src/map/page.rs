@@ -225,6 +225,7 @@ fn open_inner(return_to_f1: bool) {
     NEEDS_FIT.store(true, Release);
     set_fullscreen(true);
     OPEN.store(true, Release);
+    crate::trainer::set_fullscreen_map_active(true);
     crate::system::window::takes_text(false);
     notify_panels();
 }
@@ -232,6 +233,7 @@ fn open_inner(return_to_f1: bool) {
 /// Closes the fullscreen map; returns `true` if opened from F1 so Panels should reopen F1.
 pub(crate) fn close() -> bool {
     OPEN.store(false, Release);
+    crate::trainer::set_fullscreen_map_active(false);
     let return_to_f1 = RETURN_TO_F1.swap(false, AcqRel);
     set_fullscreen(false);
     {

@@ -557,6 +557,7 @@ impl Panels {
         let another_kind = figures != self.figures || limits != self.limits || rate != self.rate.is_some();
         let figures_due = (figures > 0 || limits || rate) && (another || another_kind || self.next.is_none_or(|next| now >= next));
         let map_open = crate::map::page::is_open();
+        crate::trainer::set_fullscreen_map_active(map_open);
         let was_map = std::mem::replace(&mut self.was_map_open, map_open);
         let returning_from_map = !map_open && was_map;
         if !map_open && self.keys.is_empty() && darner_input::pads_now().buttons == 0 {

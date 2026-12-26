@@ -2390,7 +2390,7 @@
         "map.teleport.pick": "Clique no mapa ou lista",
         "map.value.gps_follow": "Seguindo jogador",
         "map.value.gps_free": "Movimento livre",
-        "achievements.pause_import_entry": "Importar saves (VODKA / LMB)",
+        "achievements.pause_import_entry": "Importar Save",
         "look.import_save.external_source": "Importar save ({0})",
         "look.import_save.external_files": "{0} arquivos · backup + conquistas",
         "look.import_save.external_again": "Pressione de novo para importar de {0} (backup + conquistas) e reiniciar.",

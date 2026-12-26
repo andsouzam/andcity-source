@@ -11,7 +11,7 @@ use crate::joined::{AutoHid, MotorTarget, any_pressed, joined_input, select_host
 use crate::keys::{self, Kept, Keys};
 use crate::chord_gate::Gate;
 use crate::hotkeys::{Hotkeys, OURS};
-use crate::pad::{A, LastInput, MENU, PADS, PadState, fallback, note_input, with_keys};
+use crate::pad::{A, B, LastInput, MENU, PADS, PadState, fallback, note_input, with_keys};
 use crate::pad_bindings::Router;
 use crate::script::Scripted;
 use crate::{Asked, Look, flight, menumouse, mnk, pads, playstation, pointer, rumble, strength};
@@ -89,6 +89,11 @@ pub(crate) fn stirs() -> bool {
 }
 
 static ANSWERS_START: AtomicBool = AtomicBool::new(false);
+static PULSE_BACK_UNTIL: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn pulse_pause_back() {
+    PULSE_BACK_UNTIL.store(clock().saturating_add(90), Relaxed);
+}
 
 pub(crate) fn answer_start_screen(on: bool) {
     ANSWERS_START.store(on, Relaxed);
@@ -311,7 +316,8 @@ pub(crate) fn next() -> Keys {
         None if reader.pad_used || crate::truekeys::on() => PadState::REST,
         None => fallback(keyboard),
     };
-    match crate::first_look((pad.buttons | typed.buttons) & A != 0, all.buttons & A != 0 || !down.is_empty()) {
+    let confirm_key = crate::truekeys::on() && !down.is_empty() && (down.has(0x01) || down.has(0x0D) || down.has(0x20));
+    match crate::first_look((pad.buttons | typed.buttons) & A != 0 || confirm_key, all.buttons & A != 0 || !down.is_empty()) {
         Look::Games => {}
         Look::Ours => {
             // (What is held now is the game's again only once it was let go.)
@@ -326,6 +332,10 @@ pub(crate) fn next() -> Keys {
             ours |= MENU;
             pad.buttons |= MENU;
         }
+    }
+    if !out && clock() < PULSE_BACK_UNTIL.load(Relaxed) {
+        ours |= B;
+        pad.buttons |= B;
     }
     if !pad.pressed() && (!keyboard.is_empty() || typed.pressed()) {
         note_input(LastInput::KeyboardMouse);
