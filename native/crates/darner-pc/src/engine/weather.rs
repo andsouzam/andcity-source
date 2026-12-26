@@ -1092,17 +1092,24 @@ extern "system" fn hook_update_dynamic() {
 // Installation
 // ---------------------------------------------------------------------------
 
-/// Whether `DARNER_WEATHER_FIX` asks for the fixes: opt-in, only when it is `1`.
-///
-/// The fixes patch a module of the title in memory and arm a season sync and a
-/// watchdog of their own, so they stay off until the user asks for them.
+/// Whether dynamic weather progression & seasonal schedule fixes are active:
+/// enabled by default for AndCity unless disabled (`DARNER_WEATHER_FIX=0|off|false`)
+/// or superseded by `Weather = varied` without an explicit `DARNER_WEATHER_FIX=1`.
 fn parse_enabled(value: Option<&str>) -> bool {
-    value.is_some_and(|v| v.trim() == "1")
+    !value.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false"))
 }
 
 pub(super) fn asked() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| parse_enabled(std::env::var("DARNER_WEATHER_FIX").ok().as_deref()))
+    *ON.get_or_init(|| {
+        let env = std::env::var("DARNER_WEATHER_FIX").ok();
+        if let Some(ref val) = env
+            && !val.trim().is_empty()
+        {
+            return parse_enabled(Some(val));
+        }
+        crate::settings::wanted(darner_game::settings::Target::WeatherLook) != Some(2.0)
+    })
 }
 
 /// Atomically places the 1 byte patch + 10 detours; if ANY site fails to patch
@@ -1290,17 +1297,18 @@ pub(super) fn install(base: usize) {
 mod tests {
     use super::{AT, AtomicUsize, Ordering, install_all_atomic, parse_enabled};
 
-    /// The fixes are opt-in: unset, and everything but `1`, leaves the title
-    /// exactly as it is.
+    /// Enabled by default unless explicitly switched off via `0`, `off`, or `false`.
     #[test]
-    fn weather_fix_is_opt_in() {
-        assert!(!parse_enabled(None));
-        assert!(!parse_enabled(Some("")));
-        assert!(!parse_enabled(Some("0")));
-        assert!(!parse_enabled(Some("off")));
-        assert!(!parse_enabled(Some("true")));
+    fn weather_fix_is_default_on_unless_disabled() {
+        assert!(parse_enabled(None));
+        assert!(parse_enabled(Some("")));
         assert!(parse_enabled(Some("1")));
-        assert!(parse_enabled(Some(" 1 ")));
+        assert!(parse_enabled(Some("true")));
+        assert!(!parse_enabled(Some("0")));
+        assert!(!parse_enabled(Some(" 0 ")));
+        assert!(!parse_enabled(Some("off")));
+        assert!(!parse_enabled(Some("OFF")));
+        assert!(!parse_enabled(Some("false")));
     }
 
     /// If any detour fails mid-install, every previously placed patch/detour

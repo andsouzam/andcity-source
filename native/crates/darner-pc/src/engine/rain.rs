@@ -762,8 +762,9 @@ pub(super) fn install(base: usize, weather_hooked: bool) {
             return;
         }
     }
-    let default_on =
-        std::env::var("DARNER_RAIN_FIX").is_ok_and(|v| matches!(v.trim(), "1" | "on" | "true"));
+    let default_on = std::env::var("DARNER_RAIN_FIX")
+        .ok()
+        .is_none_or(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false"));
     let _ = SITE.set(Site {
         base,
         globals: w.globals,

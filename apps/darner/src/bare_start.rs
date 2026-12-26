@@ -41,9 +41,25 @@ pub(crate) fn game() -> Option<PathBuf> {
     find_game(beside.as_deref(), named.as_deref())
 }
 
-/// The title's executable beside the program, else in the folder `DARNER_GAME_DIR` names.
+/// The title's executable beside the program (or inside `game\` / `game\scarlet\` / `scarlet\`),
+/// else in the folder `DARNER_GAME_DIR` names.
 fn find_game(beside: Option<&Path>, named: Option<&Path>) -> Option<PathBuf> {
-    [beside, named].into_iter().flatten().map(|dir| dir.join(GAME)).find(|game| game.is_file())
+    let mut dirs = Vec::new();
+    if let Some(dir) = beside {
+        dirs.push(dir.to_path_buf());
+        dirs.push(dir.join("game"));
+        dirs.push(dir.join("game").join("scarlet"));
+        dirs.push(dir.join("game").join("scarlett"));
+        dirs.push(dir.join("scarlet"));
+        dirs.push(dir.join("scarlett"));
+    }
+    if let Some(dir) = named {
+        dirs.push(dir.to_path_buf());
+        dirs.push(dir.join("game"));
+        dirs.push(dir.join("scarlet"));
+        dirs.push(dir.join("scarlett"));
+    }
+    dirs.into_iter().map(|dir| dir.join(GAME)).find(|game| game.is_file())
 }
 
 /// Whether this process is alone in its console: started by a double click (a console of its
@@ -83,6 +99,13 @@ mod tests {
         assert_eq!(find_game(Some(&beside), Some(&named)), None);
         std::fs::write(named.join(GAME), b"").unwrap();
         assert_eq!(find_game(Some(&beside), Some(&named)), Some(named.join(GAME)));
+        let scarlet = beside.join("game").join("scarlet");
+        std::fs::create_dir_all(&scarlet).unwrap();
+        std::fs::write(scarlet.join(GAME), b"").unwrap();
+        assert_eq!(find_game(Some(&beside), Some(&named)), Some(scarlet.join(GAME)));
+        let in_game = beside.join("game").join(GAME);
+        std::fs::write(&in_game, b"").unwrap();
+        assert_eq!(find_game(Some(&beside), Some(&named)), Some(in_game));
         std::fs::write(beside.join(GAME), b"").unwrap();
         assert_eq!(find_game(Some(&beside), Some(&named)), Some(beside.join(GAME)));
         assert_eq!(find_game(None, None), None);

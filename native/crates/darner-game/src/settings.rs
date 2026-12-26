@@ -198,7 +198,7 @@ impl Target {
             Target::Darkening => Some("custom"),
             Target::Light(of) => Some(of.usual()),
             Target::MipBias => Some("off"),
-            Target::WeatherLook => Some("game"),
+            Target::WeatherLook => Some("rain"),
             Target::DisplayMode => Some("borderless"),
             Target::Hdr => Some("off"),
             Target::DrawScale | Target::CrowdDensity | Target::TrafficDensity | Target::PanelScale => Some("100%"),

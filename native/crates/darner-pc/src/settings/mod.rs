@@ -388,7 +388,7 @@ fn tell(o: &Opt) {
         Target::Light(of) => crate::render::light::set(of, value),
         Target::MipBias => crate::render::samplers::set_bias(value),
         // (Every weather in turn is a change of the engine's code: `engine::weathers`.)
-        Target::WeatherLook => engine::rain::set(value.filter(|&v| v > 0.0).map(|_| true)),
+        Target::WeatherLook => engine::rain::set(value.map(|v| v > 0.0)),
         Target::Upscaler => crate::render::upscaler::ask(value.map(|v| v as u32)),
         Target::UpscalerScale => crate::render::upscaler::ask_part(value),
         Target::DlssPreset => crate::render::dlss::ask_model(value.map(|v| v as u32)),
