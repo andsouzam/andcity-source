@@ -49,10 +49,9 @@ fn the_pacing_row_shows_what_the_variable_makes_the_program_do() {
 
 /// Nothing chosen is DLSS here, and nothing else.
 #[test]
-fn who_generates_frames_is_in_the_simple_view_once_it_was_chosen() {
+fn who_generates_frames_is_in_the_simple_view() {
     use super::look::simple;
-    assert!(simple("frame_generator", true) && !simple("frame_generator", false));
-    assert!(simple("frame_generation", false) && !simple("fsr4_int8", true));
+    assert!(simple("frame_generator") && simple("frame_generation") && !simple("fsr4_int8"));
 }
 
 #[test]
