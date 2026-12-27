@@ -1160,7 +1160,18 @@ pub(crate) fn zoom_at_screen_point(factor: f32, dst_w: u32, dst_h: u32, sx: f32,
     });
 }
 
-/// Returns `(poi_idx, name, kind_name)` if a filtered POI pin sits within `radius_px` of screen `(sx, sy)`.
+#[inline]
+pub(crate) fn pin_hit_radius_px(zoom: f32, k: f32, coarse_crosshair: bool) -> f32 {
+    if coarse_crosshair {
+        11.0 * k
+    } else if zoom >= 2.5 {
+        6.5 * k
+    } else {
+        4.8 * k
+    }
+}
+
+/// Returns `(poi_idx, name, kind_name)` if a visible POI pin sits within `radius_px` of screen `(sx, sy)`.
 pub(crate) fn poi_near_screen_point(
     snap: &MapCanvasData,
     dst_w: u32,
@@ -1171,43 +1182,110 @@ pub(crate) fn poi_near_screen_point(
     radius_px: f32,
 ) -> Option<(usize, String, String)> {
     let ppu = (snap.zoom * k).max(0.4);
-    let [mx, my] = screen_to_map_coords(snap, dst_w, dst_h, k, sx, sy);
-    let r_map = (radius_px * k) / ppu;
-    let r2 = r_map * r_map;
     let cat = catalog();
-    let best = snap
-        .filtered
-        .iter()
-        .filter_map(|&idx| {
-            let p = cat.pois.get(idx)?;
-            let d2 = (p.x - mx).powi(2) + (p.y - my).powi(2);
-            (d2 <= r2).then_some((idx, d2))
+
+    let drawn_best = LAST_METRICS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_ref()
+        .filter(|m| {
+            m.output_at == (0, 0)
+                && (m.center[0] - snap.center[0]).abs() < 0.05
+                && (m.center[1] - snap.center[1]).abs() < 0.05
+                && (m.px_per_unit - ppu).abs() < 0.05
         })
-        .min_by(|a, b| a.1.total_cmp(&b.1))
-        .map(|(idx, _)| idx);
-    let idx = best?;
+        .and_then(|m| {
+            let r2 = (radius_px * m.k).powi(2);
+            m.drawn_pins
+                .iter()
+                .filter_map(|&(poi_idx, px, py)| {
+                    let d2 = (px - sx).powi(2) + (py - sy).powi(2);
+                    (d2 <= r2).then_some((poi_idx, d2))
+                })
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .map(|(idx, _)| idx)
+        });
+
+    let idx = if let Some(hit) = drawn_best {
+        hit
+    } else {
+        let [mx, my] = screen_to_map_coords(snap, dst_w, dst_h, k, sx, sy);
+        let r_map = (radius_px * k) / ppu;
+        let r2 = r_map * r_map;
+        snap.filtered
+            .iter()
+            .filter_map(|&idx| {
+                let p = cat.pois.get(idx)?;
+                let d2 = (p.x - mx).powi(2) + (p.y - my).powi(2);
+                (d2 <= r2).then_some((idx, d2))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(idx, _)| idx)?
+    };
     let p = cat.pois.get(idx)?;
     let name = if snap.pt { p.name_pt.clone() } else { p.name_en.clone() };
     let kind_name = if snap.pt { p.type_pt.clone() } else { p.type_en.clone() };
     Some((idx, name, kind_name))
 }
 
-/// Selects a POI near `[mx, my]` or places a custom pin at `[mx, my]`. Returns `(is_poi, was_already_active)`.
-pub(crate) fn select_or_pin_at_map(mx: f32, my: f32, snap_radius_units: f32) -> (bool, bool) {
-    let cat = catalog();
+/// Selects a visible drawn POI near screen `(sx, sy)` or places a custom pin at the exact
+/// corresponding map coordinate `[mx, my]`. Returns `(is_poi, was_already_active)`.
+pub(crate) fn select_or_pin_at_screen(
+    sx: f32,
+    sy: f32,
+    dst_w: u32,
+    dst_h: u32,
+    coarse_crosshair: bool,
+) -> (bool, bool) {
     let snap = snapshot();
-    let r2 = snap_radius_units * snap_radius_units;
-    let near_poi = snap
-        .filtered
-        .iter()
-        .filter_map(|&idx| {
-            let p = cat.pois.get(idx)?;
-            let d2 = (p.x - mx).powi(2) + (p.y - my).powi(2);
-            (d2 <= r2).then_some((idx, d2))
-        })
-        .min_by(|a, b| a.1.total_cmp(&b.1))
-        .map(|(idx, _)| idx);
+    let k = map_k_for_size(dst_h);
+    let ppu = (snap.zoom * k).max(0.4);
+    let [mx, my] = screen_to_map_coords(&snap, dst_w, dst_h, k, sx, sy);
+    let hit_px = pin_hit_radius_px(snap.zoom, k, coarse_crosshair);
 
+    // Prefer exact hit-testing against actually rendered visible pins so hidden decluttered
+    // POIs never steal clicks or double-click teleports away from the exact clicked coordinate.
+    let drawn_hit = LAST_METRICS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_ref()
+        .filter(|m| {
+            m.output_at == (0, 0)
+                && (m.center[0] - snap.center[0]).abs() < 0.05
+                && (m.center[1] - snap.center[1]).abs() < 0.05
+                && (m.px_per_unit - ppu).abs() < 0.05
+        })
+        .and_then(|m| {
+            let r2 = hit_px * hit_px;
+            m.drawn_pins
+                .iter()
+                .filter_map(|&(poi_idx, px, py)| {
+                    let d2 = (px - sx).powi(2) + (py - sy).powi(2);
+                    (d2 <= r2).then_some((poi_idx, d2))
+                })
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .map(|(idx, _)| idx)
+        });
+
+    let snap_r_units = hit_px / ppu;
+    let near_poi = drawn_hit.or_else(|| {
+        let cat = catalog();
+        let r2 = snap_r_units * snap_r_units;
+        snap.filtered
+            .iter()
+            .filter_map(|&idx| {
+                let p = cat.pois.get(idx)?;
+                let d2 = (p.x - mx).powi(2) + (p.y - my).powi(2);
+                (d2 <= r2).then_some((idx, d2))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(idx, _)| idx)
+    });
+
+    select_poi_or_pin(mx, my, near_poi)
+}
+
+fn select_poi_or_pin(mx: f32, my: f32, near_poi: Option<usize>) -> (bool, bool) {
     with_state(|st| {
         st.follow_player = false;
         if let Some(idx) = near_poi {
@@ -1219,14 +1297,12 @@ pub(crate) fn select_or_pin_at_map(mx: f32, my: f32, snap_radius_units: f32) -> 
             return (true, false);
         }
         let target_pin = [mx.clamp(0.0, 1024.0), my.clamp(0.0, 1024.0)];
-        if let Some([cx, cy]) = st.custom_pin
-            && (cx - target_pin[0]).hypot(cy - target_pin[1]) <= (2.5 / st.zoom.max(0.5)).max(0.45)
-        {
-            return (false, true);
-        }
+        let was_near = st.custom_pin.is_some_and(|[cx, cy]| {
+            (cx - target_pin[0]).hypot(cy - target_pin[1]) <= (2.5 / st.zoom.max(0.5)).max(0.15)
+        });
         st.selected_poi = None;
         st.custom_pin = Some(target_pin);
-        (false, false)
+        (false, was_near)
     })
 }
 
@@ -1330,7 +1406,9 @@ fn canvas_point_from_output(m: &ViewMetrics, (ox, oy): (u32, u32)) -> Option<(f3
 pub(crate) fn on_canvas_click(output_pt: (u32, u32), ctrl_or_dbl: bool) -> Option<String> {
     let m = LAST_METRICS.lock().unwrap_or_else(PoisonError::into_inner).clone()?;
     let (cx, cy) = canvas_point_from_output(&m, output_pt)?;
-    let hit_r2 = (13.0 * m.k).powi(2);
+    let zoom_est = (m.px_per_unit / m.k.max(0.1)).max(0.4);
+    let hit_px = pin_hit_radius_px(zoom_est, m.k, false);
+    let hit_r2 = hit_px * hit_px;
     let best_pin = m
         .drawn_pins
         .iter()
@@ -1956,5 +2034,37 @@ mod tests {
         let u = web_url();
         assert!(u.starts_with(WEB_BASE_URL));
         assert!(u.contains("view="));
+    }
+
+    #[test]
+    fn screen_pin_drops_exact_custom_pin_away_from_drawn_dots_at_any_zoom() {
+        let _g = TEST_GUARD.lock().unwrap_or_else(PoisonError::into_inner);
+        let cat = catalog();
+        // Pick an existing dense POI and zoom in: 25px away from the POI must NOT snap to it
+        // (regression check: previous `.clamp(14.0, 200.0)` floor forced 448m+ snapping at all zooms).
+        let poi = &cat.pois[0];
+        with_state(|st| {
+            st.center = [poi.x, poi.y];
+            st.zoom = 8.0;
+            st.selected_poi = None;
+            st.custom_pin = None;
+        });
+        let mut buf = vec![0u8; 1280 * 720 * 4];
+        let snap = snapshot();
+        rasterize_into(&mut buf, 1280, 720, [0, 0, 1280, 720], (0, 0), map_k_for_size(720), &snap);
+
+        let k = map_k_for_size(720);
+        let m = LAST_METRICS.lock().unwrap().as_ref().unwrap().clone();
+        let (target_sx, target_sy) = (1..=6)
+            .flat_map(|i| [(640.0 + (22.0 + i as f32 * 9.0) * k, 360.0 + 18.0 * k)])
+            .find(|&(sx, sy)| !m.drawn_pins.iter().any(|&(_, px, py)| (px - sx).hypot(py - sy) <= 10.0 * k))
+            .expect("empty spot near POI at 8x zoom");
+        let expected = screen_to_map_coords(&snap, 1280, 720, k, target_sx, target_sy);
+        let (is_poi, _) = select_or_pin_at_screen(target_sx, target_sy, 1280, 720, false);
+        assert!(!is_poi, "click outside visible pin dot should drop exact custom pin, not snap to nearest POI");
+        let after = snapshot();
+        assert_eq!(after.selected_poi, None);
+        let pin = after.custom_pin.expect("custom pin set");
+        assert!((pin[0] - expected[0]).abs() < 1e-2 && (pin[1] - expected[1]).abs() < 1e-2);
     }
 }

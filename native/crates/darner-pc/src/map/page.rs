@@ -12,9 +12,10 @@ use crate::panels::awards::Prompts;
 
 use super::{
     MapCanvasData, Outcome, PoiRowInfo, clear_target, fit_island, focus_poi, fullscreen_summary,
-    map_k_for_size, pan_by_screen_delta, poi_near_screen_point, screen_to_map_coords, search_query,
-    select_or_pin_at_map, set_fullscreen, set_search_query, snapshot, step_category,
-    teleport_to_target, toggle_follow_player, toggle_night, zoom_at_screen_point,
+    map_k_for_size, pan_by_screen_delta, pin_hit_radius_px, poi_near_screen_point,
+    screen_to_map_coords, search_query, select_or_pin_at_screen, set_fullscreen, set_search_query,
+    snapshot, step_category, teleport_to_target, toggle_follow_player, toggle_night,
+    zoom_at_screen_point,
 };
 
 pub(crate) const LIST_ROWS: usize = 9;
@@ -110,6 +111,8 @@ struct PageState {
     hit_boxes: Vec<HitBox>,
     drag_start: Option<[f32; 2]>,
     drag_moved: bool,
+    last_click: Option<(Instant, [f32; 2])>,
+    last_row_click: Option<(Instant, usize)>,
     picture: [u32; 2],
     banner: Option<(String, Instant)>,
     rev: u64,
@@ -129,6 +132,8 @@ impl PageState {
             hit_boxes: Vec::new(),
             drag_start: None,
             drag_moved: false,
+            last_click: None,
+            last_row_click: None,
             picture: [1920, 1080],
             banner: None,
             rev: 0,
@@ -216,6 +221,8 @@ fn open_inner(return_to_f1: bool) {
         p.scroll = 0;
         p.drag_start = None;
         p.drag_moved = false;
+        p.last_click = None;
+        p.last_row_click = None;
         p.opened = Some(Instant::now());
         p.closing_until = None;
         p.banner = None;
@@ -242,6 +249,8 @@ pub(crate) fn close() -> bool {
         p.focus = UiFocus::Map;
         p.drag_start = None;
         p.drag_moved = false;
+        p.last_click = None;
+        p.last_row_click = None;
         p.hover = None;
         p.closing_until = if return_to_f1 { None } else { Some(Instant::now() + CLOSE_GUARD) };
         p.rev = p.rev.wrapping_add(1);
@@ -366,7 +375,8 @@ pub(crate) fn shown() -> Option<MapPageView> {
     let k = map_k_for_size(pic[1]);
     let [cx, cy] = [pic[0] as f32 * 0.5, pic[1] as f32 * 0.5];
     let crosshair_map = screen_to_map_coords(&snap, pic[0], pic[1], k, cx, cy);
-    let crosshair_poi = poi_near_screen_point(&snap, pic[0], pic[1], k, cx, cy, 26.0);
+    let crosshair_r = pin_hit_radius_px(snap.zoom, k, true);
+    let crosshair_poi = poi_near_screen_point(&snap, pic[0], pic[1], k, cx, cy, crosshair_r);
 
     Some(MapPageView {
         pt: snap.pt,
@@ -560,11 +570,13 @@ fn confirm_at_crosshair_or_focus(p: &mut PageState) {
             let snap = snapshot();
             let k = map_k_for_size(pic[1]);
             let [mx, my] = screen_to_map_coords(&snap, pic[0], pic[1], k, cx, cy);
-            let near_poi = poi_near_screen_point(&snap, pic[0], pic[1], k, cx, cy, 26.0);
+            let crosshair_r = pin_hit_radius_px(snap.zoom, k, true);
+            let near_poi = poi_near_screen_point(&snap, pic[0], pic[1], k, cx, cy, crosshair_r);
             let same_poi = near_poi.as_ref().is_some_and(|(idx, _, _)| snap.selected_poi == Some(*idx));
             let near_custom = snap.custom_pin.is_some_and(|[px, py]| {
                 let d2 = (px - mx).powi(2) + (py - my).powi(2);
-                let thresh = (22.0 / snap.zoom.max(0.4)).max(12.0);
+                let ppu = (snap.zoom * k).max(0.4);
+                let thresh = (crosshair_r / ppu).min(12.0);
                 d2 <= thresh * thresh
             });
 
@@ -573,8 +585,7 @@ fn confirm_at_crosshair_or_focus(p: &mut PageState) {
                 return;
             }
 
-            let snap_r = (26.0 / snap.zoom.max(0.4)).clamp(16.0, 220.0);
-            let (selected_poi, _) = select_or_pin_at_map(mx, my, snap_r);
+            let (selected_poi, _) = select_or_pin_at_screen(cx, cy, pic[0], pic[1], true);
             let after = snapshot();
             sync_scroll_to_selection(p, &after);
             let hint = if after.pt {
@@ -1012,12 +1023,21 @@ pub(crate) fn on_pointer(out_x: u32, out_y: u32, kind: PointerKind) {
                     p.scroll = 0;
                 }
                 Some(HitAction::PoiRow(vis_idx)) => {
+                    let now = Instant::now();
+                    let row_dbl = p
+                        .last_row_click
+                        .is_some_and(|(t, prev_idx)| prev_idx == vis_idx && now.duration_since(t) <= Duration::from_millis(400));
+                    p.last_row_click = if row_dbl { None } else { Some((now, vis_idx)) };
+                    p.last_click = None;
                     let snap = snapshot();
                     let (_, _, rows, _, _, _) = fullscreen_summary(&snap, p.scroll, LIST_ROWS);
                     if let Some(row) = rows.get(vis_idx) {
                         let pic = p.picture;
                         let sidebar = sidebar_width_px(pic, p.panel_open);
                         focus_poi(row.poi_idx, pic[0], pic[1], sidebar);
+                        if row_dbl {
+                            execute_teleport(&mut p);
+                        }
                     }
                 }
                 Some(HitAction::Teleport) => execute_teleport(&mut p),
@@ -1046,16 +1066,21 @@ pub(crate) fn on_pointer(out_x: u32, out_y: u32, kind: PointerKind) {
             p.drag_moved = false;
             if had_start && !was_drag {
                 let pic = p.picture;
-                drop(p);
-                let snap = snapshot();
                 let k = map_k_for_size(pic[1]);
-                let [mx, my] = screen_to_map_coords(&snap, pic[0], pic[1], k, fx, fy);
-                let snap_r = (22.0 / snap.zoom.max(0.4)).clamp(14.0, 200.0);
-                let _ = select_or_pin_at_map(mx, my, snap_r);
+                let now = Instant::now();
+                let dbl_tol = 10.0 * k;
+                let timed_dbl = p.last_click.is_some_and(|(t, prev_pt)| {
+                    now.duration_since(t) <= Duration::from_millis(480)
+                        && (prev_pt[0] - fx).abs() <= dbl_tol
+                        && (prev_pt[1] - fy).abs() <= dbl_tol
+                });
+                p.last_click = if timed_dbl { None } else { Some((now, [fx, fy])) };
+                drop(p);
+                let _ = select_or_pin_at_screen(fx, fy, pic[0], pic[1], false);
                 let mut p = page();
                 let after = snapshot();
                 sync_scroll_to_selection(&mut p, &after);
-                if ctrl {
+                if ctrl || timed_dbl {
                     execute_teleport(&mut p);
                 }
                 p.rev = p.rev.wrapping_add(1);
@@ -1063,7 +1088,9 @@ pub(crate) fn on_pointer(out_x: u32, out_y: u32, kind: PointerKind) {
             }
         }
         PointerKind::DblClick => {
-            let p = page();
+            let mut p = page();
+            p.last_click = None;
+            p.last_row_click = None;
             let hit = hit_at(&p.hit_boxes, fx, fy);
             let pic = p.picture;
             match hit {
@@ -1074,18 +1101,13 @@ pub(crate) fn on_pointer(out_x: u32, out_y: u32, kind: PointerKind) {
                     if let Some(row) = rows.get(vis_idx) {
                         focus_poi(row.poi_idx, pic[0], pic[1], sidebar);
                     }
-                    let mut p = p;
                     execute_teleport(&mut p);
                     p.rev = p.rev.wrapping_add(1);
                     notify_panels();
                 }
                 None => {
                     drop(p);
-                    let snap = snapshot();
-                    let k = map_k_for_size(pic[1]);
-                    let [mx, my] = screen_to_map_coords(&snap, pic[0], pic[1], k, fx, fy);
-                    let snap_r = (22.0 / snap.zoom.max(0.4)).clamp(14.0, 200.0);
-                    let _ = select_or_pin_at_map(mx, my, snap_r);
+                    let _ = select_or_pin_at_screen(fx, fy, pic[0], pic[1], false);
                     let mut p = page();
                     execute_teleport(&mut p);
                     p.rev = p.rev.wrapping_add(1);
@@ -1185,6 +1207,47 @@ mod tests {
         set_search_query("");
         on_key(0x1B, false);
         assert!(!is_typing());
+        let _ = close();
+    }
+
+    #[test]
+    fn double_click_via_two_ups_or_dblclk_places_exact_pin_away_from_pois() {
+        let _g = TEST_OPEN_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+        let _mg = crate::map::TEST_GUARD.lock().unwrap_or_else(PoisonError::into_inner);
+        open_from_pause();
+        prepare_for_paint([1920, 1080]);
+        let mut p = page();
+        p.panel_open = false;
+        p.hit_boxes.clear();
+        drop(p);
+        crate::map::zoom_at_screen_point(6.0, 1920, 1080, 960.0, 540.0);
+        // Simulate fast two-click double-click (without OS WM_LBUTTONDBLCLK) at ocean spot well away from POIs.
+        on_pointer(1500, 820, PointerKind::Down { ctrl: false });
+        on_pointer(1500, 820, PointerKind::Up { ctrl: false });
+        on_pointer(1502, 821, PointerKind::Down { ctrl: false });
+        on_pointer(1502, 821, PointerKind::Up { ctrl: false });
+
+        let snap = snapshot();
+        let k = map_k_for_size(1080);
+        let expected = screen_to_map_coords(&snap, 1920, 1080, k, 1502.0, 821.0);
+        assert_eq!(snap.selected_poi, None, "expected exact pin, not POI");
+        let pin = snap.custom_pin.expect("custom pin placed by double-click");
+        assert!(
+            (pin[0] - expected[0]).abs() < 0.05 && (pin[1] - expected[1]).abs() < 0.05,
+            "pin={pin:?} expected={expected:?}"
+        );
+        assert!(page().last_click.is_none());
+
+        // Also verify OS WM_LBUTTONDBLCLK path places exact pin cleanly.
+        on_pointer(1560, 840, PointerKind::DblClick);
+        let snap2 = snapshot();
+        let expected2 = screen_to_map_coords(&snap2, 1920, 1080, k, 1560.0, 840.0);
+        let pin2 = snap2.custom_pin.expect("custom pin placed by DblClick");
+        assert!(
+            (pin2[0] - expected2[0]).abs() < 0.05 && (pin2[1] - expected2[1]).abs() < 0.05,
+            "pin2={pin2:?} expected2={expected2:?}"
+        );
+
         let _ = close();
     }
 }

@@ -1529,6 +1529,10 @@ fn preview_map_telemetry_xy(gx: f32, gy: f32) {
         None => MapTelemetry { player: [gx, gy, 0.0, 0.0], waypoint: None },
     };
     *tel = Some(next);
+    drop(tel);
+    if crate::map::page::is_open() {
+        crate::panels::page_changed();
+    }
 }
 
 pub(crate) fn request_map_teleport(gx: f32, gy: f32) -> &'static str {
@@ -1543,9 +1547,7 @@ pub(crate) fn request_map_teleport(gx: f32, gy: f32) -> &'static str {
     }
     *MAP_TELEPORT.lock().unwrap_or_else(|e| e.into_inner()) = Some([gx, gy]);
     MAP_POLL_NOW.store(true, Ordering::Relaxed);
-    if !LANDING_IN_PROGRESS.load(Ordering::Relaxed) {
-        preview_map_telemetry_xy(gx, gy);
-    }
+    preview_map_telemetry_xy(gx, gy);
     "trainer.done.teleporting"
 }
 
@@ -1672,6 +1674,7 @@ pub(crate) fn tick() {
         landing_step(&mut t, now);
         if map_poll
             && t.landing.is_none()
+            && MAP_TELEPORT.lock().unwrap_or_else(|e| e.into_inner()).is_none()
             && t.map_poll_at.is_none_or(|at| now.duration_since(at) >= Duration::from_millis(120))
         {
             t.map_poll_at = Some(now);
@@ -1986,15 +1989,29 @@ fn waypoint_is_new(seen: Option<[f32; 2]>, now: Option<[f32; 2]>) -> bool {
     }
 }
 
-/// Starts a teleport to (x, y) that waits for the ground there to load.
+/// Starts or retargets a teleport to (x, y) that waits for the ground there to load.
 fn start_landing(t: &mut Thread, c: &Ctx, x: f32, y: f32) -> &'static str {
-    if t.landing.is_some() {
-        return "trainer.done.still_teleporting";
+    let now = Instant::now();
+    if let Some(l) = t.landing.as_mut() {
+        let e = c.carried();
+        l.e = e;
+        l.car = c.veh.is_some();
+        l.x = x;
+        l.y = y;
+        l.started = now;
+        l.step = 0;
+        l.step_at = now;
+        l.ground = None;
+        ent(N::FreezeEntityPosition, e, &[1]);
+        put(e, [x, y, LANDING_STEPS[0].0]);
+        let heading = ent(N::GetEntityRotation, e, &[2]).map_or(0.0, |r| to_v3(&r)[2]);
+        store_map_telemetry([x, y, l.home[2]], heading);
+        LANDING_IN_PROGRESS.store(true, Ordering::Relaxed);
+        return "trainer.done.teleporting";
     }
     let e = c.carried();
     let Some(home) = ent(N::GetEntityCoords, e, &[0]).map(|r| to_v3(&r)) else { return "trainer.done.not_done" };
     t.back = Some(home);
-    let now = Instant::now();
     ent(N::FreezeEntityPosition, e, &[1]);
     put(e, [x, y, LANDING_STEPS[0].0]);
     let heading = ent(N::GetEntityRotation, e, &[2]).map_or(0.0, |r| to_v3(&r)[2]);

@@ -2129,7 +2129,7 @@ pub(super) fn mouse(s: &mut State) -> bool {
             let now = std::time::Instant::now();
             let mut prev = LAST_MAP_CLICK.lock().unwrap_or_else(|e| e.into_inner());
             let dbl = prev.is_some_and(|(t, p)| {
-                now.duration_since(t) <= std::time::Duration::from_millis(380)
+                now.duration_since(t) <= std::time::Duration::from_millis(480)
                     && (p.0 as i32 - out_pt.0 as i32).abs() <= 10
                     && (p.1 as i32 - out_pt.1 as i32).abs() <= 10
             });
