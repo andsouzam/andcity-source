@@ -143,16 +143,17 @@ fn cores() -> Vec<String> {
 
 /// Gets the driver's part ready. `models`: folders with `nvngx_dlss.dll`. An error says why DLSS is not to be had.
 pub(super) fn prepare(device: &ID3D12Device, models: &[std::path::PathBuf]) -> Result<String, String> {
-    use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LOAD_WITH_ALTERED_SEARCH_PATH, LoadLibraryExW};
+    use windows_sys::Win32::System::LibraryLoader::{LOAD_WITH_ALTERED_SEARCH_PATH, LoadLibraryExW};
     // SAFETY: texts with an end; the driver's own library.
     let found = cores().into_iter().find_map(|path| {
         let library = unsafe { LoadLibraryExW(wide(&path).as_ptr(), std::ptr::null_mut(), LOAD_WITH_ALTERED_SEARCH_PATH) };
         (!library.is_null()).then_some((library, path))
     });
     let (library, path) = found.ok_or("the driver has no part for it")?;
+    let lookup = super::streamline::lookup();
     let export = |name: &CStr| {
         // SAFETY: a library that stays, a text with an end.
-        unsafe { GetProcAddress(library, name.as_ptr().cast()) }.map(|f| f as usize).ok_or_else(|| format!("the driver's part has no {}", name.to_string_lossy()))
+        unsafe { lookup(library, name.as_ptr().cast()) }.map(|f| f as usize).ok_or_else(|| format!("the driver's part has no {}", name.to_string_lossy()))
     };
     // SAFETY: the exports by their header.
     let (init, able, ngx) = unsafe {

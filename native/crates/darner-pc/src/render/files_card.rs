@@ -51,6 +51,11 @@ const CHUNKS_KEPT: usize = 2;
 /// Bytes of rows the card gets in one go, and textures.
 const AT_ONCE: u64 = 16 << 20;
 const MANY: usize = 256;
+/// Bytes of rows the card gets in one frame for textures that are shown already and become finer (`PACE_BUDGET_MB` in
+/// `darner_gpu::mips`). However many of them the engine asks for in a frame (`max_tex_upgrades_per_frame`), they do not all come in one.
+const FINER_A_FRAME: u64 = 48 << 20;
+/// When none begins for so long, as while the game loads, the next frame is taken to have begun.
+const FRAME_MOST: Duration = Duration::from_millis(250);
 /// So many lists are on their way at most; what comes meanwhile goes into the next one together. (Some drivers are through with no more than about 200
 /// lists a second, however little is in them: with one for each texture thousands wait there, and textures come many seconds late.)
 const FLYING: usize = 3;
@@ -452,6 +457,8 @@ pub(super) struct Card {
     left: AtomicI64,
     room: Mutex<Room>,
     jobs: Mutex<Jobs>,
+    frames: AtomicU64,
+    hurried: Mutex<Vec<u64>>,
     /// How many stand still for a texture just now.
     waited: AtomicU32,
     /// Set when there is something to do; set when the card has come so far.
@@ -493,7 +500,9 @@ impl Card {
                 left: AtomicI64::new(i64::MAX),
                 room: Mutex::default(),
                 jobs: Mutex::default(),
-            waited: AtomicU32::new(0),
+                frames: AtomicU64::new(0),
+                hurried: Mutex::default(),
+                waited: AtomicU32::new(0),
                 woken: [Event::new()?, Event::new()?],
                 adapter,
                 failures: Mutex::default(),
@@ -834,17 +843,42 @@ impl Card {
         Waits(&self.waited)
     }
 
-    /// Jobs for one list. (Those somebody stands still for have one of their own: it is short.)
-    fn next(&self) -> Vec<Job> {
+    /// Jobs for one list. (Those somebody stands still for have one of their own: it is short; others follow `pace`.)
+    fn next(&self, pace: &mut Pace) -> Vec<Job> {
         let mut jobs = lock(&self.jobs);
-        let Jobs { first, rest } = &mut *jobs;
-        let jobs = if first.is_empty() { rest } else { first };
-        let (mut n, mut bytes) = (0, 0);
-        while n < jobs.len().min(MANY) && bytes < AT_ONCE {
-            bytes += jobs[n].uploads.iter().map(|u| u.bytes).sum::<u64>();
-            n += 1;
+        if !jobs.first.is_empty() {
+            let (mut n, mut bytes) = (0, 0);
+            while n < jobs.first.len().min(MANY) && bytes < AT_ONCE {
+                bytes += jobs.first[n].uploads.iter().map(|u| u.bytes).sum::<u64>();
+                n += 1;
+            }
+            return jobs.first.drain(..n).collect();
         }
-        jobs.drain(..n).collect()
+        if jobs.rest.is_empty() {
+            return Vec::new();
+        }
+        pace.turn(self.frames.load(Relaxed), Instant::now());
+        pace.hurried.clone_from(&lock(&self.hurried));
+        let goes = pace.picks(jobs.rest.iter().map(|j| (j.handle, j.kept.is_some(), j.uploads.iter().map(|u| u.bytes).sum::<u64>())));
+        let (go, wait): (Vec<_>, Vec<_>) = jobs.rest.drain(..).zip(goes).partition(|(_, goes)| *goes);
+        jobs.rest.extend(wait.into_iter().map(|(j, _)| j));
+        go.into_iter().map(|(j, _)| j).collect()
+    }
+
+    /// A frame begins: it has bytes for finer levels again, and whatever waits for them goes.
+    pub(super) fn begins(&self) {
+        self.frames.fetch_add(1, Relaxed);
+        if !lock(&self.jobs).none() {
+            self.wake();
+        }
+    }
+
+    /// Somebody waits for what a handle is to show: until what this gives back goes, nothing of the handle's is held for a later frame, which may begin
+    /// only once the wait is over.
+    pub(super) fn hurry(&self, handle: u64) -> Hurry<'_> {
+        lock(&self.hurried).push(handle);
+        self.wake();
+        Hurry(self, handle)
     }
 
     /// Sends a closed list, and says which value the fence has when it is done.
@@ -1014,9 +1048,62 @@ fn fill(card: &Card, list: &ID3D12GraphicsCommandList7, jobs: &[Job], held: &mut
     }
 }
 
+/// See [`Card::hurry`].
+pub(super) struct Hurry<'a>(&'a Card, u64);
+
+impl Drop for Hurry<'_> {
+    fn drop(&mut self) {
+        let mut all = lock(&self.0.hurried);
+        if let Some(at) = all.iter().position(|&h| h == self.1) {
+            all.swap_remove(at);
+        }
+    }
+}
+
+/// How many of a frame's bytes for finer levels are spent ([`FINER_A_FRAME`]).
+#[derive(Default)]
+struct Pace {
+    frame: u64,
+    since: Option<Instant>,
+    spent: u64,
+    /// Handles nothing is held of ([`Card::hurry`]).
+    hurried: Vec<u64>,
+}
+
+impl Pace {
+    /// Everything may be spent again once another frame began, or none did for a while.
+    fn turn(&mut self, frame: u64, now: Instant) {
+        if self.frame != frame || self.since.is_none_or(|t| now.duration_since(t) >= FRAME_MOST) {
+            (self.frame, self.since, self.spent) = (frame, Some(now), 0);
+        }
+    }
+
+    /// Which of the waiting jobs go in one list; of each its handle, whether it makes a texture finer that is shown already, and its bytes. One that
+    /// shows a texture for the first time always goes. Of the finer ones as many go as the frame has bytes for, and one at least; the others wait, and
+    /// with them what was asked for later for the same handles. What somebody waits for is not held ([`Card::hurry`]).
+    fn picks(&mut self, jobs: impl Iterator<Item = (u64, bool, u64)>) -> Vec<bool> {
+        let (mut waiting, mut list, mut count) = (Vec::new(), 0, 0);
+        jobs.map(|(handle, finer, bytes)| {
+            if count >= MANY || list >= AT_ONCE || waiting.contains(&handle) {
+                return false;
+            }
+            if finer && bytes > 0 && self.spent > 0 && self.spent + bytes > FINER_A_FRAME && !self.hurried.contains(&handle) {
+                waiting.push(handle);
+                return false;
+            }
+            self.spent += if finer { bytes } else { 0 };
+            list += bytes;
+            count += 1;
+            true
+        })
+        .collect()
+    }
+}
+
 /// The thread that sends textures to the card and says when they are there.
 #[derive(Default)]
 pub(super) struct Worker {
+    pace: Pace,
     flights: VecDeque<Flight>,
     idle: Vec<Recorded>,
     tidied: Option<Instant>,
@@ -1029,7 +1116,7 @@ impl Worker {
         // SAFETY: a plain query.
         self.land(card, unsafe { card.fence.GetCompletedValue() }, done);
         while self.flights.len() < FLYING + usize::from(!lock(&card.jobs).first.is_empty()) {
-            let jobs = card.next();
+            let jobs = card.next(&mut self.pace);
             if jobs.is_empty() {
                 break;
             }
@@ -1631,5 +1718,55 @@ mod tests {
         }
         assert_eq!(card.memory().0, before_all, "reused allocations should fit in retained heaps: {}", card.line());
         assert_eq!((gpu.complaints(), card.counts.failed.load(Relaxed)), (Vec::new(), 0));
+    }
+
+    #[test]
+    fn finer_levels_pace_within_a_frame_and_keep_order() {
+        let (now, mut pace, mut sent) = (Instant::now(), Pace::default(), Vec::new());
+        let mut waiting: Vec<(u64, bool, u64)> = (0..20).map(|n| (n, true, 16 << 20)).collect();
+        while !waiting.is_empty() {
+            pace.turn(sent.len() as u64 + 1, now);
+            let mut batch = 0;
+            loop {
+                let goes = pace.picks(waiting.iter().copied());
+                let taken = goes.iter().filter(|&&g| g).count();
+                if taken == 0 {
+                    break;
+                }
+                batch += taken * 16;
+                let mut goes = goes.into_iter();
+                waiting.retain(|_| goes.next() == Some(false));
+            }
+            sent.push(batch);
+        }
+        assert_eq!(sent, [48, 48, 48, 48, 48, 48, 32]);
+    }
+
+    #[test]
+    fn what_shows_a_texture_first_does_not_wait_and_each_handle_keeps_its_order() {
+        let mut pace = Pace::default();
+        pace.turn(1, Instant::now());
+        assert_eq!(pace.picks([(1, true, 48 << 20)].into_iter()), [true]);
+        let jobs = [(3, true, 1 << 20), (4, false, 8 << 20), (3, false, 1 << 20), (5, true, 0)];
+        assert_eq!(pace.picks(jobs.into_iter()), [false, true, false, true]);
+    }
+
+    #[test]
+    fn a_frame_or_a_while_without_one_brings_new_bytes() {
+        let (now, mut pace) = (Instant::now(), Pace::default());
+        let mut goes = |frame, at| {
+            pace.turn(frame, at);
+            pace.picks([(1, true, FINER_A_FRAME)].into_iter()) == [true]
+        };
+        assert!(goes(1, now) && !goes(1, now + FRAME_MOST / 2));
+        assert!(goes(2, now + FRAME_MOST / 2) && !goes(2, now + FRAME_MOST));
+        assert!(goes(2, now + FRAME_MOST / 2 + FRAME_MOST));
+    }
+
+    #[test]
+    fn what_somebody_waits_for_is_not_held() {
+        let mut pace = Pace { spent: FINER_A_FRAME, hurried: vec![2], ..Pace::default() };
+        let jobs = [(1, true, 8 << 20), (2, true, 8 << 20), (2, true, 1 << 20), (3, true, 1 << 20)];
+        assert_eq!(pace.picks(jobs.into_iter()), [false, true, true, false]);
     }
 }

@@ -5,7 +5,7 @@
 //! stands for all of them. It ticks once in the length of a frame, counted from its start, so that being late once does not add up; and an event
 //! happens once a tick, so no two waits for the same one end on one tick.
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 /// What a wait of the engine's is for: that one counts its frames.
@@ -26,6 +26,35 @@ const LOOK: Duration = Duration::from_millis(8);
 /// film say, it never asked for another length in the logs of 1,488 starts.
 fn length(asked: Duration, cap: Option<u32>) -> Duration {
     cap.filter(|&c| c > 0).map_or(asked, |c| Duration::from_secs(1) / c)
+}
+
+// LMB v0.9.0 larp-gpu/frame.rs and overlay/ingame.rs (GPL-3.0-or-later).
+fn parse_loading_cap(raw: Option<&str>) -> Duration {
+    match raw.and_then(|s| s.trim().parse::<u32>().ok()) {
+        Some(0) => Duration::ZERO,
+        Some(fps @ 1..=1000) => Duration::from_micros(u64::from((1_000_000 + fps / 2) / fps)),
+        _ => SIXTIETH,
+    }
+}
+
+fn benchmark(key: &str) -> bool {
+    matches!(key, "DARNER_INPUT_SCRIPT" | "DARNER_BENCH_CSV") || (key.starts_with("DARNER_BENCH_") && key != "DARNER_BENCH_ROUTE")
+}
+
+fn loading_cap() -> Duration {
+    static CAP: OnceLock<Duration> = OnceLock::new();
+    let cap = *CAP.get_or_init(|| {
+        if std::env::vars_os().any(|(key, _)| key.to_str().is_some_and(benchmark)) {
+            return Duration::ZERO;
+        }
+        let raw = std::env::var("DARNER_LOADING_FPS").or_else(|_| std::env::var("LARP_LOADING_FPS")).ok();
+        parse_loading_cap(raw.as_deref())
+    });
+    if !cap.is_zero() && darner_input::on_loading_screen() { cap } else { Duration::ZERO }
+}
+
+fn scheduled(frame: Duration, loading: Duration) -> Duration {
+    frame.max(loading)
 }
 
 struct Clock {
@@ -83,7 +112,7 @@ impl Pace {
     /// The engine wants frames of so many microseconds (0: as it likes).
     pub(super) fn set(&self, microseconds: u32) {
         let asked = if microseconds == 0 { SIXTIETH } else { Duration::from_micros(microseconds.into()) };
-        let every = length(asked, (self.cap)());
+        let every = length(asked, (self.cap)()).max(loading_cap());
         {
             let mut c = self.clock();
             c.asked = asked;
@@ -96,11 +125,12 @@ impl Pace {
     pub(super) fn wait(&self, event: u32, milliseconds: u32, how: u32) -> (bool, Option<u64>) {
         let place = (event as usize).min(2);
         let limit = Duration::from_millis(milliseconds.into());
+        let loading = loading_cap();
         let (tick, left, every) = {
             let mut c = self.clock();
             let now = Instant::now();
             // (The player may have changed it.)
-            let every = length(c.asked, (self.cap)());
+            let every = scheduled(length(c.asked, (self.cap)()), loading);
             if every != c.every {
                 c.set(every, now);
             }
@@ -109,9 +139,14 @@ impl Pace {
         };
         let came = left <= limit;
         let slept = left.min(limit);
-        sleep(slept);
-        if !slept.is_zero() {
-            super::fgpace::note_frame_wait(slept.as_micros() as u64);
+        if loading.is_zero() {
+            sleep(slept);
+            if !slept.is_zero() {
+                super::fgpace::note_frame_wait(slept.as_micros() as u64);
+            }
+        } else if !slept.is_zero() {
+            // Leave the CPU to the loading threads instead of spinning.
+            std::thread::sleep(slept);
         }
         if came {
             let mut c = self.clock();
@@ -218,5 +253,28 @@ mod tests {
         assert_eq!(BEGAN.load(Relaxed), 10);
         // And one that waits for it.
         assert_eq!(p.wait(FRAME, u32::MAX, 0), (true, Some(11)));
+    }
+
+    #[test]
+    fn loading_screen_fps_defaults_to_sixty_and_accepts_zero_or_valid_overrides() {
+        for raw in [None, Some("bogus"), Some("1001")] {
+            assert_eq!(parse_loading_cap(raw), Duration::from_micros(16_667));
+        }
+        assert_eq!(parse_loading_cap(Some("0")), Duration::ZERO);
+        assert_eq!(parse_loading_cap(Some(" 120 ")), Duration::from_micros(8_333));
+        assert_eq!(parse_loading_cap(Some("1")), Duration::from_secs(1));
+        assert_eq!(parse_loading_cap(Some("1000")), Duration::from_millis(1));
+        for key in ["DARNER_INPUT_SCRIPT", "DARNER_BENCH_CSV", "DARNER_BENCH_SECONDS"] {
+            assert!(benchmark(key));
+        }
+        assert!(!benchmark("DARNER_BENCH_ROUTE"));
+    }
+
+    #[test]
+    fn loading_survives_screen_cap_and_gameplay_resumes_at_once() {
+        let gameplay = Duration::from_micros(4_167);
+        assert_eq!(scheduled(gameplay, SIXTIETH), SIXTIETH);
+        assert_eq!(scheduled(Duration::from_millis(33), SIXTIETH), Duration::from_millis(33));
+        assert_eq!(scheduled(gameplay, Duration::ZERO), gameplay);
     }
 }

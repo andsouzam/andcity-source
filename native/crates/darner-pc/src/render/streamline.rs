@@ -545,6 +545,67 @@ fn load(file: &Path) -> Result<Sl, String> {
     })
 }
 
+pub(super) type GetProcAddressFn = unsafe extern "system" fn(windows_sys::Win32::Foundation::HMODULE, *const u8) -> windows_sys::Win32::Foundation::FARPROC;
+
+// MFG Unlocker Dynamic hooks the main program's GetProcAddress, not the DLL's.
+// Use the existing reader of the original imports. The replacement import
+// directory in .pcdata can lie above a classic mod's reduced SizeOfImage.
+fn loader_slot(imports: &[darner_pe::ImportModule], size: u32) -> Option<u32> {
+    imports
+        .iter()
+        .filter(|module| {
+            let dll = module.dll.to_ascii_lowercase();
+            dll == "kernel32.dll" || dll.starts_with("api-ms-win-core-libraryloader-")
+        })
+        .flat_map(|module| &module.entries)
+        .find_map(|entry| {
+            let darner_pe::ImportSymbol::Name { name, .. } = &entry.symbol else { return None };
+            let slot = entry.iat_slot_rva;
+            (name == "GetProcAddress" && slot != 0 && slot.checked_add(size_of::<usize>() as u32)? <= size).then_some(slot)
+        })
+}
+
+fn main_exe_get_proc_address() -> Option<GetProcAddressFn> {
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::System::Memory::{
+        MEM_COMMIT, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE, PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE, PAGE_EXECUTE_WRITECOPY, PAGE_GUARD, VirtualQuery,
+    };
+    let info = crate::system::program::own()?.info;
+    let slot = loader_slot(&info.imports, info.size_of_image)?;
+    // SAFETY: the main module stays mapped. Its original import slots are filled in place by Windows.
+    let base = unsafe { GetModuleHandleW(std::ptr::null()) } as usize;
+    if base == 0 {
+        return None;
+    }
+    // SAFETY: verified within size_of_image of the mapped module.
+    let target = unsafe { ((base + slot as usize) as *const usize).read_unaligned() };
+    let mut page = MEMORY_BASIC_INFORMATION::default();
+    // SAFETY: VirtualQuery only inspects the address. Never call an unbound or non-executable slot.
+    let queried = unsafe { VirtualQuery(target as *const c_void, &mut page, size_of::<MEMORY_BASIC_INFORMATION>()) };
+    if queried == 0
+        || page.State != MEM_COMMIT
+        || page.Protect & PAGE_GUARD != 0
+        || !matches!(page.Protect & 0xff, PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)
+    {
+        return None;
+    }
+    // SAFETY: this loader export and any replacement installed by the mod use the GetProcAddress ABI.
+    Some(unsafe { std::mem::transmute::<usize, GetProcAddressFn>(target) })
+}
+
+/// How the driver's own libraries (NGX, NVAPI) are looked through: past the unlocker's hook if a player has one, which is in the main program's import
+/// slot, and directly otherwise. Without it an unlocker does not see the models that are asked for. (From Ememas07/tequila #74, GPL-3.0-or-later.)
+pub(super) fn lookup() -> GetProcAddressFn {
+    use windows_sys::Win32::System::LibraryLoader::GetProcAddress;
+    static ON: OnceLock<bool> = OnceLock::new();
+    let enabled = *ON.get_or_init(|| {
+        !std::env::var("DARNER_STREAMLINE_IAT")
+            .is_ok_and(|v| ["0", "off", "false", "no"].iter().any(|o| v.trim().eq_ignore_ascii_case(o)))
+    });
+    let hooked = (crate::mods::unlocker_loaded() && enabled).then(main_exe_get_proc_address).flatten();
+    hooked.unwrap_or(GetProcAddress)
+}
+
 /// What it says goes into the log, so much of it.
 /// What Streamline says when it has waited half a second for the card's work on its pictures and goes on without. The window stands still as long.
 const GAVE_UP_WAITING: &str = "Wait on gpu fence timed out";

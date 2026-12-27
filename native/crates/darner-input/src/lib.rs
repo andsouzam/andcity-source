@@ -298,6 +298,12 @@ pub fn runs_itself() {
     frame::runs_itself();
 }
 
+/// The title is loading or showing its front end, outside the pause menu.
+pub fn on_loading_screen() -> bool {
+    // SAFETY: the host owns the verified image until the program exits.
+    HOST.get().is_some_and(|host| unsafe { mouselook::loading(host.image.base()) })
+}
+
 /// The game stands still: its pause menu or its map is open.
 pub fn paused() -> bool {
     // SAFETY: the program this library was installed in.

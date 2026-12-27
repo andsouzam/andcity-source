@@ -42,6 +42,17 @@ pub const UNARMED: u32 = 0xA271_9263;
 const BINOCULARS: u32 = 0x316C_3F7E;
 const FLASHLIGHT: u32 = 0x44E7_75A3;
 const FISHING_ROD: u32 = 0x6260_CDB7;
+// The dual-use knife has a projectile fire type, yet performs native melee swings outside aim.
+const DUAL_USE_KNIFE: u32 = 0x7155_CD2C;
+// These hand-held throwables can report no firearm or ammo. Match weapon identifiers directly.
+const MOLOTOV: u32 = 0x5D20_01C8;
+const FLASH_GRENADE: u32 = 0x4D00_BD75;
+const STICKY_BOMB: u32 = 0x29D7_F359;
+const FRAG_GRENADE: u32 = 0x34C0_6751;
+
+fn native_throwable(weapon: u32) -> bool {
+    matches!(weapon, MOLOTOV | FLASH_GRENADE | STICKY_BOMB | FRAG_GRENADE)
+}
 
 static BASE: AtomicUsize = AtomicUsize::new(0);
 static INSTALLED: AtomicBool = AtomicBool::new(false);
@@ -285,7 +296,11 @@ fn item_info(at: usize) -> Option<(usize, Item)> {
 /// The key an item goes on.
 pub fn classify(i: &Item) -> u8 {
     let slots = &i.slots[..i.nslots];
-    if matches!(i.weapon, BINOCULARS | FLASHLIGHT | FISHING_ROD) {
+    if native_throwable(i.weapon) {
+        6
+    } else if i.weapon == DUAL_USE_KNIFE {
+        2
+    } else if matches!(i.weapon, BINOCULARS | FLASHLIGHT | FISHING_ROD) {
         4
     } else if slots.iter().any(|&s| s >= 4) {
         5
@@ -387,10 +402,13 @@ impl Slots {
         self.buckets.iter().flatten().find(|i| i.guid == guid).map(|i| i.firearm)
     }
 
-    /// Whether the item `guid` in the hand is thrown: it has ammo and doesn't shoot, or it isn't among
+    /// Whether the item `guid` in the hand is thrown when aimed: it has ammo and doesn't shoot,
+    /// is a known native throwable (even when ammo reads 0) or the dual-use knife, or isn't among
     /// the carried weapons (what a scene hands the player, like a ball).
     pub fn thrown(&self, guid: (u64, u64)) -> bool {
-        self.buckets.iter().flatten().find(|i| i.guid == guid).is_none_or(|i| i.ammo != 0 && !i.firearm)
+        self.buckets.iter().flatten().find(|i| i.guid == guid).is_none_or(|i| {
+            native_throwable(i.weapon) || i.weapon == DUAL_USE_KNIFE || (i.ammo != 0 && !i.firearm)
+        })
     }
 
     /// The item `guid` for the log: weapon hash, whether it shoots, ammo type and key.
@@ -575,10 +593,14 @@ mod tests {
         let bat = item(2, 10);
         let grenade = Item { ammo: 7, ..item(6, 11) };
         let pistol = Item { ammo: 8, firearm: true, ..item(3, 12) };
+        let molotov = item(6, MOLOTOV);
+        let knife = Item { firearm: true, ..item(2, DUAL_USE_KNIFE) };
         let mut s = Slots::new();
-        (s.buckets[0], s.buckets[1], s.buckets[4]) = (alloc::vec![bat], alloc::vec![pistol], alloc::vec![grenade]);
-        assert_eq!([bat, grenade, pistol].map(|i| s.thrown(i.guid)), [false, true, false]);
+        (s.buckets[0], s.buckets[1], s.buckets[4]) = (alloc::vec![bat, knife], alloc::vec![pistol], alloc::vec![grenade, molotov]);
+        assert_eq!([bat, grenade, pistol, molotov, knife].map(|i| s.thrown(i.guid)), [false, true, false, true, true]);
         assert!(s.thrown((99, 9)), "a scene's, not among the carried ones");
+        assert_eq!(classify(&molotov), 6);
+        assert_eq!(classify(&knife), 2);
     }
 
     #[test]

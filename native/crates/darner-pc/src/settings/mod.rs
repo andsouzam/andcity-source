@@ -472,7 +472,17 @@ pub(crate) fn wanted(target: Target) -> Option<f64> {
 
 /// Whether one of the engine's effects of the screen stays.
 pub fn screen_effect_kept(effect: ScreenEffect) -> bool {
-    wanted(Target::ScreenEffect(effect)) != Some(0.0)
+    let value = |what| wanted(Target::ScreenEffect(what));
+    if effect == ScreenEffect::AimVignette {
+        return aim_vignette_kept(value(effect), value(ScreenEffect::Vignette), value(ScreenEffect::DarkEdges));
+    }
+    value(effect) != Some(0.0)
+}
+
+// Native exposes the general vignette and the dark edges separately. Only
+// an explicit choice for aiming takes precedence over both, at startup.
+fn aim_vignette_kept(aim: Option<f64>, vignette: Option<f64>, dark_edges: Option<f64>) -> bool {
+    aim.map_or(vignette != Some(0.0) && dark_edges != Some(0.0), |v| v != 0.0)
 }
 
 /// The size of the picture the engine is to make, if the player chose one.
@@ -1248,6 +1258,20 @@ mod tests {
         let mut want: Vec<&str> = vec![];
         want.sort_by_key(|k| SETTINGS.iter().position(|s| s.key == *k));
         assert_eq!(missing, want);
+    }
+
+    #[test]
+    fn aim_and_speed_follow_the_edges_unless_explicitly_set() {
+        let aim = |s| meant(setting("aim_vignette"), s);
+        assert!(aim_vignette_kept(None, None, None));
+        assert!(!aim_vignette_kept(aim(" "), Some(0.0), None));
+        assert!(!aim_vignette_kept(None, None, Some(0.0)));
+        for off in ["0", " Off ", "FALSE", "no"] {
+            assert!(!aim_vignette_kept(aim(off), Some(1.0), Some(1.0)));
+        }
+        for on in ["1", " ON ", "true", "yes"] {
+            assert!(aim_vignette_kept(aim(on), Some(0.0), Some(0.0)));
+        }
     }
 
     /// What Darner writes: its names of today and of before, its own values, its other sections.

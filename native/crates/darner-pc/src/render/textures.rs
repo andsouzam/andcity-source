@@ -223,7 +223,23 @@ impl Tex {
             });
         }
         if f == 0 {
-            f = self.format;
+            // Nerr 7.1 (7c50a66, GPL-3.0-or-later). Storage may be linear even though the title expects sRGB.
+            static SRGB_DEFAULT: OnceLock<bool> = OnceLock::new();
+            let title_fmt = pc_format(self.title.format);
+            f = if asked == 0
+                && self.flags & (TARGET | UNORDERED) == TARGET | UNORDERED
+                && let Some(&(_, plain)) = SRGB.iter().find(|&&(srgb, _)| srgb == title_fmt)
+                && *SRGB_DEFAULT.get_or_init(|| {
+                    !std::env::var("DARNER_PC_SRGB_DEFAULT_VIEW")
+                        .or_else(|_| std::env::var("LARP_PC_SRGB_DEFAULT_VIEW"))
+                        .is_ok_and(|v| ["0", "off", "false", "no"].iter().any(|o| v.trim().eq_ignore_ascii_case(o)))
+                })
+            {
+                // The fallback allocation can be typeless. Both defaults must be typed.
+                if unordered { plain } else { title_fmt }
+            } else {
+                self.format
+            };
         }
         if unordered && let Some(&(_, plain)) = SRGB.iter().find(|&&(s, _)| s == f) {
             f = plain;
@@ -1160,6 +1176,31 @@ mod tests {
         assert!(all.get(0x1000).is_none());
         assert_eq!((all.counts.again.load(Relaxed), all.counts.released.load(Relaxed), all.counts.failed.load(Relaxed)), (1, 1, 0));
         println!("{}", all.line());
+    }
+
+    #[test]
+    fn writable_srgb_defaults_to_srgb_for_reading_and_rendering_and_plain_for_uavs() {
+        let Some(gpu) = Gpu::get() else { return };
+        let all = Textures::new(&gpu.device).unwrap();
+        let enabled = !std::env::var("DARNER_PC_SRGB_DEFAULT_VIEW")
+            .or_else(|_| std::env::var("LARP_PC_SRGB_DEFAULT_VIEW"))
+            .is_ok_and(|v| ["0", "off", "false", "no"].iter().any(|o| v.trim().eq_ignore_ascii_case(o)));
+        for (srgb, plain) in [(29, 28), (91, 87)] {
+            let mut t = all.make(Shape::of(&words(3, 32, 32, 1, 1, srgb, 1, TARGET | UNORDERED))).unwrap();
+            let default = if enabled { srgb } else { plain };
+            assert_eq!(t.view_format(0, false, 0), Some(default));
+            assert_eq!(t.view_format(0, true, 0), Some(plain));
+            assert_eq!(t.view(None, false).unwrap().0[0], default);
+            assert_eq!(t.target_view(None, false).unwrap().0[0], default);
+            assert_eq!(t.view_format(plain, false, 0), Some(plain));
+            assert_eq!(t.view_format(srgb, true, 0), Some(plain));
+            // Simulate the driver's allocation fallback for view-format resolution only.
+            t.format = family(plain);
+            t.casts.clear();
+            assert_eq!(t.view_format(0, false, 0), enabled.then_some(srgb));
+            assert_eq!(t.view_format(0, true, 0), enabled.then_some(plain));
+        }
+        assert!(gpu.complaints().is_empty());
     }
 
     fn cases_first() -> [u32; 14] {

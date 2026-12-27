@@ -1087,6 +1087,24 @@ pub(crate) unsafe fn paused(base: usize) -> bool {
     }
 }
 
+fn loading_screen(frontend: bool, system_pause: bool, player: bool, paused: impl FnOnce() -> bool) -> bool {
+    (frontend || system_pause || !player) && !paused()
+}
+
+/// The title is loading or showing its front end, outside the pause menu.
+///
+/// # Safety
+/// The retail title is mapped at `base`.
+pub(crate) unsafe fn loading(base: usize) -> bool {
+    // SAFETY: the flags and player slot are in the host's mapped image.
+    unsafe {
+        let flag = |rva| ((base + rva) as *const u8).read_volatile() != 0;
+        let player = ((base + LOCAL_PLAYER) as *const u64).read_volatile() != 0;
+        // (The game stopped by itself in the world, as behind its map: no loading screen either.)
+        loading_screen(flag(UI_FRONTEND_ACTIVE), flag(SYS_PAUSE) && !player, player, || flag(USER_PAUSE) || flag(MENU_PAUSE))
+    }
+}
+
 /// The phone in the player's hand. The world goes on behind it, and its screens read the pad. (From Darner's `mousehook.rs`.)
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Phone {
@@ -2289,5 +2307,15 @@ mod tests {
         assert!(!lock.record(10_000, 42, true));
         assert!(!lock.record(56_000, 42, true));
         assert!(lock.record(106_000, 42, true));
+    }
+
+    #[test]
+    fn loading_includes_the_front_end_but_not_the_pause_menu_or_gameplay() {
+        use super::loading_screen;
+        assert!(!loading_screen(false, false, true, || panic!("no pause lookup in gameplay")));
+        for (frontend, system_pause, player) in [(true, false, true), (false, true, true), (false, false, false)] {
+            assert!(loading_screen(frontend, system_pause, player, || false));
+            assert!(!loading_screen(frontend, system_pause, player, || true));
+        }
     }
 }

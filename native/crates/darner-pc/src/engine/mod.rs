@@ -7,17 +7,23 @@ use std::sync::atomic::AtomicUsize;
 
 use darner_game::hooks::{Function, Hooks};
 
+mod audio_cmd_ring;
 pub mod budget;
+mod buffer_deadline;
+mod bvh_pool;
 pub mod car_detail;
 pub mod crowds;
 pub mod cutscene_bars;
 pub mod finer;
 pub mod effects;
 pub mod first_person;
+mod image;
 mod instance_list;
 pub(crate) mod jobs;
 pub mod map_cursor;
 pub(crate) mod order;
+mod patch_pair;
+mod phone_exposure;
 pub mod rain;
 mod rain_range;
 mod ranges;
@@ -38,6 +44,12 @@ mod weathers;
 pub mod wide_interface;
 
 pub use small::leave_out_levels;
+
+/// Optional retail fixes apply by default. Explicit switch values use the same
+/// vocabulary and diagnostics as the rest of Native.
+fn enabled(name: &str) -> bool {
+    std::env::var_os(name).is_none() || darner_core::switch::on(name)
+}
 
 /// Where the engine has its functions and data.
 pub fn places() -> Result<&'static Hooks, String> {
@@ -87,6 +99,10 @@ pub unsafe fn install(base: usize) -> Result<(), String> {
     let hooks = places()?;
     // SAFETY: by contract.
     unsafe {
+        audio_cmd_ring::start(crate::title::BUILD, base)?;
+        buffer_deadline::install(crate::title::BUILD, base)?;
+        bvh_pool::install(crate::title::BUILD, base, crate::render::card_memory());
+        phone_exposure::install(crate::title::BUILD, base)?;
         ranges::install(base, hooks)?;
         tables::install(base, hooks)?;
         textures::install(base)?;
