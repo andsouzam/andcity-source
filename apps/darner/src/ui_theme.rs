@@ -60,6 +60,7 @@ static DARK_NOW: AtomicBool = AtomicBool::new(true);
 #[cfg(windows)]
 pub(crate) const DT_LEFT: u32 = 0x0;
 #[cfg(windows)]
+#[allow(dead_code)]
 pub(crate) const DT_RIGHT: u32 = 0x2;
 #[cfg(windows)]
 pub(crate) const DT_CENTER: u32 = 0x1;

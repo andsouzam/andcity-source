@@ -117,7 +117,7 @@ mod win {
 
     use super::DialogLayout;
     use crate::ui_theme::{
-        DT_LEFT, DT_RIGHT, DT_VCENTER, DT_WORDBREAK, col, follow_system, gradient, label_width, measure_wrapped, pill, rect, scaled,
+        DT_LEFT, DT_VCENTER, DT_WORDBREAK, col, follow_system, gradient, label_width, measure_wrapped, pill, rect, scaled,
         text, theme, wide,
     };
 
@@ -167,16 +167,6 @@ mod win {
                 if st.is_error { t.amber } else { t.text },
                 DT_LEFT | DT_VCENTER,
                 2,
-            );
-            text(
-                dc,
-                crate::header::build_name(),
-                [DialogLayout::MARGIN, 28, right, 48],
-                12,
-                false,
-                t.muted,
-                DT_RIGHT,
-                0,
             );
             gradient(
                 dc,

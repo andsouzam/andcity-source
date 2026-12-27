@@ -136,6 +136,7 @@ fn native(game: &Path, console: Option<crate::Console>, beside: &Path, folder: &
     let config = darner_core::Config::load()?;
     let named = |what: &str| log.map(|log| log.with_file_name(format!("{}-{what}.log", log.file_stem().unwrap_or_default().to_string_lossy())));
     let job = prepare::Job { program: program.clone(), threads, log: named("native-pipelines"), card, cache: config.cache_dir.clone() };
+    let (mut prep_offset, mut prep_total) = (0usize, None);
     // (Closed a moment ago, it is still there for a little. All that is done before play would be left out.)
     if gone(&program, CLOSING) {
         // (Before the long work, so that nobody has to wait for the question; so is the next.)
@@ -163,7 +164,14 @@ fn native(game: &Path, console: Option<crate::Console>, beside: &Path, folder: &
         let mut from = crate::pipeline_list::lists_in(&config.cache_dir.join("pipelines"));
         from.extend(crate::left_over::list_of(game).filter(|darners| !from.contains(darners)));
         list(folder, game, &from);
-        if !make(game, folder, &made_for, &job)? {
+        let make_steps = making::missing(folder, &made_for, &making::STEPS).len();
+        let prep_expected = make_steps > 0 || (!runs(&program) && !job.is_done());
+        let total_steps = make_steps + usize::from(prep_expected);
+        let make_total = (make_steps > 0 && prep_expected).then_some(total_steps);
+        if make_steps > 0 && prep_expected {
+            (prep_offset, prep_total) = (make_steps, Some(total_steps));
+        }
+        if !make(game, folder, &made_for, &job, make_total)? {
             return Ok(());
         }
         if wants_raw(crate::title::settings_file(game).as_deref(), |var| std::env::var(var).ok()) && making::wants_raw(folder, &made_for) {
@@ -230,7 +238,7 @@ fn native(game: &Path, console: Option<crate::Console>, beside: &Path, folder: &
         } else {
             let mut other = job.command("native-prepare")?;
             around(&mut other)?;
-            match preload_ui::show(other, &PREPARING) {
+            match preload_ui::show_with_steps(other, &PREPARING, prep_offset, prep_total) {
                 Outcome::Finished(Ok(ended)) if ended.success() => later = first.then_some(true),
                 Outcome::Finished(ended) => {
                     let why = preload_ui::why().unwrap_or_else(|| ended.map_or_else(|e| e.to_string(), |ended| ended.to_string()));
@@ -249,7 +257,11 @@ fn native(game: &Path, console: Option<crate::Console>, beside: &Path, folder: &
             break;
         }
         println!("native         the file of the game's programs came to harm on the disk since it was made");
-        if !make(game, folder, &made_for, &job)? {
+        let retry_steps = making::missing(folder, &made_for, &making::STEPS).len();
+        if retry_steps > 0 {
+            (prep_offset, prep_total) = (retry_steps, Some(retry_steps + 1));
+        }
+        if !make(game, folder, &made_for, &job, retry_steps.gt(&0).then_some(retry_steps + 1))? {
             return Ok(());
         }
     }
@@ -385,7 +397,7 @@ fn list(folder: &Path, game: &Path, from: &[PathBuf]) {
 
 /// Has the files made that are missing or of another version, in a process of its own, with the window. Whether they are there now: the player may have
 /// ended it, and the next start goes on there.
-fn make(game: &Path, folder: &Path, build: &str, job: &prepare::Job) -> Result<bool> {
+fn make(game: &Path, folder: &Path, build: &str, job: &prepare::Job, total_steps: Option<usize>) -> Result<bool> {
     let missing = making::missing(folder, build, &making::STEPS);
     if missing.is_empty() {
         return Ok(true);
@@ -394,7 +406,7 @@ fn make(game: &Path, folder: &Path, build: &str, job: &prepare::Job) -> Result<b
     println!("native         made from the game's files now: {}", missing.iter().map(|step| step.file).collect::<Vec<_>>().join(", "));
     let mut other = Command::new(std::env::current_exe()?);
     other.arg("native-make").args([game, folder]).arg(build);
-    Ok(match preload_ui::show(other, if job.has_list() { &MAKING_KNOWN } else { &MAKING_FIRST }) {
+    Ok(match preload_ui::show_with_steps(other, if job.has_list() { &MAKING_KNOWN } else { &MAKING_FIRST }, 0, total_steps) {
         Outcome::Finished(Ok(ended)) if ended.success() => true,
         Outcome::Finished(ended) => {
             bail!("the files were not made: {}", preload_ui::why().unwrap_or_else(|| ended.map_or_else(|e| e.to_string(), |ended| ended.to_string())))

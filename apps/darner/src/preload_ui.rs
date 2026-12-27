@@ -18,7 +18,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use darner_core::i18n::{format as tr_format, text as tr};
@@ -108,6 +108,8 @@ impl Progress {
 }
 
 static PROGRESS: Mutex<Progress> = Mutex::new(Progress::NEW);
+static STEP_OFFSET: AtomicUsize = AtomicUsize::new(0);
+static STEP_TOTAL: AtomicUsize = AtomicUsize::new(0);
 /// The log file of this preload, for the window.
 static LOG_PATH: Mutex<String> = Mutex::new(String::new());
 /// The preload's process ended by itself.
@@ -272,6 +274,10 @@ fn activity_line(p: &Progress, now: Instant) -> Option<String> {
 /// The lines of the window for `p`: the step with the time in it, the count under the bar,
 /// and what it is doing.
 fn lines(p: &Progress, now: Instant) -> (String, String, String) {
+    lines_with_span(p, now, STEP_OFFSET.load(Ordering::Relaxed), STEP_TOTAL.load(Ordering::Relaxed))
+}
+
+fn lines_with_span(p: &Progress, now: Instant, step_offset: usize, total_override: usize) -> (String, String, String) {
     if p.finished {
         return (tr("preload.done").to_owned(), "100 %".to_owned(), String::new());
     }
@@ -279,7 +285,9 @@ fn lines(p: &Progress, now: Instant) -> (String, String, String) {
     let Some(named) = p.named else {
         return (tr("preload.progress.starting").to_owned(), tr("preload.progress.reading_cache").to_owned(), activity);
     };
-    let mut step = tr_format("preload.progress.step", &[&p.step, &named.steps, &tr(named.label)]);
+    let step_num = p.step.saturating_add(step_offset);
+    let step_total = if total_override >= step_num && total_override > 0 { total_override } else { named.steps };
+    let mut step = tr_format("preload.progress.step", &[&step_num, &step_total, &tr(named.label)]);
     if let Some(began) = p.step_since {
         step = tr_format("preload.progress.step_time", &[&step, &clock(now.duration_since(began).as_secs())]);
     }
@@ -357,11 +365,13 @@ fn read_lines(from: impl std::io::Read, file: Option<&Mutex<std::fs::File>>, mut
 }
 
 /// Runs a process that prints [`step_line`]s and shows its window until it ends or the player chooses. Without a window (none could be made) it runs to
-/// its end.
-pub(crate) fn show(mut command: Command, look: &'static Look) -> Outcome {
+/// its end, optionally numbering the step(s) within a multi-window preparation flow.
+pub(crate) fn show_with_steps(mut command: Command, look: &'static Look, step_offset: usize, total_steps: Option<usize>) -> Outcome {
     *lock(&LOOK) = look;
     *lock(&WHY) = None;
     *lock(&PROGRESS) = Progress::NEW;
+    STEP_OFFSET.store(step_offset, Ordering::Relaxed);
+    STEP_TOTAL.store(total_steps.unwrap_or(0), Ordering::Relaxed);
     ENDED.store(false, Ordering::Relaxed);
     CHOICE.store(0, Ordering::Relaxed);
     HOVER.store(0, Ordering::Relaxed);
@@ -446,7 +456,7 @@ mod window {
     #[cfg(test)]
     pub(super) use crate::ui_theme::{DARK, LIGHT};
     use crate::ui_theme::{
-        DT_END_ELLIPSIS, DT_LEFT, DT_PATH_ELLIPSIS, DT_RIGHT, DT_VCENTER, col, fill, follow_system, gradient,
+        DT_END_ELLIPSIS, DT_LEFT, DT_PATH_ELLIPSIS, DT_VCENTER, col, fill, follow_system, gradient,
         label_width, outline, pill, rect, rounded, scaled, text, theme, wide,
     };
     use std::time::Instant;
@@ -587,7 +597,6 @@ mod window {
             // The header, small caps style: capitals, spaced, with application logo.
             crate::ui_theme::draw_app_icon(dc, scaled(MARGIN), scaled(20), scaled(24));
             text(dc, &super::tr(look().title).to_uppercase(), [MARGIN + 32, 18, right, 50], 21, true, theme().text, DT_LEFT | DT_VCENTER, 2);
-            text(dc, crate::header::build_name(), [MARGIN, 30, right, 50], 13, false, theme().muted, DT_RIGHT, 0);
             gradient(dc, &rect([MARGIN, 54, right, 55]), theme().pink, theme().cyan);
             let step_colour = if p.finished { theme().mint } else { theme().label };
             text(dc, &step, [MARGIN, 62, right, 84], 15, false, step_colour, DT_LEFT | DT_END_ELLIPSIS, 0);
@@ -863,6 +872,20 @@ mod tests {
         assert_eq!((p.step, p.named), (0, None));
         let p = after(&[&step_line(1, 1, "preload.step.build", (1, 1), None), STEPS_DONE]);
         assert_eq!(lines(&p, now), ("Done".into(), "100 %".into(), String::new()));
+    }
+
+    #[test]
+    fn multi_step_span_numbers_sequential_windows() {
+        let now = Instant::now();
+        let mut first = after(&[&step_line(1, 1, "native.step.programs", (1, 2), None)]);
+        first.step_since = None;
+        let (step1, count1, _) = lines_with_span(&first, now, 0, 2);
+        assert_eq!((step1.as_str(), count1.as_str()), ("Step 1 of 2: Converting the shaders", "50 %"));
+
+        let mut second = after(&[&step_line(1, 1, "preload.step.build", (500, 1000), Some((7000, 99000)))]);
+        second.step_since = None;
+        let (step2, count2, _) = lines_with_span(&second, now, 1, 2);
+        assert_eq!((step2.as_str(), count2.as_str()), ("Step 2 of 2: Building pipelines", "7,000 of 99,000 pipelines  (50 %)"));
     }
 
     #[test]
