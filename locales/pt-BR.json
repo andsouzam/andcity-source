@@ -570,7 +570,7 @@
         "look.start.advisor.label": "Avisos na inicialização",
         "look.start.aim_vignette.about": "Desligado: sem vinheta ao mirar ou andar rápido. Precisa do executável 1.0.2.1 do título; outro fica como está.",
         "look.start.aim_vignette.label": "Vinheta de mira e velocidade",
-        "look.start.aspect_ratio.about": "O formato da imagem: só Series X em 2560x1440 (não em 3840x2160 nem com Series S). Escolha o formato do seu monitor para preenchê-lo; outro formato aparece com barras pretas. 16:9 é 2560x1440.",
+        "look.start.aspect_ratio.about": "Proporção da imagem (16:9, 16:10, 21:9, 32:9 ou 4:3): livre em qualquer resolução e independente da predefinição de qualidade/console. Escolha o formato do seu monitor ou deixe em 16:9 para manter exatamente a resolução selecionada.",
         "look.start.aspect_ratio.label": "Proporção da tela",
         "look.start.async_submit.about": "No AndCity: o trabalho para a placa é enviado em ordem a partir de uma thread do AndCity. Precisa da fila de envios do AndCity.",
         "look.start.async_submit.label": "Envio assíncrono",
@@ -2409,6 +2409,12 @@
         "look.homestead.value": "Abrir",
         "look.homestead.about": "Abre o menu de casas, garagens e decoração do mod Homestead diretamente (substitui segurar L3 + R3 no controle ou H no teclado). Use a pé em modo livre pelo menu rápido (View + Menu no controle, ou F1/F10).",
         "look.homestead.pause_note": "Feche a Pausa e abra o menu em modo livre (View + Menu no controle ou F1) para abrir o Homestead na hora.",
-        "achievements.pause_homestead_entry": "Homestead"
+        "achievements.pause_homestead_entry": "Homestead",
+        "look.section.lighting": "Iluminação",
+        "look.section.advanced_graphics": "Avançados",
+        "look.graphics_advanced.label": "Avançados",
+        "look.graphics_advanced.show": "Mostrar",
+        "look.graphics_advanced.hide": "Ocultar",
+        "look.graphics_advanced.about": "Expande ou recolhe opções gráficas avançadas logo abaixo: sombras RT, iluminação e qualidade/streaming de texturas."
     }
 }

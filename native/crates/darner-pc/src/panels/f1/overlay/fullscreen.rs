@@ -244,7 +244,7 @@ pub(super) fn render(v: &MenuView, out_w: u32, out_h: u32) -> Option<(Canvas, Hi
     }
 
     // Right column: borderless description panel (Title + underline + wrapped description + status notes).
-    draw_right_panel(&mut c, v, chinese, k, about_x0, right_edge, list_top_y, hf * 0.84, &font);
+    draw_right_panel(&mut c, v, chinese, k, about_x0, right_edge, list_top_y, hf * 0.84, &font, &rect, &mut hits);
 
     // Bottom status note (left) and native key/pad prompts (right).
     let foot_y = hf * 0.935;
@@ -354,6 +354,8 @@ fn draw_right_panel(
     top_start: f32,
     floor: f32,
     font: &impl Fn(f32, bool) -> Face,
+    rect: &impl Fn(f32, f32, f32, f32) -> [u32; 4],
+    hits: &mut Hits,
 ) {
     let room = (right - left).max(120.0 * k) as i32;
     let mut y = top_start;
@@ -425,6 +427,7 @@ fn draw_right_panel(
             let txt = cut(c, val, f, (right - left - 20.0 * k) as i32);
             let col = if focused { palette::TEXT_BLACK } else { palette::TEXT_WHITE };
             c.text_mid((left + 12.0 * k) as i32, ((ry0 + ry1) * 0.5) as i32, &txt, f, col, false);
+            hits.options.push((idx, rect(left, ry0, right, ry1)));
         }
     }
 }

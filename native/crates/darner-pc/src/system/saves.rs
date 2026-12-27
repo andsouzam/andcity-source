@@ -484,15 +484,15 @@ fn read(root: &Path, name: &str, wanted: Option<Vec<String>>) -> Result<Vec<(Str
 
 /// The saves of a player and a configuration, one slot of them, and changes to it.
 pub(super) struct Store {
-    root: PathBuf,
+    configuration: String,
 }
 pub(super) struct Slot {
-    root: PathBuf,
+    configuration: String,
     name: String,
 }
 #[derive(Clone)]
 pub(super) struct Update {
-    root: PathBuf,
+    configuration: String,
     name: String,
     shown: Option<String>,
     changes: Changes,
@@ -562,18 +562,37 @@ fn slot_name(name: *const c_char) -> Result<String, HRESULT> {
     if good { Ok(name) } else { Err(BAD_NAME) }
 }
 
-static OPENED: AtomicBool = AtomicBool::new(false);
+/// Tracks whether any non-settings campaign save slot was read or written in this process.
+static CAMPAIGN_ACTIVE: AtomicBool = AtomicBool::new(false);
 
-/// Whether the game engine has opened any save store in this process yet.
-pub(crate) fn has_opened() -> bool {
-    OPENED.load(Ordering::Acquire)
+fn save_root(configuration: &str) -> PathBuf {
+    super::active_saves().join(format!("{:016X}", user::ID)).join(safe(configuration))
+}
+
+fn ensure_save_root(configuration: &str) -> PathBuf {
+    let root = save_root(configuration);
+    let _ = std::fs::create_dir_all(&root);
+    root
+}
+
+fn is_campaign_slot(name: &str) -> bool {
+    !name.starts_with("SettingsProfileSettings")
+}
+
+/// Whether gameplay or campaign save data has been read or written in this process yet.
+pub(crate) fn campaign_active() -> bool {
+    CAMPAIGN_ACTIVE.load(Ordering::Acquire)
+}
+
+#[cfg(test)]
+pub(crate) fn clear_campaign_active_for_test() {
+    CAMPAIGN_ACTIVE.store(false, Ordering::Release);
 }
 
 pub(super) extern "system" fn open_async(_user: usize, configuration: *const c_char, _on_demand: bool, block: *mut Block) -> HRESULT {
-    OPENED.store(true, Ordering::Release);
     let open = || {
         let configuration = text(configuration).filter(|name| !name.is_empty()).unwrap_or_else(|| "default".into());
-        let root = super::active_saves().join(format!("{:016X}", user::ID)).join(safe(&configuration));
+        let root = save_root(&configuration);
         let patience = Patience::of(PATIENCE);
         patience.with(|| std::fs::create_dir_all(&root)).map_err(|e| failed(&configuration, &e))?;
         let _turn = turn();
@@ -588,7 +607,7 @@ pub(super) extern "system" fn open_async(_user: usize, configuration: *const c_c
         }
         let slots = folders(&root).map_or(0, |all| all.len());
         tracing::info!("saves: {slots} slots, {} bytes, in {}", used(&root), root.display());
-        Ok(Outcome::of(give(Store { root })))
+        Ok(Outcome::of(give(Store { configuration })))
     };
     answered(block, open())
 }
@@ -617,8 +636,9 @@ pub(super) extern "system" fn room_async(store: *const Store, block: *mut Block)
     answered(
         block,
         store.map(|store| {
+            let root = ensure_save_root(&store.configuration);
             let _turn = turn();
-            Outcome::of(room_left(&store.root) as i64)
+            Outcome::of(room_left(&root) as i64)
         }),
     )
 }
@@ -630,8 +650,9 @@ pub(super) extern "system" fn remove_async(store: *const Store, name: *const c_c
     // SAFETY: the game's handle.
     let gone = unsafe { held(store) }.and_then(|store| {
         let name = slot_name(name)?;
+        let root = ensure_save_root(&store.configuration);
         let _turn = turn();
-        let gone = remove(&store.root, &name);
+        let gone = remove(&root, &name);
         tracing::info!("saves: {name} removed: {gone:?}");
         gone
     });
@@ -682,18 +703,20 @@ fn tell_of(root: &Path, which: Option<&str>, context: *mut c_void, tell: OfSlot)
 pub(super) extern "system" fn slot_info(store: *const Store, name: *const c_char, context: *mut c_void, tell: Option<OfSlot>) -> HRESULT {
     // SAFETY: the game's handle.
     let (Ok(store), Some(tell)) = (unsafe { held(store) }, tell) else { return E_INVALIDARG };
-    slot_name(name).map_or_else(|e| e, |name| tell_of(&store.root, Some(&name), context, tell))
+    let root = ensure_save_root(&store.configuration);
+    slot_name(name).map_or_else(|e| e, |name| tell_of(&root, Some(&name), context, tell))
 }
 
 pub(super) extern "system" fn each_slot(store: *const Store, context: *mut c_void, tell: Option<OfSlot>) -> HRESULT {
     // SAFETY: the game's handle.
     let (Ok(store), Some(tell)) = (unsafe { held(store) }, tell) else { return E_INVALIDARG };
-    tell_of(&store.root, None, context, tell)
+    let root = ensure_save_root(&store.configuration);
+    tell_of(&root, None, context, tell)
 }
 
 pub(super) extern "system" fn slot(store: *const Store, name: *const c_char, out: *mut usize) -> HRESULT {
     // SAFETY: the game's handle.
-    let slot = unsafe { held(store) }.and_then(|store| Ok(Slot { root: store.root.clone(), name: slot_name(name)? }));
+    let slot = unsafe { held(store) }.and_then(|store| Ok(Slot { configuration: store.configuration.clone(), name: slot_name(name)? }));
     slot.map_or_else(|e| e, |slot| put(out, give(slot)))
 }
 
@@ -703,8 +726,9 @@ pub(super) extern "system" fn each_part(slot: *const Slot, begins: *const c_char
     let (Ok(slot), Some(tell)) = (unsafe { held(slot) }, tell) else { return E_INVALIDARG };
     let begins = text(begins).unwrap_or_default();
     let saved = {
+        let root = ensure_save_root(&slot.configuration);
         let _turn = turn();
-        let folder = slot_folder(&slot.root, &slot.name);
+        let folder = slot_folder(&root, &slot.name);
         Patience::of(PATIENCE).with(|| latest(&folder))
     };
     let parts = match saved {
@@ -772,8 +796,13 @@ unsafe fn lay_out(parts: &Parts, out: *mut u8, size: usize) -> Result<u32, HRESU
 unsafe fn read_now(slot: *const Slot, names: *const *const c_char, count: u32) -> Result<Parts, HRESULT> {
     // SAFETY: the game's handle, and by contract.
     let (slot, names) = unsafe { (held(slot)?, wanted(names, count)) };
+    let root = ensure_save_root(&slot.configuration);
     let _turn = turn();
-    read(&slot.root, &slot.name, names)
+    let parts = read(&root, &slot.name, names)?;
+    if is_campaign_slot(&slot.name) {
+        CAMPAIGN_ACTIVE.store(true, Ordering::Release);
+    }
+    Ok(parts)
 }
 
 pub(super) extern "system" fn read_parts(slot: *const Slot, names: *const *const c_char, count: *mut u32, size: usize, out: *mut u8) -> HRESULT {
@@ -815,7 +844,7 @@ pub(super) extern "system" fn parts_read(block: *mut Block, size: usize, out: *m
 pub(super) extern "system" fn update(slot: *const Slot, shown: *const c_char, out: *mut usize) -> HRESULT {
     // SAFETY: the game's handle.
     let Ok(slot) = (unsafe { held(slot) }) else { return E_INVALIDARG };
-    let update = Update { root: slot.root.clone(), name: slot.name.clone(), shown: text(shown), changes: Vec::new() };
+    let update = Update { configuration: slot.configuration.clone(), name: slot.name.clone(), shown: text(shown), changes: Vec::new() };
     put(out, give(Arc::new(update)))
 }
 
@@ -847,10 +876,14 @@ pub(super) extern "system" fn write_async(update: *const Arc<Update>, block: *mu
     };
     call.take();
     let (asked, ticket) = (Instant::now(), ticket());
+    if is_campaign_slot(&update.name) {
+        CAMPAIGN_ACTIVE.store(true, Ordering::Release);
+    }
+    let root = ensure_save_root(&update.configuration);
     tasks::on_the_pool(Box::new(move || {
         let done = {
             let _turn = ticket.come();
-            write(&update.root, &update.name, update.shown.as_deref(), &update.changes)
+            write(&root, &update.name, update.shown.as_deref(), &update.changes)
         };
         let bytes: usize = update.changes.iter().filter_map(|(_, bytes)| bytes.as_ref().map(Vec::len)).sum();
         let after = asked.elapsed().as_millis();
@@ -986,12 +1019,23 @@ mod tests {
             unsafe { *context.cast::<u32>() += 1 };
             true
         }
+        let _profile_lock = super::super::test_profile_lock();
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                super::super::clear_profile_dirs_for_test();
+            }
+        }
+        let _reset = Reset;
         let folder = Folder::new();
-        let root = &folder.0;
+        super::super::set_profile_dirs(&folder.0).unwrap();
+        let root_dir = folder.0.join("saves").join(format!("{:016X}", user::ID)).join("default");
+        std::fs::create_dir_all(&root_dir).unwrap();
+        let root = &root_dir;
         for name in ["a", "b", "c"] {
             write(root, name, None, &vec![new("one", b"1")]).unwrap();
         }
-        let store = Store { root: root.clone() };
+        let store = Store { configuration: "default".into() };
         let list = || {
             let mut told = 0_u32;
             (each_slot(&store, (&raw mut told).cast(), Some(count)), told)
@@ -1138,8 +1182,20 @@ mod tests {
 
     #[test]
     fn as_the_game_saves_and_loads() {
+        let _profile_lock = super::super::test_profile_lock();
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                super::super::clear_profile_dirs_for_test();
+                clear_campaign_active_for_test();
+            }
+        }
+        let _reset = Reset;
         let folder = Folder::new();
-        let store = give(Store { root: folder.0.clone() }) as *const Store;
+        super::super::set_profile_dirs(&folder.0).unwrap();
+        let root_dir = folder.0.join("saves").join(format!("{:016X}", user::ID)).join("default");
+        std::fs::create_dir_all(&root_dir).unwrap();
+        let store = give(Store { configuration: "default".into() }) as *const Store;
         let (name, header, data) = (c_string("SARC0000"), c_string("Save Game Header"), c_string("Save Game Data"));
         let mut handle = 0;
         assert_eq!(slot(store, name.as_ptr(), &mut handle), S_OK);
@@ -1242,6 +1298,74 @@ mod tests {
             }
             assert!(new == old, "{}", saved.name);
             println!("{}: {} parts, {} bytes, alike{}", saved.name, saved.parts.len(), saved.bytes(), if counted { "" } else { ", and counted now" });
+        }
+    }
+
+    #[test]
+    fn store_follows_in_process_profile_switch_after_open_async() {
+        let _profile_lock = super::super::test_profile_lock();
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                super::super::clear_profile_dirs_for_test();
+                clear_campaign_active_for_test();
+            }
+        }
+        let _reset = Reset;
+        clear_campaign_active_for_test();
+
+        let p1 = Folder::new();
+        let p2 = Folder::new();
+        super::super::set_profile_dirs(&p1.0).unwrap();
+
+        let cfg = c_string("default");
+        let open_block = block(std::ptr::null(), std::ptr::null_mut(), None);
+        assert_eq!(open_async(0, cfg.as_ptr(), false, open_block), S_OK);
+        let mut store_ptr = 0usize;
+        assert_eq!(opened(open_block, &mut store_ptr), S_OK);
+        let store = store_ptr as *const Store;
+
+        // Opening the store or reading profile settings does NOT lock out live switching.
+        let settings_name = c_string("SettingsProfileSettings");
+        let mut s_slot_ptr = 0usize;
+        assert_eq!(slot(store, settings_name.as_ptr(), &mut s_slot_ptr), S_OK);
+        let s_slot = s_slot_ptr as *const Slot;
+        assert!(!campaign_active(), "open_async alone must not mark campaign saves active");
+
+        let p2_root = p2.0.join("saves").join(format!("{:016X}", user::ID)).join("default");
+        std::fs::create_dir_all(&p2_root).unwrap();
+        write(&p2_root, "Player_Slot2", Some("Save Two"), &vec![new("data", b"ok")]).unwrap();
+
+        // Switching profile dirs dynamically redirects the already-open Store & Slot handles.
+        super::super::set_profile_dirs(&p2.0).unwrap();
+        assert!(!campaign_active());
+
+        extern "system" fn collect_names(info: *const SlotInfo, ctx: *mut c_void) -> bool {
+            // SAFETY: test vector passed as context and valid C string from tell_of.
+            unsafe {
+                let names = &mut *(ctx as *mut Vec<String>);
+                names.push(std::ffi::CStr::from_ptr((*info).name).to_string_lossy().into_owned());
+            }
+            true
+        }
+        let mut found = Vec::new();
+        assert_eq!(each_slot(store, (&mut found as *mut Vec<String>).cast(), Some(collect_names)), S_OK);
+        assert_eq!(found, vec!["Player_Slot2".to_owned()]);
+
+        // Reading or writing a campaign slot marks campaign saves active.
+        let camp_name = c_string("Player_Slot2");
+        let mut c_slot_ptr = 0usize;
+        assert_eq!(slot(store, camp_name.as_ptr(), &mut c_slot_ptr), S_OK);
+        let c_slot = c_slot_ptr as *const Slot;
+        let read_block = block(std::ptr::null(), std::ptr::null_mut(), None);
+        assert_eq!(read_async(c_slot, std::ptr::null(), 0, read_block), S_OK);
+        assert!(campaign_active(), "reading a campaign save slot must mark campaign saves active");
+
+        close_slot(s_slot_ptr as *mut Slot);
+        close_slot(c_slot_ptr as *mut Slot);
+        close_store(store_ptr as *mut Store);
+        for b in [open_block, read_block] {
+            let _ = tasks::status(b, true);
         }
     }
 }

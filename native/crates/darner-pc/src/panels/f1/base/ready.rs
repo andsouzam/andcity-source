@@ -31,7 +31,7 @@ pub(in crate::panels::f1) fn left_out(item: Item) -> bool {
 
 /// Rows of the menu's own file that do what they say here: the menu's own, the figures of F9, and the mouse's.
 const WORKS: &[&str] =
-    &["perf_overlay", "panel_shown", "menu_layout", "menu_graphs", "picture_preset", "sensitivity", "invert_y", "vehicle_auto_center", "cutscene_gate", "cutscene_bars", "view_notice", "lt_strength", "rt_strength",
+    &["perf_overlay", "panel_shown", "menu_layout", "menu_graphs", "picture_preset", "aspect_ratio", "sensitivity", "invert_y", "vehicle_auto_center", "cutscene_gate", "cutscene_bars", "view_notice", "lt_strength", "rt_strength",
       "strength_step", "trigger_vibration_strength", "preload_workers"];
 
 /// Rows whose question this program does not have: what it always does.
@@ -54,6 +54,7 @@ fn of_option(key: &str) -> &'static str {
     match key {
         "hud_placement" => "The picture is not wider than 16:9, so the interface is at its edges already.",
         "hud_scale" => "At 3840x2160 the game draws the interface into the picture itself, so it cannot be scaled.",
+        "frame_warp" | "frame_warp_reach" => "Requires an NVIDIA RTX GPU with DLSS active.",
         _ => LATER,
     }
 }
@@ -84,7 +85,7 @@ pub(in crate::panels::f1) fn not_ready(s: &State, item: Item) -> Option<&'static
         Item::See | Item::Text | Item::Console | Item::KeyboardDriving | Item::Profile | Item::ResetControls | Item::ResetAll => true,
         Item::Heap if extra::heap().is_none() => return Some("Only the driver of NVIDIA's cards has this."),
         Item::Heap | Item::AutoDetect => true,
-        Item::Close | Item::SaveQuit | Item::SaveNow | Item::Homestead | Item::TrainerFold(_) | Item::TrainerTempt => true,
+        Item::Close | Item::SaveQuit | Item::SaveNow | Item::Homestead | Item::GraphicsAdvanced | Item::TrainerFold(_) | Item::TrainerTempt => true,
         // (Why it cannot act on this program, if it cannot, is the trainer's own note.)
         Item::Trainer(_) | Item::TrainerVehicle(_) => true,
     };

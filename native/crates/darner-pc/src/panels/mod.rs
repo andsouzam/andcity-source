@@ -56,6 +56,8 @@ static OPEN_FULLSCREEN: AtomicBool = AtomicBool::new(false);
 static OPEN_ON_MAP: AtomicBool = AtomicBool::new(false);
 /// Pending request to open F1's Save Importer list immediately.
 static OPEN_IMPORT: AtomicBool = AtomicBool::new(false);
+/// Fullscreen profile-switch restart curtain message (`Some(profile_name)` when active).
+static RESTART_CURTAIN: Mutex<Option<String>> = Mutex::new(None);
 /// How much there is of the figures: none, how fast the game runs, all.
 static FIGURES: AtomicU8 = AtomicU8::new(0);
 /// The size of the pictures the panels lie over: width, height.
@@ -181,6 +183,28 @@ pub(crate) fn take_open_fullscreen() -> bool {
 
 pub(crate) fn take_open_import() -> bool {
     OPEN_IMPORT.swap(false, AcqRel)
+}
+
+/// Shows a fullscreen Vice-dusk transition curtain while restarting mid-game for a profile switch.
+pub(crate) fn show_restart_curtain(profile_name: Option<&str>) {
+    *RESTART_CURTAIN.lock().unwrap_or_else(PoisonError::into_inner) = Some(profile_name.unwrap_or_default().to_owned());
+    if there_are_any() {
+        tell(Event::Changed);
+        #[cfg(not(test))]
+        std::thread::sleep(Duration::from_millis(160));
+    }
+}
+
+/// Clears the fullscreen restart curtain if a mid-game restart failed to spawn.
+pub(crate) fn clear_restart_curtain() {
+    *RESTART_CURTAIN.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    if there_are_any() {
+        tell(Event::Changed);
+    }
+}
+
+fn restart_curtain_target() -> Option<String> {
+    RESTART_CURTAIN.lock().unwrap_or_else(PoisonError::into_inner).clone()
 }
 
 /// The achievements' page was opened, or shows something else.
@@ -487,6 +511,7 @@ struct Panels {
     was_map_open: bool,
     map_tick: Option<Instant>,
     was_start_menu: bool,
+    was_restart_curtain: bool,
     key_again: Option<(u8, Instant)>,
     /// What the pad held there.
     held: u32,
@@ -569,7 +594,12 @@ impl Panels {
         if !map_open && self.keys.is_empty() && darner_input::pads_now().buttons == 0 {
             crate::map::page::release_close_guard();
         }
-        let start_open = if asked {
+        let curtain = restart_curtain_target();
+        let curtain_active = curtain.is_some();
+        let curtain_toggled = curtain_active != std::mem::replace(&mut self.was_restart_curtain, curtain_active);
+        let start_open = if curtain_active {
+            false
+        } else if asked {
             self.ask_menu(true);
             start_menu::sync_visibility(map_open || awards_page::is_open() || OPEN.load(Relaxed))
         } else {
@@ -594,7 +624,7 @@ impl Panels {
             start_toggled
         };
         let map_due = map_open && self.map_tick.is_none_or(|t| now >= t);
-        let (map_view, map_changed) = if map_open {
+        let (map_view, map_changed) = if map_open && !curtain_active {
             self.map_tick = Some(now + Self::MAP_GPS_TICK);
             if picture[0] != 0 {
                 crate::map::page::prepare_for_paint(picture);
@@ -609,14 +639,14 @@ impl Panels {
             (None, had)
         };
         // (Its pictures come later than the page.)
-        let awards = if map_open || start_open { None } else { awards_page::shown() };
-        let awards_changed = !map_open && !start_open && (awards != self.awards || (awards.is_some() && (another || of_page)));
+        let awards = if map_open || start_open || curtain_active { None } else { awards_page::shown() };
+        let awards_changed = !map_open && !start_open && !curtain_active && (awards != self.awards || (awards.is_some() && (another || of_page)));
         self.awards = awards;
         let menu = f1::overlay::changed();
-        let menu_changed = !map_open && (std::mem::replace(&mut self.menu, menu) != menu || another && open() || returning_from_map);
+        let menu_changed = !map_open && !curtain_active && (std::mem::replace(&mut self.menu, menu) != menu || another && open() || returning_from_map);
         // (Without a picture nobody would see it: it waits.)
         let notice_changed = picture[0] != 0 && (self.notices.turn(now) || another);
-        if !menu_changed && !awards_changed && !map_changed && !start_changed && !returning_from_map && !figures_due && !notice_changed && !another_kind {
+        if !curtain_toggled && !(curtain_active && another) && !menu_changed && !awards_changed && !map_changed && !start_changed && !returning_from_map && !figures_due && !notice_changed && !another_kind {
             return;
         }
         (self.figures, self.limits) = (figures, limits);
@@ -626,14 +656,19 @@ impl Panels {
         if picture[0] == 0 {
             return;
         }
-        if map_open || start_open {
+        if curtain_active || map_open || start_open {
             self.painted[0] = None;
         } else if menu_changed {
             let began = Instant::now();
             self.painted[0] = f1::overlay::painted((picture[0], picture[1])).map(Arc::new);
             tracing::debug!("panels: the menu is painted in {:.1} ms", began.elapsed().as_secs_f32() * 1000.0);
         }
-        if start_open && start_changed {
+        if let Some(ref prof_name) = curtain {
+            if curtain_toggled || another {
+                let name = (!prof_name.is_empty()).then_some(prof_name.as_str());
+                self.painted[4] = start_menu::paint_restart_curtain(picture, name).map(Arc::new);
+            }
+        } else if start_open && start_changed {
             self.painted[4] = start_menu::paint(picture).map(Arc::new);
         } else if map_open && map_changed {
             if let Some(pm) = map_view.as_ref().and_then(|view| map_view::paint(view, picture)) {
@@ -642,7 +677,7 @@ impl Panels {
             } else {
                 self.painted[4] = None;
             }
-        } else if !map_open && !start_open && (awards_changed || returning_from_map || start_toggled) {
+        } else if !map_open && !start_open && (awards_changed || returning_from_map || start_toggled || curtain_toggled) {
             self.painted[4] = self.awards.as_ref().and_then(|view| awards::paint(view, picture)).map(Arc::new);
         }
         if notice_changed {

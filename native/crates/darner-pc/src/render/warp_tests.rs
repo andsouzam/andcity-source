@@ -166,3 +166,15 @@ fn the_library_turns_a_picture() {
     let said = gpu.complaints();
     assert!(said.is_empty(), "{}", said.join(" | "));
 }
+
+#[test]
+fn dlss_fg_without_reflex_warp_causes_frame_warp_to_stand_aside() {
+    let was = crate::render::dlssg::reflex_warp_supported();
+    crate::render::dlssg::set_reflex_warp_for_tests(false);
+    assert!(!allows_dlss_fg_warp(true));
+    assert!(!allows_dlss_fg_warp(false));
+    crate::render::dlssg::set_reflex_warp_for_tests(true);
+    assert!(allows_dlss_fg_warp(true));
+    assert!(!allows_dlss_fg_warp(false));
+    crate::render::dlssg::set_reflex_warp_for_tests(was);
+}

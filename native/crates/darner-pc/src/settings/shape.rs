@@ -17,19 +17,30 @@ pub(super) struct Shape {
     pub(super) smaller: Option<Size>,
 }
 
-/// The picture for the size the player chose, another shape for it (0: none) and how much larger the engine is to make it. `small`: the engine has
-/// the smaller console's settings. What was asked for and cannot be is said.
+/// Computes the output width for `aspect` (`1=16:10`, `2=21:9`, `3=32:9`, `4=4:3`) at height `h`,
+/// preserving Darner's canonical sizes at 1080p/1440p and scaling cleanly for all other heights.
+fn aspect_width(h: u32, aspect: usize) -> Option<u32> {
+    match (aspect, h) {
+        (2, 1080) => Some(2560),
+        (2, 1440) => Some(3440),
+        (2, 2160) => Some(5120),
+        (1, _) => Some((((u64::from(h) * 16 / 10) + 1) & !1) as u32),
+        (2, _) => Some((((u64::from(h) * 43 / 18) + 1) & !1) as u32),
+        (3, _) => Some((((u64::from(h) * 32 / 9) + 1) & !1) as u32),
+        (4, _) => Some((((u64::from(h) * 4 / 3) + 1) & !1) as u32),
+        _ => None,
+    }
+}
+
+/// The picture for the size the player chose, another shape for it (0: none) and how much larger the engine is to make it.
+/// `small`: the engine has the smaller console's settings; aspect ratio selection remains completely free regardless of console preset.
 pub(super) fn shape(chosen: Size, aspect: usize, factor: f64, small: bool) -> (Shape, Option<String>) {
-    // (At 1440 lines, as Darner has them.)
-    const ASPECTS: [Size; 4] = [(2304, 1440), (3440, 1440), (5120, 1440), (1920, 1440)];
     let plain = |output| Shape { output, smaller: None };
-    let other = aspect.checked_sub(1).and_then(|i| ASPECTS.get(i));
-    let (size, mut why) = match other {
-        Some(&size) if chosen == (2560, 1440) && !small => (size, None),
-        Some(_) if chosen == (1920, 1080) && aspect == 2 && !small => ((2560, 1080), None),
-        Some(_) => (chosen, Some("another aspect ratio is there for 2560x1440 (or 21:9 on 1920x1080) only, with the settings of the larger console".to_owned())),
-        None => (chosen, None),
+    let size = match aspect_width(chosen.1, aspect) {
+        Some(width) => (width, chosen.1),
+        None => chosen,
     };
+    let mut why = None;
     if factor <= 1.0 {
         return (plain(size), why);
     }
@@ -72,8 +83,10 @@ mod tests {
         assert_eq!(at((3440, 1440), 0, 0.0, false), ((3440, 1440), None, false));
         assert_eq!(at((2560, 1440), 2, 0.0, false), ((3440, 1440), None, false));
         assert_eq!(at((1920, 1080), 2, 0.0, false), ((2560, 1080), None, false));
-        assert_eq!(at((1920, 1080), 1, 0.0, false), ((1920, 1080), None, true));
-        assert_eq!(at((2560, 1440), 3, 0.0, true), ((2560, 1440), None, true));
+        assert_eq!(at((1920, 1080), 1, 0.0, false), ((1728, 1080), None, false));
+        assert_eq!(at((2560, 1440), 3, 0.0, true), ((5120, 1440), None, false));
+        assert_eq!(at((2560, 1080), 3, 0.0, true), ((3840, 1080), None, false));
+        assert_eq!(at((3840, 2160), 1, 0.0, false), ((3456, 2160), None, false));
         // Larger than the window: the engine's largest, or not at all.
         assert_eq!(at((2560, 1440), 0, 1.5, false), ((3840, 2160), Some((2560, 1440)), false));
         assert_eq!(at((2560, 1440), 0, 2.0, false), ((3840, 2160), Some((2560, 1440)), false));

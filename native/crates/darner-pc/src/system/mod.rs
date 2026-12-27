@@ -47,7 +47,7 @@ pub(crate) use imports::Ours;
 pub(crate) use memory::{Allocate, Free, allocator};
 pub use movies::libraries;
 pub(crate) use darner_core::patience::Patience;
-pub(crate) use saves::{has_opened as saves_opened, roomy, settle as saves_settle};
+pub(crate) use saves::{campaign_active as campaign_save_active, roomy, settle as saves_settle};
 pub(crate) use skip::{intro_playing, skip_films};
 pub(crate) use threads::{hold_render_threads, somebody_waits};
 pub use window::Messages;
@@ -303,4 +303,10 @@ fn text(at: *const c_char) -> Option<String> {
 fn registration() -> u64 {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     NEXT.fetch_add(1, Relaxed)
+}
+
+#[cfg(test)]
+pub(crate) fn test_profile_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
 }

@@ -75,24 +75,24 @@ pub(crate) fn has_game_save(id: &str) -> bool {
 
 /// Starts the game again with this profile.
 pub fn switch_profile(id: &str) -> Result<(), String> {
-    if !all_profiles().iter().any(|p| p.id == id) {
-        return Err(format!("there is no profile {id}"));
-    }
+    let target = all_profiles().into_iter().find(|p| p.id == id).ok_or_else(|| format!("there is no profile {id}"))?;
     if let Ok(data) = shared() {
-        let _ = profiles::remember(data, id);
+        let _ = profiles::remember(data, &target.id);
     }
-    system::again(vec![(PROFILE, id.to_owned())], Vec::new());
+    crate::panels::show_restart_curtain(Some(&target.name));
+    system::again(vec![(PROFILE, target.id)], Vec::new());
     Ok(())
 }
 
-/// Switches to `id` instantaneously in-process before saves mount (returning `Ok(true)`),
-/// falling back to a process restart (`Ok(false)`) only if gameplay/saves have already loaded.
+/// Switches to `id` instantaneously in-process before campaign saves mount (returning `Ok(true)`),
+/// showing a fullscreen transition canvas and restarting only if gameplay/saves have already loaded.
 pub fn switch_profile_live(id: &str) -> Result<bool, String> {
     let all = all_profiles();
     let target = all.iter().find(|p| p.id == id).cloned().ok_or_else(|| format!("there is no profile {id}"))?;
     let data = shared().map_err(|e| e.to_string())?;
     let _ = profiles::remember(data, &target.id);
-    if system::saves_opened() || crate::render::frames::world_drawn() {
+    if system::campaign_save_active() || crate::render::frames::world_drawn() {
+        crate::panels::show_restart_curtain(Some(&target.name));
         system::again(vec![(PROFILE, target.id)], Vec::new());
         return Ok(false);
     }
@@ -238,6 +238,7 @@ mod tests {
 
     #[test]
     fn live_profile_switch_updates_dirs_and_persists_choice() {
+        let _profile_lock = system::test_profile_lock();
         struct Reset;
         impl Drop for Reset {
             fn drop(&mut self) {

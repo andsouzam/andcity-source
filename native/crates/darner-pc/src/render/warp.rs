@@ -208,6 +208,9 @@ pub(crate) fn status() -> String {
         "Waits for a frame of the game's world.",
     ];
     let now = NOW.load(Relaxed);
+    if now == Now::Aside as u8 && !super::dlssg::reflex_warp_supported() && super::generate::asked_count() > 0 {
+        return "Stands aside: this DLSS frame generation does not support Reflex Warp.".into();
+    }
     if now == Now::Turns as u8 {
         return format!("On: the last picture was turned by {:.2}°, for {:.1} ms.", f32::from_bits(DEGREES.load(Relaxed)), f32::from_bits(AGE.load(Relaxed)));
     }
@@ -549,7 +552,8 @@ impl Warp {
         window: [u32; 2],
         keeps: &mut Keeps,
     ) -> Option<(ID3D12Resource, Field)> {
-        if !wanted() || !tuning().generated || !tuning().field || picture.size != window {
+        let t = tuning();
+        if !wanted() || !dlss_allows_warp(t) || !t.field || picture.size != window {
             self.aside();
             return None;
         }
@@ -590,7 +594,7 @@ impl Warp {
             return None;
         }
         let t = tuning();
-        if !t.generated {
+        if !dlss_allows_warp(t) {
             note(Now::Aside);
             return None;
         }
@@ -808,6 +812,14 @@ impl Made {
         // SAFETY: an open list of ours; the feature and the textures are kept until it has run, and the matrices live until the call returns.
         unsafe { (ngx.evaluate)(list.as_raw(), self.feature.handle as *const c_void, map.0, std::ptr::null()) }
     }
+}
+
+fn dlss_allows_warp(t: &Tuning) -> bool {
+    allows_dlss_fg_warp(t.generated)
+}
+
+fn allows_dlss_fg_warp(generated: bool) -> bool {
+    generated && super::dlssg::reflex_warp_supported()
 }
 
 fn give_up(why: &str) {

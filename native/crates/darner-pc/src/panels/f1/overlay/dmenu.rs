@@ -504,6 +504,7 @@ pub enum Hit {
     Tab(usize),
     /// A row: `back` on its left arrow, `tag` on the tags before its value.
     Row { row: usize, back: bool, tag: bool },
+    Choice(usize),
     Answer(bool),
     /// A key of the text box's keyboard.
     Key(usize),
@@ -531,6 +532,7 @@ struct Hits {
     tabs: Vec<(usize, [u32; 4])>,
     /// Each row: its rect, its left arrow's span and its tags' span (x, from the box's left).
     rows: Vec<(usize, [u32; 4], Option<(u32, u32)>, Option<(u32, u32)>)>,
+    options: Vec<(usize, [u32; 4])>,
     answers: Vec<(bool, [u32; 4])>,
     /// The text box's keys; while it is open nothing else takes a click.
     keys: Vec<(usize, [u32; 4])>,
@@ -611,6 +613,9 @@ impl Hits {
         }
         if let Some((tab, _)) = h.tabs.iter().find(|(_, r)| inside(*r, at)) {
             return Some(Hit::Tab(*tab));
+        }
+        if let Some((idx, _)) = h.options.iter().find(|(_, r)| inside(*r, at)) {
+            return Some(Hit::Choice(*idx));
         }
         if let Some(map_r) = h.map
             && inside(map_r, at)

@@ -539,7 +539,7 @@ mod tests {
         std::fs::create_dir_all(&at).unwrap();
         let ini = at.join("settings.ini");
 
-        let mut opts: Vec<super::super::Opt> = SETTINGS
+        let opts: Vec<super::super::Opt> = SETTINGS
             .iter()
             .map(|def| {
                 let wanted = match def.key {
@@ -557,21 +557,35 @@ mod tests {
             live: true,
         };
         let preset_idx = extra::start("picture_preset").unwrap();
+        let aspect_idx = extra::start("aspect_ratio").unwrap();
+        let mode_idx = extra::start("display_mode").unwrap();
+        let series_s_idx = STARTS[preset_idx].values.iter().position(|(v, _)| *v == "series_s").unwrap();
         let ps5_idx = STARTS[preset_idx].values.iter().position(|(v, _)| *v == "ps5").unwrap();
         let ps5_pro_idx = STARTS[preset_idx].values.iter().position(|(v, _)| *v == "ps5_pro").unwrap();
+        let aspect_21_9 = STARTS[aspect_idx].values.iter().position(|(v, _)| *v == "21:9").unwrap();
+        let aspect_32_9 = STARTS[aspect_idx].values.iter().position(|(v, _)| *v == "32:9").unwrap();
+        let mode_borderless = STARTS[mode_idx].values.iter().position(|(v, _)| *v == "borderless").unwrap();
+        menu::set_value(&mut s, "aspect_ratio", Some(STARTS[aspect_idx].values[aspect_21_9].0));
+        menu::set_value(&mut s, "display_mode", Some(STARTS[mode_idx].values[mode_borderless].0));
 
-        apply_preset(&mut s, preset_idx, ps5_pro_idx);
-        assert_eq!(current(&s, preset_idx), ps5_pro_idx);
+        for idx in [series_s_idx, ps5_idx, ps5_pro_idx] {
+            apply_preset(&mut s, preset_idx, idx);
+            assert_eq!(current(&s, preset_idx), idx);
+            assert_eq!(current(&s, aspect_idx), aspect_21_9);
+            assert_eq!(current(&s, mode_idx), mode_borderless);
+        }
 
-        // Changing resolution afterwards must keep PS5 Pro active rather than reverting to Custom.
+        // Changing resolution or aspect ratio afterwards must keep PS5 Pro active rather than reverting to Custom.
         let res_opt = s.opts.iter().position(|o| o.def.key == "resolution").unwrap();
         s.opts[res_opt].wanted = super::super::parse(s.opts[res_opt].def, "3440x1440").flatten();
+        menu::set_value(&mut s, "aspect_ratio", Some(STARTS[aspect_idx].values[aspect_32_9].0));
         assert_eq!(current(&s, preset_idx), ps5_pro_idx);
 
         apply_preset(&mut s, preset_idx, ps5_idx);
         assert_eq!(current(&s, preset_idx), ps5_idx);
-        // Resolution stays untouched when switching presets.
+        // Resolution and aspect ratio stay untouched when switching presets.
         assert_eq!(s.opts[res_opt].wanted, super::super::parse(s.opts[res_opt].def, "3440x1440").flatten());
+        assert_eq!(current(&s, aspect_idx), aspect_32_9);
         let _ = std::fs::remove_dir_all(&at);
     }
 }

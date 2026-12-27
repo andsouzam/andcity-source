@@ -3,6 +3,7 @@
 //! Its model is `nvngx_dlssg.dll` in one of the folders DLSS's is looked for in. Without one there the driver may take one of its own: that of driver
 //! 621.40 (310.2.1) made the feature and then refused every picture (0xbad00005), where 310.9.16 made them all (RTX 5070).
 use std::ffi::c_void;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT;
@@ -24,9 +25,27 @@ pub(super) fn never(why: &str) -> bool {
     why.starts_with(NEVER)
 }
 
+static REFLEX_WARP: AtomicBool = AtomicBool::new(false);
+static BACKBUFFER_FRAME_ID: AtomicU32 = AtomicU32::new(1);
+
+/// Whether the loaded DLSS frame generation runtime supports Reflex Frame Warp distortion fields (`DLSSG.ReflexWarp.Available == 1`).
+pub(super) fn reflex_warp_supported() -> bool {
+    REFLEX_WARP.load(Relaxed)
+}
+
+#[cfg(test)]
+pub(super) fn set_reflex_warp_for_tests(supported: bool) {
+    REFLEX_WARP.store(supported, Relaxed);
+}
+
 /// What the driver's part says of it: how many pictures to a frame at the most, or why none.
 pub(super) fn able(can: Map) -> Result<u32, String> {
     let number = |name| can.get(slot::GET_I32, name);
+    let reflex_warp = number(c"DLSSG.ReflexWarp.Available") == Some(1);
+    REFLEX_WARP.store(reflex_warp, Relaxed);
+    if !reflex_warp {
+        tracing::info!("frame generation: DLSS reports DLSSG.ReflexWarp.Available = 0 (Frame Warp stands aside during DLSS FG)");
+    }
     if number(c"FrameGeneration.NeedsUpdatedDriver").is_some_and(|v| v != 0) {
         let least = [c"FrameGeneration.MinDriverVersionMajor", c"FrameGeneration.MinDriverVersionMinor"].map(|n| can.get(slot::GET_U32, n));
         return Err(format!("the driver is too old for it (at least {least:?})"));
@@ -229,7 +248,9 @@ impl Work<'_> {
         ] {
             map.f32(name, value);
         }
+        let frame_id = BACKBUFFER_FRAME_ID.fetch_add(1, Relaxed);
         for (name, value) in [
+            (c"DLSSG.BackbufferFrameID", frame_id),
             (c"DLSSG.MultiFrameCount", self.into.len() as u32),
             (c"DLSSG.ColorBuffersHDR", self.bright.into()),
             (c"DLSSG.DepthInverted", said.inverted.into()),

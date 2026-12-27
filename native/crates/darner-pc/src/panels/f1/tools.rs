@@ -560,7 +560,9 @@ pub(super) fn switch_player(s: &mut State, name: Option<&str>) {
         return;
     }
     SWITCH_ARMED.store(false, Ordering::Relaxed);
+    crate::panels::show_restart_curtain(Some(&next.name));
     if !super::extra::restart_as_profile(&next.id) {
+        crate::panels::clear_restart_curtain();
         say(s, t("look.switch_player.failed"));
     }
 }

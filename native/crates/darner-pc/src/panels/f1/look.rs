@@ -30,6 +30,8 @@ pub(super) struct Place {
     pub(super) expert: bool,
     /// Fullscreen integrated pause menu presentation (`Pause > Menu AndCity`).
     pub(super) fullscreen: bool,
+    /// Expands curated advanced graphics options inside `Gráficos` (`Menu AndCity`).
+    pub(super) graphics_advanced: bool,
     /// A bar menu (Profile, or the save button's chevron) opened from the simple view's
     /// footer: it is drawn over the footer, and closing it gives the footer its focus back.
     footer_menu: bool,
@@ -196,6 +198,8 @@ pub(super) enum Item {
     SaveNow,
     /// Opens Homestead property menu (`mods/homestead.dll`) from F1 / Quick menu.
     Homestead,
+    /// Expands/collapses curated advanced graphics options under Fullscreen Graphics.
+    GraphicsAdvanced,
     /// Darner's MOUSE AND KEYBOARD: `enabled` in `controls.ini`, at once.
     Mnk,
     /// One of Darner's KEY BINDINGS: a control of `mouse::CONTROLS`; Enter,
@@ -468,6 +472,33 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
 /// redundant Pause buttons (Conquistas, Mapa, Homestead) while keeping overlay mode untouched.
 const FULLSCREEN_LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
     (
+        "look.tab.display",
+        &[
+            (
+                "look.section.output",
+                &[
+                    "resolution",
+                    "+aspect_ratio",
+                    "+display_mode",
+                    "+vsync",
+                    "sync_interval",
+                    "frame_rate",
+                    "reflex",
+                    "frame_warp",
+                    "frame_warp_reach",
+                    "+hdr",
+                    "+hdr_paper_white",
+                    "+hdr_max_nits",
+                    "+supersampling",
+                    "+stretch",
+                    "+pause_bars",
+                    "+cutscene_bars",
+                ],
+            ),
+            ("look.section.image", &["exposure", "gamma", "color_temperature", "hud_placement", "hud_scale"]),
+        ],
+    ),
+    (
         "look.tab.picture",
         &[
             ("look.section.presets", &["+picture_preset"]),
@@ -490,31 +521,21 @@ const FULLSCREEN_LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
             ),
             ("look.section.ray_tracing", &["+ray_tracing", "+ray_reconstruction", "+rr_preset", "+rr_raw"]),
             ("look.section.world", &["crowd_density", "traffic_density", "draw_distance"]),
-        ],
-    ),
-    (
-        "look.tab.display",
-        &[
             (
-                "look.section.output",
+                "look.section.effects",
                 &[
-                    "resolution",
-                    "+aspect_ratio",
-                    "+display_mode",
-                    "+vsync",
-                    "sync_interval",
-                    "frame_rate",
-                    "reflex",
-                    "+hdr",
-                    "+hdr_paper_white",
-                    "+hdr_max_nits",
-                    "+supersampling",
-                    "+stretch",
-                    "+pause_bars",
-                    "+cutscene_bars",
+                    "+vignette",
+                    "+aim_vignette",
+                    "+darkening_strength",
+                    "+screen_gradient",
+                    "+screen_overlay",
+                    "+lens_flare",
+                    "+depth_of_field",
+                    "+heat_haze",
+                    "motion_blur",
                 ],
             ),
-            ("look.section.image", &["exposure", "gamma", "color_temperature", "hud_placement", "hud_scale"]),
+            ("look.section.advanced_graphics", &["*graphics_advanced"]),
         ],
     ),
     (
@@ -1145,61 +1166,110 @@ fn untested_tab(key: &str) -> usize {
     }
 }
 
+/// Curated extra graphics options revealed inside `look.tab.picture` when `*graphics_advanced` is expanded.
+const FULLSCREEN_GRAPHICS_ADVANCED: &[(&str, &[&str])] = &[
+    (
+        "look.section.rt_shadows",
+        &[
+            "+distant_rt_shadows",
+            "rt_directional_shadows",
+            "rt_dynamic_shadows",
+            "rt_lod_light_shadows",
+            "rt_local_shadows",
+        ],
+    ),
+    (
+        "look.section.lighting",
+        &[
+            "lighting_quality",
+            "global_illumination_quality",
+            "reflection_quality",
+            "+reflection_estimate",
+            "+light_estimate",
+            "shadow_soft_shadows",
+            "volumetrics_quality",
+        ],
+    ),
+    (
+        "look.section.texture_memory",
+        &[
+            "texture_quality",
+            "texture_detail",
+            "sharper_textures",
+            "texture_streaming_quality",
+            "+aniso",
+            "+mip_bias",
+        ],
+    ),
+];
+
+/// Builds sections for a layout table, sharing key resolution across base and expandable sections.
+fn build_layout_sections(
+    s: &State,
+    sections: &[(&'static str, &[&'static str])],
+    placed: &mut [bool],
+) -> Vec<Section> {
+    let find = |key: &str| s.opts.iter().position(|o| o.def.key == key);
+    sections
+        .iter()
+        .map(|(title, keys)| Section {
+            title,
+            items: keys
+                .iter()
+                .filter_map(|&k| {
+                    if k == "*see" {
+                        return Some(Item::See);
+                    }
+                    if k == "*text" {
+                        return Some(Item::Text);
+                    }
+                    if k == "*heap" {
+                        return Some(Item::Heap);
+                    }
+                    if let Some(item) = tools_item(k) {
+                        return Some(item);
+                    }
+                    if k == "*keyboard_driving" {
+                        return Some(Item::KeyboardDriving);
+                    }
+                    if k == "*mnk" {
+                        return Some(Item::Mnk);
+                    }
+                    if k == "*pad_map" {
+                        return Some(Item::PadMap);
+                    }
+                    if let Some(key) = k.strip_prefix('+') {
+                        return super::extra::start(key).map(Item::Start);
+                    }
+                    if k == "*console" {
+                        return Some(Item::Console);
+                    }
+                    let o = find(k).filter(|&o| matches!(s.opts[o].def.page, Page::Picture | Page::Untested))?;
+                    placed[o] = true;
+                    if (k == "frame_warp" || k == "frame_warp_reach")
+                        && !s.menu.look.fullscreen
+                        && !crate::panels::f1::base::gpu::dlss::framewarp::offered()
+                    {
+                        return None;
+                    }
+                    Some(Item::Opt(o))
+                })
+                .collect(),
+        })
+        .collect()
+}
+
 /// Shared layout builder used by both Fullscreen Menu AndCity and classic Overlay mode.
 fn build_layout_tabs(
     s: &State,
     layout: &[(&'static str, &[(&'static str, &[&'static str])])],
     placed: &mut [bool],
 ) -> Vec<Tab> {
-    let find = |key: &str| s.opts.iter().position(|o| o.def.key == key);
     layout
         .iter()
         .map(|(name, sections)| Tab {
             name,
-            sections: sections
-                .iter()
-                .map(|(title, keys)| Section {
-                    title,
-                    items: keys
-                        .iter()
-                        .filter_map(|&k| {
-                            if k == "*see" {
-                                return Some(Item::See);
-                            }
-                            if k == "*text" {
-                                return Some(Item::Text);
-                            }
-                            if k == "*heap" {
-                                return Some(Item::Heap);
-                            }
-                            if let Some(item) = tools_item(k) {
-                                return Some(item);
-                            }
-                            if k == "*keyboard_driving" {
-                                return Some(Item::KeyboardDriving);
-                            }
-                            if k == "*mnk" {
-                                return Some(Item::Mnk);
-                            }
-                            if k == "*pad_map" {
-                                return Some(Item::PadMap);
-                            }
-                            if let Some(key) = k.strip_prefix('+') {
-                                return super::extra::start(key).map(Item::Start);
-                            }
-                            if k == "*console" {
-                                return Some(Item::Console);
-                            }
-                            let o = find(k).filter(|&o| matches!(s.opts[o].def.page, Page::Picture | Page::Untested))?;
-                            placed[o] = true;
-                            if (k == "frame_warp" || k == "frame_warp_reach") && !crate::panels::f1::base::gpu::dlss::framewarp::offered() {
-                                return None;
-                            }
-                            Some(Item::Opt(o))
-                        })
-                        .collect(),
-                })
-                .collect(),
+            sections: build_layout_sections(s, sections, placed),
         })
         .collect()
 }
@@ -1258,6 +1328,11 @@ fn tabs(s: &State) -> Vec<Tab> {
     let mut placed = vec![false; s.opts.len()];
     if s.menu.look.fullscreen {
         let mut tabs = build_layout_tabs(s, FULLSCREEN_LAYOUT, &mut placed);
+        if (s.menu.look.graphics_advanced || s.menu.look.search.is_some())
+            && let Some(picture) = tabs.iter_mut().find(|t| t.name == "look.tab.picture")
+        {
+            picture.sections.extend(build_layout_sections(s, FULLSCREEN_GRAPHICS_ADVANCED, &mut placed));
+        }
         finalize_tabs(s, &mut tabs, false);
         for t in &mut tabs {
             t.sections.retain(|sec| !sec.items.is_empty());
@@ -1470,6 +1545,7 @@ fn label_of(s: &State, item: Item) -> String {
         Item::Start(i) => super::extra::words(super::extra::STARTS[i].key, "label").to_owned(),
         Item::Bind(i) => t(&format!("look.bind.{}", mouse::CONTROLS[i].key)).to_owned(),
         Item::Text => t("look.text.label").to_owned(),
+        Item::GraphicsAdvanced => t("look.graphics_advanced.label").to_owned(),
         Item::Neural(k) => neural::label(k),
         Item::Online(r) => online::label(&s.path, r),
         Item::Map(r) => crate::map::label(r),
@@ -1595,10 +1671,6 @@ pub(super) fn typed(s: &mut State, text: &str) -> bool {
 /// they open as soon as the Ray tracing row is set OFF.
 fn waiting(s: &State, i: usize) -> Option<&'static str> {
     let key = super::extra::STARTS[i].key;
-    if key == "aspect_ratio" {
-        let size = opt_of(s, "resolution").and_then(value_of).map(crate::panels::f1::base::game::settings::size_of);
-        return shape_note(size, super::menu::series_s(s), super::extra::current(s, i));
-    }
     if super::base::ready::start(key) {
         return None;
     }
@@ -1614,24 +1686,38 @@ fn waiting(s: &State, i: usize) -> Option<&'static str> {
         .or_else(|| super::lighting::rays_note(s, key))
 }
 
-/// The note of the Aspect ratio row where it does nothing: the start gives another shape to a chosen 2560x1440 (or 21:9 on 1920x1080) only, and not
-/// with the smaller console's settings (`crate::settings`). A row that has another shape stays open, to be put back.
-fn shape_note(chosen: Option<(u32, u32)>, small: bool, at: usize) -> Option<&'static str> {
-    (at == 0 && (small || !matches!(chosen, Some((2560, 1440) | (1920, 1080))))).then_some(if small {
-        "Works with the Series X settings only (Console)."
-    } else {
-        "Works with Resolution 2560x1440 (or 21:9 at 1920x1080) only. At any other Resolution, that one is the shape: leave this on 16:9."
-    })
-}
-
 #[test]
-fn another_shape_is_offered_where_the_start_makes_one() {
-    assert_eq!(shape_note(Some((2560, 1440)), false, 0), None);
-    assert_eq!(shape_note(Some((1920, 1080)), false, 0), None);
-    assert!(shape_note(Some((3840, 1600)), false, 0).is_some());
-    assert!(shape_note(None, false, 0).is_some());
-    assert!(shape_note(Some((2560, 1440)), true, 0).is_some());
-    assert_eq!(shape_note(Some((3840, 1600)), false, 2), None, "a shape kept from before can be put back");
+fn aspect_ratio_remains_unlocked_for_all_resolutions_and_console_presets() {
+    let aspect_idx = super::extra::start("aspect_ratio").expect("aspect_ratio row exists");
+    for small in [false, true] {
+        for res in [None, Some("1920x1080"), Some("2560x1080"), Some("2560x1440"), Some("3840x2160")] {
+            let mut opts: Vec<super::Opt> = super::SETTINGS
+                .iter()
+                .map(|def| {
+                    let wanted = if def.key == "resolution" {
+                        res.and_then(|v| super::parse(def, v).flatten())
+                    } else {
+                        None
+                    };
+                    super::Opt { def, wanted, running: wanted, title: None, env: None, ready: true }
+                })
+                .collect();
+            let mut m = super::menu::Menu::default();
+            let mut map = std::collections::BTreeMap::new();
+            map.insert("console".to_owned(), if small { "series-s" } else { "series-x" }.to_owned());
+            map.insert("aspect_ratio".to_owned(), "16:9".to_owned());
+            m.values = Some(map);
+            let s = State {
+                file: super::file::File::parse(""),
+                path: std::path::PathBuf::from("settings.ini"),
+                opts: std::mem::take(&mut opts),
+                menu: m,
+                live: true,
+            };
+            assert_eq!(waiting(&s, aspect_idx), None, "small={small} res={res:?}");
+            assert!(values_of(&s, &Item::Start(aspect_idx)).is_some(), "small={small} res={res:?}");
+        }
+    }
 }
 
 /// Darner's Tools and Fullscreen Save/System rows by their `LAYOUT` / `FULLSCREEN_LAYOUT` keys.
@@ -1651,6 +1737,7 @@ fn tools_item(key: &str) -> Option<Item> {
         "*switch_player" => Item::SwitchPlayer,
         "*restart" => Item::Restart("look.save_restart"),
         "*neural_enabled" => Item::Neural("enabled"),
+        "*graphics_advanced" => Item::GraphicsAdvanced,
         _ => return None,
     })
 }
@@ -2197,6 +2284,7 @@ fn set_to(s: &mut State, item: Item, to: usize) {
         | Item::SaveQuit
         | Item::SaveNow
         | Item::Homestead
+        | Item::GraphicsAdvanced
         | Item::Bind(_)
         | Item::TrainerFold(_)
         | Item::TrainerTempt
@@ -2530,6 +2618,7 @@ fn click_inner(s: &mut State, hit: dmenu::Hit) {
                         | Item::SaveQuit
                         | Item::SaveNow
                         | Item::Homestead
+                        | Item::GraphicsAdvanced
                 )
             ) || (!back && matches!(list.get(item), Some(Item::TrainerVehicle(_))))
                 || matches!(list.get(item), Some(&Item::Map(r)) if crate::map::is_action(r))
@@ -2551,6 +2640,19 @@ fn click_inner(s: &mut State, hit: dmenu::Hit) {
         dmenu::Hit::FullscreenBack => act_on(s, BACK),
         dmenu::Hit::FullscreenReset => act_on(s, RESET),
         dmenu::Hit::FullscreenResetAll => act_on(s, RESET_ALL),
+        dmenu::Hit::Choice(idx) => {
+            let tab = s.menu.look.tab;
+            let tabs = tabs(s);
+            if let Some(page) = tabs.get(tab) {
+                let list = rows(page);
+                let at = s.menu.look.row.get(tab).copied().unwrap_or(0).min(list.len().saturating_sub(1));
+                if let Some(&item) = list.get(at) {
+                    s.menu.look.choosing = None;
+                    note_recent(item);
+                    set_to(s, item, idx);
+                }
+            }
+        }
         // A trigger opens its menu and closes it again; another place acts at once.
         dmenu::Hit::Bar(spot) => {
             if s.menu.look.open.is_some_and(|(from, _)| from == spot) {
@@ -2985,6 +3087,13 @@ pub(super) fn act_on(s: &mut State, act: u32) {
                 if new_len > 0 && s.menu.look.row[tab] >= new_len {
                     s.menu.look.row[tab] = new_len - 1;
                     s.menu.look.top = None;
+                }
+            }
+            Some(Item::GraphicsAdvanced) => {
+                if act & RESET != 0 {
+                    s.menu.look.graphics_advanced = false;
+                } else if act & (CONFIRM | LEFT | RIGHT) != 0 {
+                    s.menu.look.graphics_advanced = !s.menu.look.graphics_advanced;
                 }
             }
             Some(&Item::Neural(k)) => {
@@ -3523,6 +3632,17 @@ fn view(s: &State) -> View {
                         control: if matches!(k, "enabled" | "mask" | "ui") { Control::Switch(r.at == 1) } else { Control::Choice }, dim: false, pending: false,
                     }
                 }
+                Item::GraphicsAdvanced => Line::Row {
+                    label: t("look.graphics_advanced.label").to_owned(),
+                    value: t(if s.menu.look.graphics_advanced { "look.graphics_advanced.hide" } else { "look.graphics_advanced.show" }).to_owned(),
+                    values: vec![
+                        t("look.graphics_advanced.show").to_owned(),
+                        t("look.graphics_advanced.hide").to_owned(),
+                    ],
+                    control: Control::Switch(s.menu.look.graphics_advanced),
+                    dim: false,
+                    pending: false,
+                },
                 Item::Heap => {
                     let read = super::extra::heap();
                     let pending = super::extra::asked().is_some_and(|a| Some(Some(a)) != read);
@@ -3803,6 +3923,12 @@ fn view(s: &State) -> View {
             let options = r.values.into_iter().enumerate().map(|(i,v)| (v, i == r.at)).collect();
             (neural::label(k), r.help, options, vec![crate::panels::f1::base::gpu::dlss::neural::status()])
         }
+        Some(Item::GraphicsAdvanced) => (
+            t("look.graphics_advanced.label").to_owned(),
+            t("look.graphics_advanced.about").to_owned(),
+            Vec::new(),
+            Vec::new(),
+        ),
         Some(Item::Heap) => {
             let read = super::extra::heap();
             let mut notes = vec![t("look.heap.admin").to_owned()];
@@ -4372,6 +4498,7 @@ pub(super) fn simple(key: &str) -> bool {
     matches!(
         key,
         "resolution" | "frame_rate" | "frame_generation" | "frame_generator" | "reflex"
+            | "frame_warp" | "frame_warp_reach"
             | "upscaler" | "upscaler_mode" | "upscaler_sharpening" | "texture_detail" | "motion_blur" | "exposure" | "color_temperature" | "gamma" | "reflection_quality" | "scaling_mode"
     )
 }
@@ -4784,15 +4911,20 @@ mod memory_tests {
             .iter()
             .flat_map(|(_, secs)| secs.iter().flat_map(|(_, keys)| keys.iter().copied()))
             .collect();
-        for required in ["*import_save", "*export_save", "*add_player", "*switch_player", "+picture_preset", "*neural_enabled", "frame_generation", "+ray_reconstruction", "+rr_raw", "+ray_tracing", "resolution", "+aspect_ratio"] {
+        for required in ["*import_save", "*export_save", "*add_player", "*switch_player", "+picture_preset", "*neural_enabled", "frame_generation", "+ray_reconstruction", "+rr_raw", "+ray_tracing", "resolution", "+aspect_ratio", "reflex", "frame_warp", "frame_warp_reach", "+vignette", "+screen_gradient", "*graphics_advanced"] {
             assert!(all_keys.contains(&required), "missing {required} in FULLSCREEN_LAYOUT");
         }
+        let tab_names: Vec<&str> = FULLSCREEN_LAYOUT.iter().map(|(name, _)| *name).collect();
+        let display_pos = tab_names.iter().position(|&name| name == "look.tab.display").unwrap();
+        let picture_pos = tab_names.iter().position(|&name| name == "look.tab.picture").unwrap();
+        assert!(display_pos < picture_pos, "Tela (display) tab must come before Graphics (picture)");
         let picture_keys: Vec<&str> = FULLSCREEN_LAYOUT
             .iter()
             .find(|(name, _)| *name == "look.tab.picture")
             .map(|(_, secs)| secs.iter().flat_map(|(_, keys)| keys.iter().copied()).collect())
             .unwrap_or_default();
         assert!(picture_keys.contains(&"+picture_preset"), "+picture_preset must live in Graphics tab");
+        assert!(picture_keys.contains(&"+vignette") && picture_keys.contains(&"+screen_gradient") && picture_keys.contains(&"*graphics_advanced"));
         assert!(!all_keys.contains(&"*console"), "unified Console/Quality preset must not duplicate *console in FULLSCREEN_LAYOUT");
         let overlay_keys: Vec<&str> = super::LAYOUT
             .iter()
@@ -4802,7 +4934,7 @@ mod memory_tests {
         assert!(!overlay_keys.contains(&"*console"), "unified Console/Quality preset must not duplicate *console in overlay LAYOUT");
         assert!(!all_keys.contains(&"*homestead"));
         assert_eq!(tools_item("*import_save"), Some(Item::ImportSave));
-        let tab_names: Vec<&str> = FULLSCREEN_LAYOUT.iter().map(|(name, _)| *name).collect();
+        assert_eq!(tools_item("*graphics_advanced"), Some(Item::GraphicsAdvanced));
         assert!(tab_names.contains(&"look.tab.saves"));
         assert!(tab_names.contains(&"look.tab.game"));
         assert!(!tab_names.contains(&"look.tab.game_saves"));
@@ -4830,7 +4962,7 @@ mod memory_tests {
             live: true,
         };
         s.menu.look.fullscreen = true;
-        s.menu.look.tab = 0;
+        s.menu.look.tab = 1;
         let v = super::view(&s);
         let rows: Vec<(&str, &[String])> = v
             .lines
@@ -4852,6 +4984,22 @@ mod memory_tests {
         assert!(preset_values.iter().any(|v| v == "Xbox Series X"));
         let dv = super::darner_view(&v);
         assert!(dv.rows.iter().any(|r| matches!(r, dmenu::MenuRow::Setting { label, .. } if label.contains("Console"))));
+
+        // Advanced graphics options start collapsed and expand when toggled.
+        assert!(!rows.iter().any(|(label, _)| label.contains("Distant RT shadows")));
+        s.menu.look.graphics_advanced = true;
+        let v_adv = super::view(&s);
+        let adv_labels: Vec<&str> = v_adv
+            .lines
+            .iter()
+            .filter_map(|l| match l {
+                super::Line::Row { label, .. } => Some(label.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(adv_labels.iter().any(|l| l.contains("Distant RT shadows")));
+        assert!(adv_labels.iter().any(|l| l.contains("Lighting quality")));
+        assert!(adv_labels.iter().any(|l| l.contains("Texture quality")));
     }
 
     #[test]

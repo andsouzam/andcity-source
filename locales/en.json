@@ -607,7 +607,7 @@
         "look.start.advisor.label": "Start-up advice",
         "look.start.aim_vignette.about": "Off: no vignette when aiming or moving fast. Needs the title's 1.0.2.1 executable; another one is left as it is.",
         "look.start.aim_vignette.label": "Aim and speed vignette",
-        "look.start.aspect_ratio.about": "The shape of the picture: Series X at 2560x1440 only (not at 3840x2160 or with Series S). Pick your monitor's shape to fill it; another shape is shown with black bars. 16:9 is 2560x1440.",
+        "look.start.aspect_ratio.about": "Output aspect ratio (16:9, 16:10, 21:9, 32:9, or 4:3): freely selectable at any resolution and independent of the Console / Quality preset.",
         "look.start.aspect_ratio.label": "Aspect ratio",
         "look.start.async_submit.about": "In AndCity: the work for the card is sent from a thread of AndCity's, in order. Needs AndCity's line of submissions.",
         "look.start.async_submit.label": "ASYNC SUBMIT (FRAME GEN WITHOUT THIN)",
@@ -2410,6 +2410,12 @@
         "look.homestead.value": "Open",
         "look.homestead.about": "Opens the Homestead property and decorating menu directly (instead of holding L3 + R3 on a controller or pressing H on keyboard). Use on foot in free roam from the quick menu (View + Menu on controller, or F1/F10).",
         "look.homestead.pause_note": "Exit Pause and open this menu in free roam on foot (View + Menu on controller, or F1) to launch Homestead right away.",
-        "achievements.pause_homestead_entry": "Homestead"
+        "achievements.pause_homestead_entry": "Homestead",
+        "look.section.lighting": "Lighting",
+        "look.section.advanced_graphics": "Advanced",
+        "look.graphics_advanced.label": "Advanced",
+        "look.graphics_advanced.show": "Show",
+        "look.graphics_advanced.hide": "Hide",
+        "look.graphics_advanced.about": "Expands or collapses extra graphics options below: RT shadows, lighting, and texture quality/streaming."
     }
 }

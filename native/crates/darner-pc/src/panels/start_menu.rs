@@ -588,6 +588,48 @@ pub(crate) fn paint(picture: [u32; 2]) -> Option<Pane> {
     Some(Pane { at: [0, 0], size: [w, h], texels: vice_theme::canvas_to_texels(&mut c) })
 }
 
+/// Paints a fullscreen Vice-dusk transition curtain while restarting mid-game for a profile switch.
+pub(crate) fn paint_restart_curtain(picture: [u32; 2], profile_name: Option<&str>) -> Option<Pane> {
+    let [w, h] = picture;
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let mut c = Canvas::new(w, h)?;
+    vice_theme::draw_dusk_backdrop(&mut c);
+
+    let pt = !i18n::language().starts_with("en");
+    let k = (h as f32 / 1080.0).clamp(0.45, 2.5);
+    let wf = w as f32;
+    let hf = h as f32;
+
+    let title_face = Face::ui((34.0 * k).round().max(18.0) as u32, true);
+    let sub_face = Face::ui((20.0 * k).round().max(12.0) as u32, false);
+    let title = if pt { "CARREGANDO PERFIL..." } else { "LOADING PROFILE..." };
+    let subtitle = match profile_name.filter(|n| !n.trim().is_empty()) {
+        Some(name) if pt => format!("Ativando {name} e recarregando a sessão com segurança."),
+        Some(name) => format!("Activating {name} and reloading session cleanly."),
+        None if pt => "Reiniciando a sessão para carregar o novo perfil com segurança.".to_owned(),
+        None => "Reloading session cleanly for the selected profile.".to_owned(),
+    };
+
+    let tw = c.text_size(title, title_face).0 as f32;
+    let sw = c.text_size(&subtitle, sub_face).0 as f32;
+    let cx = wf * 0.5;
+    let cy = hf * 0.46;
+    c.text_mid((cx - tw * 0.5).round() as i32, cy.round() as i32, title, title_face, palette::TEXT_WHITE, false);
+    let bar_w = (tw.max(sw) * 0.55).clamp(180.0 * k, wf * 0.45);
+    c.shade(
+        (cx - bar_w * 0.5, cy + 28.0 * k, cx + bar_w * 0.5, cy + 32.0 * k),
+        palette::ACCENT_PINK,
+        palette::STATUS_AMBER,
+        0.95,
+        0.95,
+    );
+    c.text_mid((cx - sw * 0.5).round() as i32, (cy + 58.0 * k).round() as i32, &subtitle, sub_face, palette::TEXT_MUTED, false);
+
+    Some(Pane { at: [0, 0], size: [w, h], texels: vice_theme::canvas_to_texels(&mut c) })
+}
+
 fn help_for(kind: &RowKind, pt: bool) -> (String, String) {
     match kind {
         RowKind::Play { has_save } => {
