@@ -166,7 +166,26 @@ pub(crate) fn load(path: PathBuf) {
     for o in &mut s.opts {
         o.running = o.wanted;
     }
+    s.menu.running_starts = (0..extra::STARTS.len()).map(|i| extra::current(&s, i)).collect();
+    s.menu.initial_mnk = Some(base::modules::gameinput::mouse::live_enabled());
+    s.menu.initial_keyboard_driving = Some(base::modules::gameinput::mouse::keyboard_driving_wanted());
+    s.menu.initial_console = Some(menu::series_s(&s));
+    s.menu.initial_folders = Some([tools::folder_picked(false), tools::folder_picked(true)]);
+    if crate::panels::auto_load_active() && !crate::player::all_profiles().is_empty() {
+        crate::system::skip_films(1);
+        darner_input::answer_start_screen(true);
+    }
     *state() = Some(s);
+}
+
+/// Restores normal `skip_intro` and `skip_start` behavior after a restart-with-autoload enters Leonida.
+pub(crate) fn restore_auto_load_overrides() {
+    let guard = state();
+    let Some(s) = guard.as_ref() else { return };
+    let skip_intro = extra::start("skip_intro").map_or(0, |i| extra::shown(s, i) as u8);
+    let skip_start = extra::start("skip_start").is_some_and(|i| extra::shown(s, i) == 1);
+    crate::system::skip_films(skip_intro);
+    darner_input::answer_start_screen(skip_start);
 }
 
 /// The options as they are in `crate::settings` now. (Other keys change some of them too.)

@@ -2520,6 +2520,13 @@
     "play.xess.licence": "這些檔案歸 Intel 所有，受 Intel 授權條款約束，來自 github.com/intel/xess（只需一次）。",
     "play.xess.missing": "找不到 Intel XeSS 檔案，XeSS 畫格生成維持關閉。可用 `darner get-xess` 下載。",
     "play.xess.skipped": "已略過下載。可稍後執行 `darner get-xess`。",
-    "play.xess.ready": "Intel 的檔案位於 {0}，AndCity 從現在起使用它們。"
+    "play.xess.ready": "Intel 的檔案位於 {0}，AndCity 從現在起使用它們。",
+    "look.ask_restart.no": "Later",
+    "look.ask_restart.text_game": "Changed options require restarting the game to take effect. Restart now? (Your latest save will reload automatically.)",
+    "look.ask_restart.text_menu": "Changed options require restarting the game to take effect. Restart now?",
+    "look.ask_restart.title": "Restart to apply?",
+    "look.ask_restart.yes": "Restart now",
+    "look.import_save.external_done_live": "Imported save from {0} ({1} files, {2} achievements). Return to the start screen and click Continue.",
+    "look.import_save.zip_done_live": "Imported save '{0}' ({1} synced achievements). Return to the start screen and click Continue."
   }
 }

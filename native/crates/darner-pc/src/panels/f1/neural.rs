@@ -68,7 +68,47 @@ fn idx(k: &str) -> usize {
     ROWS.iter().position(|r| r.0 == k).expect("known NR row")
 }
 pub(super) fn label(k: &str) -> String {
+    let pt = !crate::panels::f1::base::core::i18n::language().starts_with("en");
+    if pt {
+        let s = match k {
+            "enabled" => "Ativar DLSS 5 (Neural Rendering)",
+            "passes" => "Passagens do DLSS 5 (NR)",
+            "preset" => "Modelo do DLSS 5 (NR)",
+            "style" => "Estilo do DLSS 5 (NR)",
+            "intensity" => "Intensidade do DLSS 5 (NR)",
+            "tone" => "Tom local do DLSS 5 (NR)",
+            "color" => "Tom de cor do DLSS 5 (NR)",
+            "structure" => "Nitidez estrutural do DLSS 5 (NR)",
+            "skin" => "Detalhes de pele do DLSS 5 (NR)",
+            "mask" => "Máscara automática do DLSS 5 (NR)",
+            "ui" => "Proteção de interface (HUD) no DLSS 5",
+            _ => ROWS[idx(k)].1,
+        };
+        return s.into();
+    }
     ROWS[idx(k)].1.into()
+}
+
+fn help_text(k: &str) -> String {
+    let pt = !crate::panels::f1::base::core::i18n::language().starts_with("en");
+    if pt {
+        let s = match k {
+            "enabled" => "Ativa o DLSS 5 Neural Rendering da NVIDIA sobre a imagem final. Aplica o modelo neural configurado em Estilo e Passagens abaixo para ajustar iluminação, contraste e microdetalhes. Tem custo extra de GPU. Padrão: Off.",
+            "passes" => "Quantas vezes o modelo neural do DLSS 5 processa cada imagem (de 1 a 10 passagens). Cada passagem aplica novamente o efeito sobre o quadro anterior e consome mais tempo de GPU e VRAM. Alterar esta opção recarrega o modelo neural. Padrão: 1.",
+            "preset" => "Qual dos quatro modelos neurais da NVIDIA (0 a 3) é executado no DLSS 5. Alterar recarrega o modelo brevemente. Padrão: 0.",
+            "style" => "Variante visual (0 a 3) aplicada pelo modelo DLSS 5 Neural Rendering. O Modelo escolhe a rede neural, o Estilo define o visual resultante e a Intensidade ajusta o quanto do efeito entra na imagem. Padrão: 1.",
+            "intensity" => "O quanto do resultado do DLSS 5 é misturado à imagem final (0% a 100%). Reduza se o visual ficar processado demais. Padrão: 100%.",
+            "tone" => "Quanto o modelo pode equilibrar áreas claras e escuras localmente na cena (0% a 100%). Padrão: 100%.",
+            "color" => "Quanto da alteração de cor própria do DLSS 5 entra na cena (0% a 100%). Em 0% mantém exatamente as cores originais do jogo. Padrão: 100%.",
+            "structure" => "Nível de realce de texturas, bordas, cabelos e tecidos pelo DLSS 5 (0% a 100%). Padrão: 100%.",
+            "skin" => "Controle de microdetalhes específico para pele (Auto ou 0% a 100%). Padrão: Auto.",
+            "mask" => "Pede ao modelo para decidir automaticamente onde aplicar mais efeito na imagem. Desligue se notar áreas cintilando. Padrão: Off.",
+            "ui" => "Avisa ao modelo que há HUD/menus/legendas na tela para evitar artefatos em textos e ícones. Padrão: Off.",
+            _ => ROWS[idx(k)].2,
+        };
+        return s.into();
+    }
+    ROWS[idx(k)].2.into()
 }
 fn choices(k: &str) -> Vec<String> {
     match k {
@@ -148,7 +188,7 @@ pub(super) fn row(key: &str) -> Row {
     Row {
         values: choices(key),
         at: if key == "enabled" { enabled() } else { get(o, key) },
-        help: ROWS[idx(key)].2.into(),
+        help: help_text(key),
     }
 }
 fn encode(o: Options) -> String {

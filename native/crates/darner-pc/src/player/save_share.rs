@@ -157,6 +157,11 @@ pub(crate) fn switch_active(own: &Path) -> Option<String> {
     apply_pending(own, &share_dir)
 }
 
+/// Applies any pending staged import in `data` immediately while gameplay is inactive.
+pub(crate) fn apply_pending_now(data: &Path, share: &Path) -> io::Result<Option<PathBuf>> {
+    apply(data, share, &stamp())
+}
+
 fn apply_pending(data: &Path, share: &Path) -> Option<String> {
     match apply(data, share, &stamp()) {
         Ok(None) => None,

@@ -494,7 +494,8 @@ pub(super) fn open_keybinds() {
 }
 
 /// Copies an external VODKA / larp-more-better / Darner save source safely (with automatic backup +
-/// achievement sync) into the active profile and restarts the game so storage reloads cleanly.
+/// achievement sync) into the active profile. Applies live when still on the boot menu; only
+/// restarts (with automatic reload) if campaign gameplay is already active.
 fn import_external_save(s: &mut State, src: &crate::player::saves_import::SaveSource) {
     let Some(data) = crate::panels::f1::base::save_share::data() else {
         say(s, t("look.save_folders_unknown"));
@@ -508,15 +509,27 @@ fn import_external_save(s: &mut State, src: &crate::player::saves_import::SaveSo
                 achievements = summary.synced_achievements,
                 "settings       menu: imported external saves cleanly"
             );
-            say(
-                s,
-                crate::panels::f1::base::core::i18n::format(
-                    "look.import_save.external_done",
-                    &[&summary.source_label, &summary.files_copied, &summary.synced_achievements],
-                ),
-            );
-            if !super::extra::restart() {
-                say(s, t("look.import_save.restart_failed"));
+            if crate::player::can_modify_saves_live() {
+                let _ = crate::player::refresh_active_profile_dirs();
+                close_list();
+                say(
+                    s,
+                    crate::panels::f1::base::core::i18n::format(
+                        "look.import_save.external_done_live",
+                        &[&summary.source_label, &summary.files_copied, &summary.synced_achievements],
+                    ),
+                );
+            } else {
+                say(
+                    s,
+                    crate::panels::f1::base::core::i18n::format(
+                        "look.import_save.external_done",
+                        &[&summary.source_label, &summary.files_copied, &summary.synced_achievements],
+                    ),
+                );
+                if !super::extra::restart_applying_settings() {
+                    say(s, t("look.import_save.restart_failed"));
+                }
             }
         }
         Err(e) => {
@@ -526,7 +539,7 @@ fn import_external_save(s: &mut State, src: &crate::player::saves_import::SaveSo
     }
 }
 
-/// Stages the save `name` to be put in place at the next start, and starts the game again.
+/// Applies the save `name` immediately before gameplay starts, or stages and restarts mid-game.
 fn import_save(s: &mut State, name: &str) {
     let (Some(data), Some(share)) = (crate::panels::f1::base::save_share::data(), crate::panels::f1::base::save_share::share()) else {
         say(s, t("look.save_folders_unknown"));
@@ -537,10 +550,29 @@ fn import_save(s: &mut State, name: &str) {
         say(s, t(why_failed(&e, "look.import_save.no_save_in_zip", "look.import_save.invalid")));
         return;
     }
-    tracing::info!("settings       menu: save import of {name} staged; put in place at the next start");
+    if crate::player::can_modify_saves_live() {
+        match crate::panels::f1::base::save_share::apply_pending_now(&data, &share) {
+            Ok(_) => {
+                let synced = crate::achievements::sync_now();
+                let _ = crate::player::refresh_active_profile_dirs();
+                close_list();
+                tracing::info!(name, synced, "settings       menu: zip save import applied live without restart");
+                say(
+                    s,
+                    crate::panels::f1::base::core::i18n::format("look.import_save.zip_done_live", &[&name, &synced]),
+                );
+            }
+            Err(e) => {
+                tracing::warn!("settings       menu: live zip save import of {name} failed ({e})");
+                say(s, format!("Falha ao aplicar o save {name}: {e}"));
+            }
+        }
+        return;
+    }
+    tracing::info!("settings       menu: save import of {name} staged; restarting to load");
     // At once, before an autosave of this run (the staged save replaces the live one at the
     // start, so the import itself is safe either way). Back here only if it failed.
-    if !super::extra::restart() {
+    if !super::extra::restart_applying_settings() {
         say(s, t("look.import_save.restart_failed"));
     }
 }
@@ -549,7 +581,9 @@ fn import_save(s: &mut State, name: &str) {
 /// change).
 pub(super) fn save_now(s: &mut State) {
     // (Every change is kept as it is made.)
-    say(s, t("look.save_now.done"));
+    if !super::look::prompt_restart_if_pending(s) {
+        say(s, t("look.save_now.done"));
+    }
 }
 
 /// SAVE AND CLOSE GAME: the settings are saved (they are, as they change), and the game ends

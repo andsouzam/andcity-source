@@ -353,7 +353,7 @@
     "look.padbind.while_menu": "While F1 is open only F1 menu bindings act, so the menu always keeps its buttons.",
     "look.pause_idle.300": "APÓS 5 MIN",
     "look.pause_idle.60": "APÓS 1 MIN",
-    "look.pending_restart": "Algumas mudanças valem quando o jogo reiniciar.",
+    "look.pending_restart": "Algumas alterações valem quando o jogo reiniciar — feche ou salve para reiniciar agora.",
     "look.perf.medium": "Médio",
     "look.perf.small": "Pequeno",
     "look.preload.about": "Fecha o jogo, cria todos os shaders antecipadamente e depois inicia o jogo de novo. Leva um tempo, talvez muito, dependendo do hardware. O progresso não salvo é perdido.",
@@ -881,7 +881,7 @@
     "look.start.skip_start.label": "PULAR TELA INICIAL",
     "look.start.skip_title_asserts.about": "Ativado: quando o jogo para em uma de suas verificações onde poderia continuar, ela é pulada e registrada no log. Um teste. Desativado por padrão. Aplicado na próxima inicialização.",
     "look.start.skip_title_asserts.label": "Pular verificações do jogo",
-    "look.start.dlc_owned.about": "Ligado: o jogo é informado de que você possui os complementos (DLC), então o conteúdo extra que já está nos arquivos do jogo é usado. Para quem os possui no console. Desligado por padrão. Vale a partir da próxima inicialização.",
+    "look.start.dlc_owned.about": "Ligado por padrão: informa ao jogo que os complementos (como Edição Ultimate e Pacote Vintage) pertencem à sua conta. Vale na próxima inicialização.",
     "look.start.ray_reconstruction.about": "Ligado: o DLSS Ray Reconstruction limpa reflexos e iluminação com ray tracing. Placas NVIDIA RTX com upscaling DLSS e ray tracing ligados. Padrão desligado. Vale a partir da próxima inicialização.",
     "look.start.ray_reconstruction.label": "Ray Reconstruction (DLSS)",
     "look.start.rr_preset.about": "O modelo que o Ray Reconstruction usa: automático (a NVIDIA escolhe) ou os presets transformer D ou E. Só com o Ray Reconstruction ligado. Vale a partir da próxima inicialização.",
@@ -2517,6 +2517,13 @@
     "play.xess.licence": "São da Intel, sob a licença dela, e vêm de github.com/intel/xess (uma única vez).",
     "play.xess.missing": "Os arquivos XeSS da Intel não estão aqui: a geração de quadros XeSS fica desligada (`darner get-xess` os baixa).",
     "play.xess.skipped": "Não baixado. `darner get-xess` faz isso depois.",
-    "play.xess.ready": "Os arquivos da Intel estão em {0}; o AndCity os usa a partir de agora."
+    "play.xess.ready": "Os arquivos da Intel estão em {0}; o AndCity os usa a partir de agora.",
+    "look.ask_restart.no": "Mais tarde",
+    "look.ask_restart.text_game": "As opções alteradas exigem reiniciar o jogo para terem efeito. Deseja reiniciar agora? (O último save será recarregado automaticamente.)",
+    "look.ask_restart.text_menu": "As opções alteradas exigem reiniciar o jogo para terem efeito. Deseja reiniciar agora?",
+    "look.ask_restart.title": "Reiniciar para aplicar?",
+    "look.ask_restart.yes": "Reiniciar agora",
+    "look.import_save.external_done_live": "Save de {0} importado ({1} arquivos, {2} conquistas). Volte ao menu inicial e clique em Continuar.",
+    "look.import_save.zip_done_live": "Save '{0}' importado ({1} conquistas sincronizadas). Volte ao menu inicial e clique em Continuar."
   }
 }

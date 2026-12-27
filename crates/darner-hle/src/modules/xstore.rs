@@ -143,8 +143,8 @@ extern "system" fn license_for_package_async(
     license_for(ours || *owned_dlc() == OwnedDlc::All, block)
 }
 /// `DARNER_DLC_OWNED`: the add-ons the player owns on their console, which an offline
-/// PC cannot ask the store about. `1`/`all` for every add-on the title asks after, or
-/// store ids separated by commas or spaces; unset or `0`, none (the default).
+/// PC cannot ask the store about. `1`/`all` (or unset/empty default) enables all add-ons
+/// the title asks after; `0`/`off` disables them; or store ids separated by commas or spaces.
 #[derive(Debug, PartialEq, Eq)]
 enum OwnedDlc {
     None,
@@ -154,7 +154,7 @@ enum OwnedDlc {
 
 fn parse_owned_dlc(raw: Option<&str>) -> OwnedDlc {
     let Some(raw) = raw.map(str::trim).filter(|v| !v.is_empty()) else {
-        return OwnedDlc::None;
+        return OwnedDlc::All;
     };
     match raw.to_ascii_lowercase().as_str() {
         "0" | "off" | "false" | "no" => OwnedDlc::None,
@@ -474,9 +474,9 @@ mod tests {
 
     #[test]
     fn owned_dlc_setting_reads_off_all_and_store_ids() {
-        assert_eq!(parse_owned_dlc(None), OwnedDlc::None);
+        assert_eq!(parse_owned_dlc(None), OwnedDlc::All);
         assert_eq!(parse_owned_dlc(Some(" 0 ")), OwnedDlc::None);
-        assert_eq!(parse_owned_dlc(Some("")), OwnedDlc::None);
+        assert_eq!(parse_owned_dlc(Some("")), OwnedDlc::All);
         assert_eq!(parse_owned_dlc(Some("1")), OwnedDlc::All);
         assert_eq!(parse_owned_dlc(Some("All")), OwnedDlc::All);
         assert_eq!(

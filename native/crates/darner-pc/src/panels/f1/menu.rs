@@ -115,7 +115,7 @@ struct Rebind {
 
 #[derive(Default)]
 pub(super) struct Menu {
-    open: bool,
+    pub(super) open: bool,
     /// While a value is being chosen: its index in the option's picks
     /// (0 the default on settings pages).
     edit: Option<usize>,
@@ -150,6 +150,16 @@ pub(super) struct Menu {
     /// The menu's own file (style, console, see-through and the start
     /// options), as key and value; `None` until read.
     pub(super) values: Option<std::collections::BTreeMap<String, String>>,
+    /// Boot-time snapshot of each `extra::STARTS` choice index (`extra::current`).
+    pub(super) running_starts: Vec<usize>,
+    /// Boot-time state of Darner's own M&K toggle (`None` in isolated unit mocks).
+    pub(super) initial_mnk: Option<bool>,
+    /// Boot-time state of keyboard driving (`None` in isolated unit mocks).
+    pub(super) initial_keyboard_driving: Option<bool>,
+    /// Boot-time console preset (`None` in isolated unit mocks).
+    pub(super) initial_console: Option<bool>,
+    /// Boot-time folder picks `[home, cache]` (`None` in isolated unit mocks).
+    pub(super) initial_folders: Option<[String; 2]>,
     /// Where the cursor is in the new look.
     pub(super) look: super::look::Place,
 }
@@ -708,7 +718,10 @@ pub fn input_with_state(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
     }
     if pressed & TOGGLE != 0 {
         if s.menu.open {
-            close(s);
+            request_close(s);
+            if s.menu.open {
+                show(s);
+            }
         } else if crate::panels::take_open_fullscreen() {
             super::look::open_from_pause(s);
         } else {
@@ -801,6 +814,7 @@ pub(super) fn close(s: &mut State) {
     s.menu.look.shortcut = None;
     s.menu.look.choosing = None;
     s.menu.look.editing = false;
+    s.menu.look.clear_questions();
     super::look::stop_finding(s);
     // A bar menu left open would open again with the settings.
     s.menu.look.open = None;
@@ -823,6 +837,19 @@ pub(super) fn close(s: &mut State) {
         Instant::now(),
     ));
     overlay::hide();
+}
+
+/// Closes the menu, or asks to restart immediately in Menu AndCity (`fullscreen`) if
+/// unacknowledged restart-required options changed.
+pub(super) fn request_close(s: &mut State) {
+    if s.menu.look.fullscreen
+        && !s.menu.look.asking()
+        && !super::tools::list_open()
+        && super::look::prompt_restart_if_pending(s)
+    {
+        return;
+    }
+    close(s);
 }
 
 

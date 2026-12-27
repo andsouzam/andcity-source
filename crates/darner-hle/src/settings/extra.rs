@@ -631,8 +631,8 @@ pub(super) const STARTS: &[Start] = &[
     },
     // Darner's F1 > Advanced (for tests), in its order; `super::advanced` says
     // which work in this build and which wait for their feature (dimmed).
-    // The add-ons the player owns on their console (`xstore`): off by default.
-    Start { key: "dlc_owned", store: Store::Menu, values: OFF_ON, first: Some("DARNER_DLC_OWNED") },
+    // The add-ons the player owns (`xstore`): on by default (Ultimate / Vintage packs).
+    Start { key: "dlc_owned", store: Store::Menu, values: ON_OFF, first: Some("DARNER_DLC_OWNED") },
     Start { key: "early_depth", store: Store::Menu, values: ON_OFF, first: Some("DARNER_EARLY_DEPTH") },
     Start { key: "relay", store: Store::Menu, values: STAGES, first: Some("DARNER_RELAY") },
     Start { key: "card_steps", store: Store::Menu, values: STAGES, first: Some("DARNER_CARD_STEPS") },
@@ -1707,7 +1707,7 @@ mod tests {
             ("aspect_ratio", "16:9"), ("audio_heap_lock", "0"), ("bindings_only", "0"), ("card_budget", ""),
             ("card_buffers_min_kb", "1024"), ("chroma_scrub", "0"), ("controls", "auto"), ("cutscene_bars", "1"), ("cutscene_gate", "0"),
             ("dark_title", "auto"), ("darkening_strength", "custom"), ("depth_of_field", "0"), ("display_mode", "windowed"),
-            ("distant_rt_shadows", "1"), ("dlc_owned", "0"), ("dlss_preset", "default"), ("ds_haptics", "auto"),
+            ("distant_rt_shadows", "1"), ("dlc_owned", "1"), ("dlss_preset", "default"), ("ds_haptics", "auto"),
             ("ds_lightbar", "dynamic"), ("ds_trigger_strength", "strong"), ("ds_trigger_strength_left", "same"),
             ("ds_trigger_strength_right", "same"), ("ds_triggers", "auto"), ("dsp_gain", "1"), ("dualsense", "auto"),
             ("early_depth", "1"), ("english_keyboard", "0"), ("fg_backend", "auto"), ("fog_cap", "1"),

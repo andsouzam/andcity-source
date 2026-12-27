@@ -11,6 +11,16 @@ fn name(row: &str) -> &str {
     NAMES.iter().find(|(of, _)| *of == row).map_or(row, |(_, name)| name)
 }
 
+/// Whether row `row` corresponds to a program setting that waits for the next start (`Some(true)`)
+/// or applies without restarting (`Some(false)`).
+pub(crate) fn when_start(row: &str) -> Option<bool> {
+    let name = name(row);
+    darner_game::settings::SETTINGS
+        .iter()
+        .find(|s| s.key == name)
+        .map(|s| matches!(s.when, darner_game::settings::When::Start(_)))
+}
+
 /// Whether some row of the menu's start options is this setting.
 pub(crate) fn has_row(setting: &str) -> bool {
     // (The first row of the card for DLSS 5 is the one, and the panel's corner has the side in it.)

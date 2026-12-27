@@ -1309,8 +1309,7 @@ pub(in crate::panels::f1) fn shortcuts(s: &mut State, keys: &[u8], fresh: &[u8])
     if s.menu.look.search.is_some()
         || s.menu.look.open.is_some()
         || s.menu.look.choosing.is_some()
-        || s.menu.look.ask_reset
-        || s.menu.look.ask_tempt
+        || s.menu.look.asking()
         || tools::list_open()
     {
         return false;

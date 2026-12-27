@@ -792,8 +792,8 @@ pub(super) const STARTS: &[Start] = &[
     },
     // Darner's F1 > Advanced (for tests), in its order; `super::advanced` says
     // which work in this build and which wait for their feature (dimmed).
-    // The add-ons the player owns on their console (`xstore`): off by default.
-    Start { key: "dlc_owned", store: Store::Menu, values: OFF_ON, first: Some("DARNER_DLC_OWNED") },
+    // The add-ons the player owns (`xstore`): on by default (Ultimate / Vintage packs).
+    Start { key: "dlc_owned", store: Store::Menu, values: ON_OFF, first: Some("DARNER_DLC_OWNED") },
     Start { key: "early_depth", store: Store::Menu, values: ON_OFF, first: Some("DARNER_EARLY_DEPTH") },
     Start { key: "relay", store: Store::Menu, values: STAGES, first: Some("DARNER_RELAY") },
     Start { key: "card_steps", store: Store::Menu, values: STAGES, first: Some("DARNER_CARD_STEPS") },
@@ -1372,11 +1372,68 @@ pub(super) fn set(s: &mut State, i: usize, to: usize) {
 
 // ---------------------------------------------------------------- restart
 
+/// Whether start row `key` acts immediately in this run (`false` means it requires a restart).
+pub(super) fn is_live(key: &str) -> bool {
+    if super::picture::live(key)
+        || matches!(
+            key,
+            "display_mode"
+                | "vsync"
+                | "fps_line"
+                | "what_limits_fps"
+                | "map_key_speed"
+                | "perf_overlay"
+                | "lt_strength"
+                | "rt_strength"
+                | "strength_step"
+                | "sensitivity"
+                | "invert_y"
+                | "vehicle_auto_center"
+                | "wheel_invert"
+                | "lmb_melee"
+                | "mouse_linear_look"
+        )
+        || key.starts_with("panel_")
+        || key.starts_with("stats_")
+        || key.starts_with("vibration_")
+        || key == "trigger_vibration_strength"
+        || super::lighting::live(key)
+        || super::lighting::locked(key)
+        || (key == "ds_haptics" && crate::panels::f1::base::modules::gameinput::dualsense_haptics_live())
+        || live_row(key)
+        || darner_input::dualsense::is(key)
+    {
+        return true;
+    }
+    super::base::ours::when_start(key) == Some(false)
+}
+
+/// Whether start row `i` changes a setting that only takes effect on restart.
+pub(super) fn needs_restart(i: usize) -> bool {
+    STARTS.get(i).is_some_and(|o| !is_live(o.key))
+}
+
 /// Starts darner again with the same command line and ends this run. The
 /// variables `darner run` set from the menu's file are left out, so the new
 /// run reads that file again. False if the new run could not be started.
 pub(super) fn restart() -> bool {
     restart_then(None)
+}
+
+/// Restarts immediately to apply pending settings, auto-reloading the last save when gameplay was active.
+pub(super) fn restart_applying_settings() -> bool {
+    let in_game = crate::render::frames::world_drawn() || crate::system::campaign_save_active();
+    if in_game {
+        let _ = crate::system::saves_settle(std::time::Duration::from_secs(2));
+        crate::panels::show_restart_curtain(Some(crate::panels::SETTINGS_RESTART_GAME_MARKER));
+    } else {
+        crate::panels::show_restart_curtain(Some(crate::panels::SETTINGS_RESTART_MENU_MARKER));
+    }
+    if !restart_full(None, None, None, in_game) {
+        crate::panels::clear_restart_curtain();
+        return false;
+    }
+    true
 }
 
 /// Whether Intel's files are on their way ([`fetch_xess_and_restart`]).
@@ -1439,19 +1496,20 @@ fn restart_then(switch: Option<&str>) -> bool {
 /// (`DARNER_PROFILE`), the Benchmark profile or the player's own to go back to. False if the
 /// new run could not be started.
 pub(super) fn restart_as_profile(id: &str) -> bool {
-    restart_full(None, None, Some(id))
+    restart_full(None, None, Some(id), false)
 }
 
 /// [`restart_then`], and with `forget` that variable is not handed to the new start.
 fn restart_with(switch: Option<&str>, forget: Option<&str>) -> bool {
-    restart_full(switch, forget, None)
+    restart_full(switch, forget, None, false)
 }
 
 /// [`restart_with`], and with `profile` the new start plays as that profile.
-fn restart_full(switch: Option<&str>, forget: Option<&str>, profile: Option<&str>) -> bool {
+fn restart_full(switch: Option<&str>, forget: Option<&str>, profile: Option<&str>, auto_load_last_save: bool) -> bool {
     let Ok(exe) = std::env::current_exe() else { return false };
     let mut cmd = std::process::Command::new(exe);
     cmd.args(std::env::args_os().skip(1));
+    cmd.env_remove("ANDCITY_AUTO_LOAD_SAVE");
     if let Some(forget) = forget {
         cmd.env_remove(forget);
     }
@@ -1465,6 +1523,9 @@ fn restart_full(switch: Option<&str>, forget: Option<&str>, profile: Option<&str
     }
     if let Some(profile) = profile {
         cmd.env("DARNER_PROFILE", profile);
+    }
+    if auto_load_last_save {
+        cmd.env("ANDCITY_AUTO_LOAD_SAVE", "1");
     }
     if let Some(switch) = switch {
         cmd.env(crate::render::ANEW, switch);

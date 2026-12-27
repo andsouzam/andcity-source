@@ -58,8 +58,27 @@ static OPEN_FULLSCREEN: AtomicBool = AtomicBool::new(false);
 static OPEN_ON_MAP: AtomicBool = AtomicBool::new(false);
 /// Pending request to open F1's Save Importer list immediately.
 static OPEN_IMPORT: AtomicBool = AtomicBool::new(false);
-/// Fullscreen profile-switch restart curtain message (`Some(profile_name)` when active).
+/// One-shot flag consumed on boot after restarting to apply settings (auto-loads the latest save).
+static AUTO_LOAD_ONCE: AtomicBool = AtomicBool::new(false);
+pub(crate) const SETTINGS_RESTART_GAME_MARKER: &str = "::settings_restart::";
+pub(crate) const SETTINGS_RESTART_MENU_MARKER: &str = "::settings_restart_menu::";
+/// Fullscreen profile-switch / settings-restart curtain message (`Some(target)` when active).
 static RESTART_CURTAIN: Mutex<Option<String>> = Mutex::new(None);
+
+/// Captures `ANDCITY_AUTO_LOAD_SAVE=1` once at startup and removes it from process env.
+pub(crate) fn capture_auto_load_env() {
+    let on = std::env::var_os("ANDCITY_AUTO_LOAD_SAVE").is_some_and(|v| v == "1");
+    // SAFETY: called once during single-threaded early boot in `start::set_up`.
+    unsafe { std::env::remove_var("ANDCITY_AUTO_LOAD_SAVE") };
+    if on {
+        AUTO_LOAD_ONCE.store(true, Relaxed);
+    }
+}
+
+/// Whether this boot was restarted with pending settings requesting immediate reload of the last save.
+pub(crate) fn auto_load_active() -> bool {
+    AUTO_LOAD_ONCE.load(Relaxed)
+}
 /// How much there is of the figures: none, how fast the game runs, all.
 static FIGURES: AtomicU8 = AtomicU8::new(0);
 /// The size of the pictures the panels lie over: width, height.
@@ -569,6 +588,12 @@ impl Panels {
     }
 
     fn turn(&mut self, event: Option<Event>, now: Instant) {
+        if AUTO_LOAD_ONCE.load(Relaxed)
+            && crate::render::frames::world_drawn()
+            && AUTO_LOAD_ONCE.swap(false, AcqRel)
+        {
+            f1::restore_auto_load_overrides();
+        }
         let packed = PICTURE.load(Relaxed);
         let picture = [(packed >> 32) as u32, packed as u32];
         let another = std::mem::replace(&mut self.picture, picture) != picture;

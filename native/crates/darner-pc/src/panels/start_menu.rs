@@ -2378,12 +2378,39 @@ pub(crate) fn paint_restart_curtain(picture: [u32; 2], profile_name: Option<&str
 
     let title_face = Face::ui((34.0 * k).round().max(18.0) as u32, true);
     let sub_face = Face::ui((20.0 * k).round().max(12.0) as u32, false);
-    let title = if pt { "CARREGANDO PERFIL..." } else { "LOADING PROFILE..." };
-    let subtitle = match profile_name.filter(|n| !n.trim().is_empty()) {
-        Some(name) if pt => format!("Ativando {name} e recarregando a sessão com segurança."),
-        Some(name) => format!("Activating {name} and reloading session cleanly."),
-        None if pt => "Reiniciando a sessão para carregar o novo perfil com segurança.".to_owned(),
-        None => "Reloading session cleanly for the selected profile.".to_owned(),
+    let (title, subtitle) = match profile_name.filter(|n| !n.trim().is_empty()) {
+        Some(super::SETTINGS_RESTART_GAME_MARKER) => (
+            if pt { "REINICIANDO O JOGO..." } else { "RESTARTING GAME..." },
+            if pt {
+                "Aplicando as configurações e recarregando o último save automaticamente.".to_owned()
+            } else {
+                "Applying settings and automatically reloading your latest save.".to_owned()
+            },
+        ),
+        Some(super::SETTINGS_RESTART_MENU_MARKER) => (
+            if pt { "REINICIANDO..." } else { "RESTARTING..." },
+            if pt {
+                "Aplicando as configurações e recarregando a sessão com segurança.".to_owned()
+            } else {
+                "Applying settings and reloading the session cleanly.".to_owned()
+            },
+        ),
+        Some(name) => (
+            if pt { "CARREGANDO PERFIL..." } else { "LOADING PROFILE..." },
+            if pt {
+                format!("Ativando {name} e recarregando a sessão com segurança.")
+            } else {
+                format!("Activating {name} and reloading session cleanly.")
+            },
+        ),
+        None => (
+            if pt { "CARREGANDO PERFIL..." } else { "LOADING PROFILE..." },
+            if pt {
+                "Reiniciando a sessão para carregar o novo perfil com segurança.".to_owned()
+            } else {
+                "Reloading session cleanly for the selected profile.".to_owned()
+            },
+        ),
     };
 
     let tw = c.text_size(title, title_face).0 as f32;

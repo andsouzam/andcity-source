@@ -42,6 +42,10 @@ pub(super) struct Place {
     ask_reset: bool,
     /// Asking whether to turn Don't tempt me on.
     ask_tempt: bool,
+    /// Asking whether to restart the game to apply pending restart-required options.
+    pub(super) ask_restart: bool,
+    /// Fingerprint of restart-pending changes dismissed with "Later" so we don't re-prompt unless edited again.
+    acknowledged_restart_sig: u64,
     /// Choosing a value of the row from its list (Enter opened it): the
     /// value the cursor is on.
     pub(super) choosing: Option<usize>,
@@ -77,6 +81,126 @@ pub(super) struct Place {
     mapping: Option<Mapping>,
     /// The text box is open ([`text_poll`]): a row needed words.
     typing: Option<textbox::TextBox>,
+}
+
+impl Place {
+    pub(super) fn asking(&self) -> bool {
+        self.ask_reset || self.ask_tempt || self.ask_restart
+    }
+
+    pub(super) fn clear_questions(&mut self) {
+        self.ask_restart = false;
+        self.ask_reset = false;
+        self.ask_tempt = false;
+    }
+}
+
+/// Returns whether an HDR row (`hdr`, `hdr_paper_white`, `hdr_max_nits`) should be visible.
+/// All three stay hidden unless Windows HDR is available on the display (or HDR is already enabled).
+fn hdr_visible(s: &State, key: &str) -> bool {
+    if !matches!(key, "hdr" | "hdr_paper_white" | "hdr_max_nits") {
+        return true;
+    }
+    let avail = crate::render::hdr::available();
+    let hdr_on_here = crate::render::hdr::on();
+    let hdr_wanted = super::extra::start("hdr")
+        .is_some_and(|i| super::extra::current(s, i) == 1)
+        || std::env::var_os("DARNER_HDR").is_some_and(|v| v == "1");
+    match key {
+        "hdr" => avail || hdr_wanted || hdr_on_here,
+        _ => (avail && hdr_wanted) || hdr_on_here,
+    }
+}
+
+/// Computes a non-zero fingerprint over all currently modified restart-required options, or `None`.
+fn restart_pending_signature(s: &State) -> Option<u64> {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    let mut count = 0usize;
+
+    for o in &s.opts {
+        if o.env.is_none()
+            && o.wanted != o.running
+            && matches!(o.when(s.live), When::Start(_))
+        {
+            count += 1;
+            1u8.hash(&mut hasher);
+            o.def.key.hash(&mut hasher);
+            o.wanted.hash(&mut hasher);
+        }
+    }
+    let running_series_s = s.menu.initial_console.unwrap_or_else(|| {
+        crate::panels::f1::base::console::current() == crate::panels::f1::base::console::Console::SeriesS
+    });
+    if !menu::console_fixed() && s.menu.initial_console.is_some() && menu::series_s(s) != running_series_s {
+        count += 1;
+        2u8.hash(&mut hasher);
+        menu::series_s(s).hash(&mut hasher);
+    }
+    if let Some(ref orig_folders) = s.menu.initial_folders {
+        for cache in [false, true] {
+            if !super::tools::folder_fixed(cache)
+                && !super::tools::folder_picked(cache).eq_ignore_ascii_case(&orig_folders[usize::from(cache)])
+                && super::tools::folder_pending(cache)
+            {
+                count += 1;
+                3u8.hash(&mut hasher);
+                cache.hash(&mut hasher);
+            }
+        }
+    }
+    if let Some(orig_kd) = s.menu.initial_keyboard_driving
+        && mouse::keyboard_driving_wanted() != orig_kd
+    {
+        count += 1;
+        4u8.hash(&mut hasher);
+        mouse::keyboard_driving_wanted().hash(&mut hasher);
+    }
+    if mnk_fixed().is_none()
+        && let Some(orig_mnk) = s.menu.initial_mnk
+        && mouse::live_enabled() != orig_mnk
+    {
+        count += 1;
+        5u8.hash(&mut hasher);
+        mouse::live_enabled().hash(&mut hasher);
+    }
+    if let Some(mb) = super::extra::asked()
+        && Some(Some(mb)) != super::extra::heap()
+    {
+        count += 1;
+        6u8.hash(&mut hasher);
+        mb.hash(&mut hasher);
+    }
+    for (i, &orig) in s.menu.running_starts.iter().enumerate() {
+        if !super::extra::fixed(i) && super::extra::needs_restart(i) {
+            let now = super::extra::current(s, i);
+            if now != orig {
+                count += 1;
+                7u8.hash(&mut hasher);
+                super::extra::STARTS[i].key.hash(&mut hasher);
+                now.hash(&mut hasher);
+            }
+        }
+    }
+
+    (count > 0).then(|| hasher.finish().max(1))
+}
+
+/// If any restart-required settings differ from startup and weren't dismissed yet, opens
+/// the confirmation prompt (`ask_restart`) and returns `true`.
+pub(super) fn prompt_restart_if_pending(s: &mut State) -> bool {
+    let Some(sig) = restart_pending_signature(s) else {
+        return false;
+    };
+    if s.menu.look.acknowledged_restart_sig == sig {
+        return false;
+    }
+    s.menu.look.open = None;
+    s.menu.look.bar = None;
+    s.menu.look.shortcut = None;
+    s.menu.look.choosing = None;
+    s.menu.look.ask_restart = true;
+    true
 }
 
 /// MAP CONTROLLER BUTTONS under way: the step (an index into [`MAP_STEPS`]), the
@@ -529,6 +653,8 @@ const FULLSCREEN_LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
                     "upscaler_sharpening",
                     "+sharpener",
                     "*neural_enabled",
+                    "*neural_style",
+                    "*neural_passes",
                     "neural_rendering_scale",
                 ],
             ),
@@ -1285,6 +1411,9 @@ fn build_layout_sections(
                         if key == "ultrawide_scale" && !crate::engine::budget::wide() {
                             return None;
                         }
+                        if !hdr_visible(s, key) {
+                            return None;
+                        }
                         return super::extra::start(key).map(Item::Start);
                     }
                     if k == "*console" {
@@ -1634,7 +1763,7 @@ pub(super) fn searching(s: &State) -> bool {
 /// it; while open, letters, digits and spaces type, Backspace takes one back and Esc
 /// closes it. Whether the menu is to be painted again.
 pub(super) fn search_input(s: &mut State, pressed: &[u8]) -> bool {
-    if s.menu.look.choosing.is_some() || (s.menu.look.ask_reset || s.menu.look.ask_tempt) || super::tools::list_open() {
+    if s.menu.look.choosing.is_some() || s.menu.look.asking() || super::tools::list_open() {
         return false;
     }
     let Some(mut words) = s.menu.look.search.clone() else {
@@ -1707,7 +1836,7 @@ pub(super) fn typed(s: &mut State, text: &str) -> bool {
     if let Some(tb) = s.menu.look.typing.as_mut() {
         return text.chars().fold(false, |any, c| tb.push(c) | any);
     }
-    if s.menu.look.choosing.is_some() || s.menu.look.ask_reset || s.menu.look.ask_tempt || super::tools::list_open() {
+    if s.menu.look.choosing.is_some() || s.menu.look.asking() || super::tools::list_open() {
         return false;
     }
     let Some(mut words) = s.menu.look.search.clone() else { return false };
@@ -1794,6 +1923,8 @@ fn tools_item(key: &str) -> Option<Item> {
         "*switch_player" => Item::SwitchPlayer,
         "*restart" => Item::Restart("look.save_restart"),
         "*neural_enabled" => Item::Neural("enabled"),
+        "*neural_style" => Item::Neural("style"),
+        "*neural_passes" => Item::Neural("passes"),
         "*graphics_advanced" => Item::GraphicsAdvanced,
         // (Else only behind T, Tools, where nobody looks for it and the search does not go.)
         "*benchmark" => Item::Benchmark,
@@ -2098,7 +2229,7 @@ fn run_action(s: &mut State, item: Item, armed: bool) {
         }
         Item::AddPlayer => super::tools::add_player(s),
         Item::SwitchPlayer => super::tools::switch_player(s, None),
-        Item::Close => menu::close(s),
+        Item::Close => menu::request_close(s),
         Item::SaveQuit => super::tools::save_and_quit(s),
         Item::SaveNow => super::tools::save_now(s),
         Item::Homestead => {
@@ -2173,7 +2304,7 @@ fn bar_act(s: &mut State, act: u32, armed: bool, rows: usize, tabs: usize) {
     } else if act & RESET_ALL != 0 {
         s.menu.look.ask_reset = true;
     } else if act & BACK != 0 {
-        menu::close(s);
+        menu::request_close(s);
     }
 }
 
@@ -2419,7 +2550,7 @@ pub(super) fn mouse(s: &mut State) -> bool {
             && crate::map::on_canvas_wheel(pt, notches)
         {
             changed = true;
-        } else if s.menu.look.choosing.is_some() || (s.menu.look.ask_reset || s.menu.look.ask_tempt) {
+        } else if s.menu.look.choosing.is_some() || s.menu.look.asking() {
             // A value list or the question: the wheel steps through it.
             let act = if notches > 0 { UP } else { DOWN };
             for _ in 0..notches.unsigned_abs().min(8) {
@@ -2511,7 +2642,7 @@ fn hover(s: &mut State, point: Option<(u32, u32)>) -> bool {
         return changed;
     }
     s.menu.look.last_cursor = point;
-    if s.menu.look.choosing.is_some() || (s.menu.look.ask_reset || s.menu.look.ask_tempt) {
+    if s.menu.look.choosing.is_some() || s.menu.look.asking() {
         return changed;
     }
     // A restart's "press again" stands only where it was said: a new focus drops it.
@@ -2870,7 +3001,7 @@ fn page_up(s: &mut State, tab: usize, name: &str) -> bool {
 pub(super) fn act_on(s: &mut State, act: u32) {
     if studio::active(s){studio::act(s,act);return}
     if act==RESET_ALL && s.menu.look.pad && s.menu.look.tab==0 && s.menu.look.bar.is_none() &&
-        !s.menu.look.ask_reset && !s.menu.look.ask_tempt && !super::tools::list_open() && s.menu.look.choosing.is_none(){
+        !s.menu.look.asking() && !super::tools::list_open() && s.menu.look.choosing.is_none(){
         studio::launch(s,false);
         return
     }
@@ -2906,6 +3037,22 @@ pub(super) fn act_on(s: &mut State, act: u32) {
         _ => false,
     };
     s.menu.note = super::tools::take_zip_note().map(str::to_owned);
+    // Restart required to apply pending options? Restart immediately (with auto-load) or keep for later.
+    if s.menu.look.ask_restart {
+        if act & CONFIRM != 0 {
+            s.menu.look.ask_restart = false;
+            if !super::extra::restart_applying_settings() {
+                s.menu.note = Some(t("look.save_restart.failed").to_owned());
+            }
+        } else if act & BACK != 0 {
+            if let Some(sig) = restart_pending_signature(s) {
+                s.menu.look.acknowledged_restart_sig = sig;
+            }
+            s.menu.look.ask_restart = false;
+            menu::close(s);
+        }
+        return;
+    }
     // Don't tempt me? Yes or no, nothing else.
     if s.menu.look.ask_tempt {
         if act & CONFIRM != 0 {
@@ -3356,7 +3503,7 @@ pub(super) fn act_on(s: &mut State, act: u32) {
             None => {}
         }
     } else if act & BACK != 0 {
-        menu::close(s);
+        menu::request_close(s);
     }
 }
 
@@ -3601,13 +3748,15 @@ fn view(s: &State) -> View {
                 }
                 Item::Mnk => {
                     let on = mouse::live_enabled();
+                    let pending = mnk_fixed().is_none() && s.menu.initial_mnk.is_some_and(|orig| on != orig);
+                    pending_any |= pending;
                     Line::Row {
                         label: t("look.mnk.label").to_owned(),
                         value: t(if on { "menu.choice.on" } else { "menu.choice.off" }).to_owned(),
                         values: vec![t("menu.choice.off").to_owned(), t("menu.choice.on").to_owned()],
                         control: Control::Switch(on),
                         dim: mnk_fixed().is_some(),
-                        pending: false,
+                        pending,
                     }
                 }
                 Item::Profile => {
@@ -3781,9 +3930,13 @@ fn view(s: &State) -> View {
                     let fixed = super::extra::fixed(i);
                     let values: Vec<String> = o.values.iter().map(|v| super::picture::value_name(o.key, v.0, v.1)).collect();
                     let off_on = o.values.len() == 2 && o.values.iter().all(|v| v.1.starts_with("menu.choice.o"));
-                    let pending = super::picture::is_preset(i)
+                    let preset_pending = super::picture::is_preset(i)
                         && !menu::console_fixed()
                         && menu::series_s(s) != (crate::panels::f1::base::console::current() == crate::panels::f1::base::console::Console::SeriesS);
+                    let start_pending = !fixed
+                        && super::extra::needs_restart(i)
+                        && s.menu.running_starts.get(i).is_some_and(|&orig| orig != super::extra::current(s, i));
+                    let pending = preset_pending || start_pending;
                     pending_any |= pending;
                     Line::Row {
                         label: t(&format!("look.start.{}.label", o.key)).to_owned(),
@@ -4059,27 +4212,7 @@ fn view(s: &State) -> View {
         Some(&Item::Start(i)) => {
             let o = &super::extra::STARTS[i];
             let at = super::extra::shown(s, i);
-            let mut notes = if super::picture::live(o.key) || matches!(
-                o.key,
-                "display_mode"
-                    | "vsync"
-                    | "fps_line"
-                    | "what_limits_fps"
-                    | "map_key_speed"
-                    | "perf_overlay"
-                    | "lt_strength" | "rt_strength" | "strength_step"
-                    | "sensitivity" | "invert_y" | "vehicle_auto_center" | "wheel_invert" | "lmb_melee"
-                    | "mouse_linear_look"
-            ) || o.key.starts_with("panel_")
-                || o.key.starts_with("stats_")
-                || o.key.starts_with("vibration_")
-                || o.key == "trigger_vibration_strength"
-                || super::lighting::live(o.key)
-                || super::lighting::locked(o.key)
-                || (o.key == "ds_haptics" && crate::panels::f1::base::modules::gameinput::dualsense_haptics_live())
-                || super::extra::live_row(o.key)
-                || darner_input::dualsense::is(o.key)
-            {
+            let mut notes = if super::extra::is_live(o.key) {
                 Vec::new()
             } else {
                 vec![t("look.console.next").to_owned()]
@@ -4425,7 +4558,7 @@ fn view(s: &State) -> View {
         pad: s.menu.look.pad,
         playstation: s.menu.look.pad && crate::panels::f1::base::modules::gameinput::playstation_pad_present(),
         editing: s.menu.look.editing,
-        ask_reset: s.menu.look.ask_reset || s.menu.look.ask_tempt,
+        ask_reset: s.menu.look.asking(),
         see: menu::see(s),
         dock: !s.menu.look.fullscreen && matches!(menu_layout(s).as_str(), "left" | "right"),
         dock_right: menu_layout(s) == "right",
@@ -4439,10 +4572,30 @@ fn view(s: &State) -> View {
                 (upper(t("look.foot.select"), chinese), 'A'),
                 (upper(t("look.foot.back"), chinese), 'B'),
             ],
-            reset_title: upper(t(if s.menu.look.ask_tempt { "trainer.tempt.ask_title" } else { "look.reset.title" }), chinese),
-            reset_text: t(if s.menu.look.ask_tempt { "trainer.tempt.ask_text" } else { "look.reset.text" }).to_owned(),
-            yes: upper(t("look.reset.yes"), chinese),
-            no: upper(t("look.reset.no"), chinese),
+            reset_title: upper(
+                t(if s.menu.look.ask_restart {
+                    "look.ask_restart.title"
+                } else if s.menu.look.ask_tempt {
+                    "trainer.tempt.ask_title"
+                } else {
+                    "look.reset.title"
+                }),
+                chinese,
+            ),
+            reset_text: t(if s.menu.look.ask_restart {
+                if crate::render::frames::world_drawn() || crate::system::campaign_save_active() {
+                    "look.ask_restart.text_game"
+                } else {
+                    "look.ask_restart.text_menu"
+                }
+            } else if s.menu.look.ask_tempt {
+                "trainer.tempt.ask_text"
+            } else {
+                "look.reset.text"
+            })
+            .to_owned(),
+            yes: upper(t(if s.menu.look.ask_restart { "look.ask_restart.yes" } else { "look.reset.yes" }), chinese),
+            no: upper(t(if s.menu.look.ask_restart { "look.ask_restart.no" } else { "look.reset.no" }), chinese),
         },
     };
     // IMPORT SAVE's or AUTO-DETECT's list in place of the tab's rows (Darner's lists).
@@ -5068,7 +5221,7 @@ mod memory_tests {
             .iter()
             .flat_map(|(_, secs)| secs.iter().flat_map(|(_, keys)| keys.iter().copied()))
             .collect();
-        for required in ["*import_save", "*export_save", "*add_player", "*switch_player", "+picture_preset", "*neural_enabled", "frame_generation", "+ray_reconstruction", "+rr_raw", "+ray_tracing", "resolution", "+aspect_ratio", "reflex", "frame_warp", "frame_warp_reach", "+vignette", "+screen_gradient", "*graphics_advanced"] {
+        for required in ["*import_save", "*export_save", "*add_player", "*switch_player", "+picture_preset", "*neural_enabled", "*neural_style", "*neural_passes", "frame_generation", "+ray_reconstruction", "+rr_raw", "+ray_tracing", "resolution", "+aspect_ratio", "reflex", "frame_warp", "frame_warp_reach", "+vignette", "+screen_gradient", "*graphics_advanced"] {
             assert!(all_keys.contains(&required), "missing {required} in FULLSCREEN_LAYOUT");
         }
         let tab_names: Vec<&str> = FULLSCREEN_LAYOUT.iter().map(|(name, _)| *name).collect();
@@ -5266,5 +5419,106 @@ mod memory_tests {
         super::act_on(&mut s, super::BACK);
         assert_eq!(super::super::trainer::page(), None);
         super::super::trainer::set_page(None);
+    }
+
+    #[test]
+    fn hdr_visibility_tracks_display_availability_and_dlss5_style_passes_appear_in_fullscreen() {
+        struct ResetHdr;
+        impl Drop for ResetHdr {
+            fn drop(&mut self) {
+                crate::render::hdr::set_available_for_test(None);
+            }
+        }
+        let _reset = ResetHdr;
+
+        let make_state = |ini: std::path::PathBuf| {
+            let mut s = super::super::State {
+                file: super::super::file::File::parse(""),
+                path: ini,
+                opts: super::super::SETTINGS
+                    .iter()
+                    .map(|def| super::super::Opt { def, wanted: None, running: None, title: None, env: None, ready: true })
+                    .collect(),
+                menu: super::super::menu::Menu::default(),
+                live: true,
+            };
+            s.menu.look.fullscreen = true;
+            s
+        };
+
+        let tmp = std::env::temp_dir().join(format!("andcity-hdr-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let ini = tmp.join("settings.ini");
+
+        crate::render::hdr::set_available_for_test(Some(false));
+        let s_sdr = make_state(ini.clone());
+        let display_items_sdr = super::rows(&super::tabs(&s_sdr)[0]);
+        for key in ["hdr", "hdr_paper_white", "hdr_max_nits"] {
+            let idx = super::super::extra::start(key).unwrap();
+            assert!(!display_items_sdr.contains(&Item::Start(idx)), "{key} must stay hidden on SDR displays");
+        }
+
+        crate::render::hdr::set_available_for_test(Some(true));
+        let mut s_hdr = make_state(ini);
+        let hdr_idx = super::super::extra::start("hdr").unwrap();
+        let white_idx = super::super::extra::start("hdr_paper_white").unwrap();
+        let nits_idx = super::super::extra::start("hdr_max_nits").unwrap();
+        let items_hdr_off = super::rows(&super::tabs(&s_hdr)[0]);
+        assert!(items_hdr_off.contains(&Item::Start(hdr_idx)));
+        assert!(!items_hdr_off.contains(&Item::Start(white_idx)));
+        assert!(!items_hdr_off.contains(&Item::Start(nits_idx)));
+
+        super::super::menu::set_value(&mut s_hdr, "hdr", Some("1"));
+        let items_hdr_on = super::rows(&super::tabs(&s_hdr)[0]);
+        assert!(items_hdr_on.contains(&Item::Start(white_idx)));
+        assert!(items_hdr_on.contains(&Item::Start(nits_idx)));
+
+        let gfx_items = super::rows(&super::tabs(&s_hdr)[1]);
+        assert!(gfx_items.contains(&Item::Neural("enabled")));
+        assert!(gfx_items.contains(&Item::Neural("style")));
+        assert!(gfx_items.contains(&Item::Neural("passes")));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn menu_restart_confirmation_triggers_only_on_unacknowledged_restart_changes() {
+        let tmp = std::env::temp_dir().join(format!("andcity-restart-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let mut s = super::super::State {
+            file: super::super::file::File::parse(""),
+            path: tmp.join("settings.ini"),
+            opts: super::super::SETTINGS
+                .iter()
+                .map(|def| super::super::Opt { def, wanted: None, running: None, title: None, env: None, ready: true })
+                .collect(),
+            menu: super::super::menu::Menu::default(),
+            live: true,
+        };
+        s.menu.running_starts = (0..super::super::extra::STARTS.len()).map(|i| super::super::extra::current(&s, i)).collect();
+        s.menu.open = true;
+        s.menu.look.fullscreen = true;
+
+        // Live-only change does not request restart confirmation.
+        let vsync_idx = super::super::extra::start("vsync").unwrap();
+        super::super::extra::set(&mut s, vsync_idx, 1);
+        assert!(!super::prompt_restart_if_pending(&mut s));
+        assert!(!s.menu.look.ask_restart);
+
+        // Restart-required change triggers confirmation once when closing.
+        let rt_idx = super::super::extra::start("ray_tracing").unwrap();
+        super::super::extra::set(&mut s, rt_idx, 2);
+        super::super::menu::request_close(&mut s);
+        assert!(s.menu.look.ask_restart);
+        assert!(s.menu.open);
+
+        // Choosing Later dismisses the modal, closes the menu, and avoids nagging again for the same edits.
+        super::act_on(&mut s, super::BACK);
+        assert!(!s.menu.look.ask_restart);
+        assert!(!s.menu.open);
+        s.menu.open = true;
+        assert!(!super::prompt_restart_if_pending(&mut s));
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

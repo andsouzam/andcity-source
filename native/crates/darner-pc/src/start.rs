@@ -107,11 +107,11 @@ fn game(at: &Folders) -> Result<Game, String> {
     let small = variable("DARNER_CONSOLE").is_some_and(|which| which.trim().eq_ignore_ascii_case("series-s"));
     // The add-ons the player has, as they name them.
     let owned = variable("DARNER_OWNED").or_else(|| variable("DARNER_XSTORE_LOCAL_DURABLE_IDS")).unwrap_or_default();
-    // (Or all of them, or some more, by the menu's row and Darner's variable.)
+    // The add-ons (Ultimate / Vintage packs, `DARNER_DLC_OWNED`): on by default.
     let console = variable("DARNER_DLC_OWNED").unwrap_or_default();
     let console = match console.trim().to_ascii_lowercase().as_str() {
         "0" | "off" | "false" | "no" => String::new(),
-        "1" | "on" | "true" | "yes" | "all" => system::EVERY_ADD_ON.to_owned(),
+        "" | "1" | "on" | "true" | "yes" | "all" => system::EVERY_ADD_ON.to_owned(),
         _ => console,
     };
     // Textures are kept as they are once unpacked, up to so many bytes.
@@ -149,6 +149,7 @@ fn set_up() -> Result<Option<usize>, String> {
         return Ok(None);
     }
     system::after_the_one_before();
+    crate::panels::capture_auto_load_env();
     system::process();
     let own = system::program::own().ok_or("this is not the game's PC program (`darner-native pc-program` makes it)")?;
     let is = own.hash.iter().map(|byte| format!("{byte:02x}")).collect::<String>();

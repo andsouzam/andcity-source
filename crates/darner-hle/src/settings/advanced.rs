@@ -5,8 +5,7 @@
 //!
 //! What each row does in this build:
 //! - Find DLC (`DARNER_DLC_OWNED`): the store answers that the
-//!   player owns the title's add-ons, for players who own them on their console
-//!   (`darner_hle` `xstore.rs`; default off).
+//!   player owns the title's add-ons (`darner_hle` `xstore.rs`; default on).
 //! - Early depth test (`DARNER_EARLY_DEPTH`): the base's early depth test of
 //!   the translation, `0` takes it away (`darner_shader::emit::early_depth_on`).
 //! - Card compares from (`DARNER_CARD_BUFFERS_MIN_KB`): the least size of a
@@ -111,7 +110,7 @@ mod tests {
     fn the_defaults_are_darners_or_the_bases() {
         let first = |key: &str| STARTS[start(key).unwrap()].values[0].0;
         for (key, default) in [
-            ("dlc_owned", "0"),
+            ("dlc_owned", "1"),
             ("early_depth", "1"),
             ("relay", "2"),
             ("card_steps", "2"),

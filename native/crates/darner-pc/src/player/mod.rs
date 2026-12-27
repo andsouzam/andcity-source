@@ -209,6 +209,21 @@ pub fn try_switch_profile_in_process(id: &str) -> Result<bool, String> {
     Ok(true)
 }
 
+/// Whether saves can be imported/modified directly in-process without restarting the game.
+pub(crate) fn can_modify_saves_live() -> bool {
+    !system::campaign_save_active() && !crate::render::frames::world_drawn()
+}
+
+/// Re-applies active profile save/storage directory pointers cleanly in-process.
+pub(crate) fn refresh_active_profile_dirs() -> Result<(), String> {
+    let data = shared().map_err(|e| e.to_string())?;
+    let active = profiles::active().ok_or_else(|| "nenhum perfil ativo".to_owned())?;
+    let own = profiles::folder(data, &active.id);
+    system::set_profile_dirs(&own)?;
+    let _ = save_share::switch_active(&own);
+    Ok(())
+}
+
 /// Switches to `id` instantaneously in-process before campaign saves mount (returning `Ok(true)`),
 /// showing a fullscreen transition canvas and restarting only if gameplay/saves have already loaded.
 pub fn switch_profile_live(id: &str) -> Result<bool, String> {

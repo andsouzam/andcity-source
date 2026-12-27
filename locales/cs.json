@@ -2517,6 +2517,13 @@
     "play.xess.licence": "Patří Intelu, platí pro ně jeho licence a stahují se z github.com/intel/xess (jednorázově).",
     "play.xess.missing": "Soubory Intel XeSS chybí. Generování snímků pomocí XeSS zůstane vypnuté. Soubory stáhnete příkazem `darner get-xess`.",
     "play.xess.skipped": "Soubory se nestáhly. Později je můžete stáhnout příkazem `darner get-xess`.",
-    "play.xess.ready": "Soubory Intelu jsou v {0}; AndCity je bude od teď používat."
+    "play.xess.ready": "Soubory Intelu jsou v {0}; AndCity je bude od teď používat.",
+    "look.ask_restart.no": "Later",
+    "look.ask_restart.text_game": "Changed options require restarting the game to take effect. Restart now? (Your latest save will reload automatically.)",
+    "look.ask_restart.text_menu": "Changed options require restarting the game to take effect. Restart now?",
+    "look.ask_restart.title": "Restart to apply?",
+    "look.ask_restart.yes": "Restart now",
+    "look.import_save.external_done_live": "Imported save from {0} ({1} files, {2} achievements). Return to the start screen and click Continue.",
+    "look.import_save.zip_done_live": "Imported save '{0}' ({1} synced achievements). Return to the start screen and click Continue."
   }
 }

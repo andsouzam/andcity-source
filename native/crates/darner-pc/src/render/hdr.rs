@@ -50,8 +50,39 @@ fn told() -> Option<[f32; 3]> {
 }
 
 /// Whether the window shows it.
-pub(super) fn on() -> bool {
+pub(crate) fn on() -> bool {
     told().is_some()
+}
+
+#[cfg(test)]
+static TEST_AVAILABLE: std::sync::Mutex<Option<bool>> = std::sync::Mutex::new(None);
+
+#[cfg(test)]
+pub(crate) fn set_available_for_test(v: Option<bool>) {
+    *TEST_AVAILABLE.lock().unwrap_or_else(|e| e.into_inner()) = v;
+}
+
+/// Whether Windows HDR is currently active on the game's display (or already on this run),
+/// cached briefly so polling the settings menu never spams DXGI enumeration.
+pub(crate) fn available() -> bool {
+    #[cfg(test)]
+    if let Some(forced) = *TEST_AVAILABLE.lock().unwrap_or_else(|e| e.into_inner()) {
+        return forced;
+    }
+    if on() {
+        return true;
+    }
+    static CACHE: std::sync::Mutex<Option<(std::time::Instant, bool)>> = std::sync::Mutex::new(None);
+    let now = std::time::Instant::now();
+    let mut guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((at, value)) = *guard
+        && now.duration_since(at) < std::time::Duration::from_secs(2)
+    {
+        return value;
+    }
+    let avail = its_screen().and_then(|screen| range(&screen)).is_ok();
+    *guard = Some((now, avail));
+    avail
 }
 
 /// The format of the window's buffers for a picture of `format`.

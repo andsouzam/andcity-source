@@ -296,6 +296,7 @@ pub(super) fn anew(_program: &str, arguments: &str) {
 pub(crate) fn again(with: Vec<(&'static str, String)>, without: Vec<String>) {
     begin_anew("the player has it begin again", move |new| {
         new.args(std::env::args_os().skip(1));
+        new.env_remove("ANDCITY_AUTO_LOAD_SAVE");
         without.iter().for_each(|name| {
             new.env_remove(name);
         });

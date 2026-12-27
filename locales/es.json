@@ -2519,6 +2519,13 @@
     "play.xess.licence": "Son de Intel, bajo su licencia, y vienen de github.com/intel/xess (una sola vez).",
     "play.xess.missing": "No están los archivos XeSS de Intel: la generación de fotogramas XeSS queda desactivada (`darner get-xess` los descarga).",
     "play.xess.skipped": "No descargado. `darner get-xess` lo hace más tarde.",
-    "play.xess.ready": "Los archivos de Intel están en {0}; AndCity los usa desde ahora."
+    "play.xess.ready": "Los archivos de Intel están en {0}; AndCity los usa desde ahora.",
+    "look.ask_restart.no": "Later",
+    "look.ask_restart.text_game": "Changed options require restarting the game to take effect. Restart now? (Your latest save will reload automatically.)",
+    "look.ask_restart.text_menu": "Changed options require restarting the game to take effect. Restart now?",
+    "look.ask_restart.title": "Restart to apply?",
+    "look.ask_restart.yes": "Restart now",
+    "look.import_save.external_done_live": "Imported save from {0} ({1} files, {2} achievements). Return to the start screen and click Continue.",
+    "look.import_save.zip_done_live": "Imported save '{0}' ({1} synced achievements). Return to the start screen and click Continue."
   }
 }
