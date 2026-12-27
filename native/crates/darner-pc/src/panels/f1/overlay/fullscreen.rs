@@ -47,15 +47,6 @@ pub(super) fn render(v: &MenuView, out_w: u32, out_h: u32) -> Option<(Canvas, Hi
     let title_face = font(29.0, true);
     let title_y = 54.0 * k;
     let header_w = c.text_mid(list_x0 as i32, title_y as i32, header_title, title_face, palette::TEXT_WHITE, false) as f32;
-    let build_face = font(12.5, true);
-    c.text_mid(
-        (list_x0 + header_w + 18.0 * k) as i32,
-        (title_y + 2.0 * k) as i32,
-        &format!("ANDCITY  ·  {}", v.build),
-        build_face,
-        palette::TEXT_MUTED,
-        false,
-    );
 
     // Optional interactive Search box (only visible when user activates '/' search).
     if let Some(words) = &v.search {
@@ -161,14 +152,18 @@ pub(super) fn render(v: &MenuView, out_w: u32, out_h: u32) -> Option<(Canvas, Hi
                     let vw = c.text_mid((pill_x0 - 12.0 * k) as i32, mid_y, yn, vface, ink_main, true) as f32;
                     pill_x0 - 12.0 * k - vw - 14.0 * k
                 } else if let Some(frac) = *slider {
-                    let val_shown = cut(&mut c, value, vface, (78.0 * k) as i32);
-                    let _vw = c.text_mid(right_pad as i32, mid_y, &val_shown, vface, ink_main, true);
-                    let bar_w = 136.0 * k;
+                    let short = concise_slider_value(value, pt);
+                    let val_shown = cut(&mut c, &short, vface, (108.0 * k) as i32);
+                    let vw = c.text_size(&val_shown, vface).0 as f32;
+                    let val_col = vw.max(44.0 * k);
+                    c.text_mid(right_pad as i32, mid_y, &val_shown, vface, ink_main, true);
+                    let bar_w = 132.0 * k;
                     let bar_h = 9.0 * k;
-                    let bar_x0 = right_pad - 62.0 * k - bar_w;
+                    let bar_x1 = right_pad - val_col - 16.0 * k;
+                    let bar_x0 = bar_x1 - bar_w;
                     vice_theme::draw_slider_bar(&mut c, bar_x0, mid_y as f32, bar_w, bar_h, frac, hair);
                     back_span = Some((bar_x0.max(0.0) as u32, (bar_x0 + bar_w * 0.45) as u32));
-                    bar_x0 - 14.0 * k
+                    bar_x0 - 16.0 * k
                 } else if let Some((pos, count)) = *place {
                     let arrow_r = right_pad;
                     let arrow_l = right_pad - 24.0 * k;
@@ -460,6 +455,17 @@ fn draw_footer_actions(c: &mut Canvas, v: &MenuView, pt: bool, right_edge: f32, 
         hits.shortcuts.push((Hit::FullscreenBack, rects[0]));
         hits.shortcuts.push((Hit::FullscreenReset, rects[2]));
         hits.shortcuts.push((Hit::FullscreenResetAll, rects[3]));
+    }
+}
+
+fn concise_slider_value(value: &str, pt: bool) -> String {
+    let lower = value.trim().to_lowercase();
+    if lower.starts_with("padrão") || lower.starts_with("padrao") {
+        "Padrão".to_owned()
+    } else if lower.starts_with("default") || lower.starts_with("game default") {
+        if pt { "Padrão".to_owned() } else { "Default".to_owned() }
+    } else {
+        value.to_owned()
     }
 }
 

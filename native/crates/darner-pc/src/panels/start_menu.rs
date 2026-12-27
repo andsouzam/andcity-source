@@ -1,6 +1,7 @@
 //! Native initial boot menu replacing GTA VI's "Selecionar perfil / Iniciar" screen
-//! (`!render::frames::world_drawn()`), offering Iniciar Game, Opções (Fullscreen Menu AndCity),
-//! and Sair with keyboard, controller, and mouse support.
+//! (`!render::frames::world_drawn()`), supporting Continue vs Start Game detection,
+//! direct profile switching when multiple profiles exist, new-profile creation shortcut,
+//! Fullscreen Menu AndCity (`Opções`), and clean exit (`Sair`).
 
 use std::sync::atomic::{AtomicBool, Ordering::*};
 use std::sync::Mutex;
@@ -9,50 +10,45 @@ use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{POINT, RECT};
 use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
-use windows_sys::Win32::UI::WindowsAndMessaging::{GetClientRect, GetCursorPos, GetForegroundWindow, GetWindowThreadProcessId};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    GetClientRect, GetCursorPos, GetForegroundWindow, GetWindowThreadProcessId,
+};
 
 use super::f1::base::core::i18n;
-use super::f1::base::gpu::build_name;
 use super::f1::base::modules::gameinput::mouse;
 use super::f1::overlay::dfont::{Canvas, Face};
 use super::f1::overlay::vice_theme::{self, palette};
 use super::{f1, Pane};
+use crate::player::profiles::Profile;
 use darner_input::pad;
 
 /// Minimum rendered swapchain frames before initial menu rises over the boot screen.
 const MIN_BOOT_FRAMES: u64 = 16;
 
-/// Once the user picks "Iniciar Game", stays true for the rest of the process so loading screens never re-show it.
+/// Once the user launches gameplay, stays true so loading screens never re-show the start menu.
 static LAUNCHED: AtomicBool = AtomicBool::new(false);
-/// True while our start menu owns input and paints `Pane`.
 static OPEN: AtomicBool = AtomicBool::new(false);
 static STATE: Mutex<StartState> = Mutex::new(StartState::new());
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum StartChoice {
-    Play = 0,
-    Options = 1,
-    Quit = 2,
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum RowKind {
+    Play { has_save: bool, switch_to: Option<Profile> },
+    Profile { idx: usize, total: usize, active: bool, profile: Profile },
+    Options,
+    Quit,
 }
 
-impl StartChoice {
-    const ALL: [Self; 3] = [Self::Play, Self::Options, Self::Quit];
-
-    fn from_index(i: usize) -> Self {
-        Self::ALL[i % Self::ALL.len()]
-    }
-
-    fn next(self) -> Self {
-        Self::from_index((self as usize + 1) % Self::ALL.len())
-    }
-
-    fn prev(self) -> Self {
-        Self::from_index((self as usize + Self::ALL.len() - 1) % Self::ALL.len())
-    }
+#[derive(Clone, Debug)]
+struct RowHit {
+    kind: RowKind,
+    rect: [u32; 4],
+    back_span: Option<(u32, u32)>,
 }
 
 struct StartState {
     selected: usize,
+    profile_idx: usize,
+    profile_init: bool,
     swallow_release: bool,
     pad_mode: bool,
     last_buttons: u32,
@@ -60,8 +56,9 @@ struct StartState {
     last_stick_dir: i8,
     stick_repeat_at: Option<Instant>,
     last_cursor: Option<(u32, u32)>,
-    hits: [[u32; 4]; 3],
-    footer_confirm_hit: [u32; 4],
+    row_hits: Vec<RowHit>,
+    footer_hits: Vec<[u32; 4]>,
+    note: Option<String>,
     painted_size: [u32; 2],
 }
 
@@ -69,6 +66,8 @@ impl StartState {
     const fn new() -> Self {
         Self {
             selected: 0,
+            profile_idx: 0,
+            profile_init: false,
             swallow_release: true,
             pad_mode: false,
             last_buttons: 0,
@@ -76,8 +75,9 @@ impl StartState {
             last_stick_dir: 0,
             stick_repeat_at: None,
             last_cursor: None,
-            hits: [[0; 4]; 3],
-            footer_confirm_hit: [0; 4],
+            row_hits: Vec::new(),
+            footer_hits: Vec::new(),
+            note: None,
             painted_size: [0; 2],
         }
     }
@@ -102,12 +102,12 @@ pub(crate) fn should_show() -> bool {
     crate::render::frames::now() >= MIN_BOOT_FRAMES
 }
 
-/// Whether the initial start menu currently owns input/rendering (either directly or logically beneath F1 Options).
+/// Whether the initial start menu currently owns input and paints `Pane`.
 pub(crate) fn is_open() -> bool {
     OPEN.load(Relaxed)
 }
 
-/// Synchronizes `OPEN` with current frame state (`f1_open` pauses direct rendering while Options is up).
+/// Synchronizes `OPEN` with child screens (F1/map/awards pause `start_menu`).
 pub(crate) fn sync_visibility(f1_or_child_open: bool) -> bool {
     let active = !f1_or_child_open && should_show();
     let was = OPEN.swap(active, Release);
@@ -120,16 +120,70 @@ pub(crate) fn sync_visibility(f1_or_child_open: bool) -> bool {
     active
 }
 
+fn loaded_profiles() -> (Vec<Profile>, Option<String>) {
+    let all = crate::player::all_profiles();
+    let active = crate::panels::f1::base::profiles::active();
+    let active_id = active.as_ref().map(|p| p.id.clone());
+    if all.is_empty() {
+        if let Some(p) = active {
+            return (vec![p], active_id);
+        }
+        return (vec![Profile { id: "main".into(), colour: 0, name: "Player 1".into() }], Some("main".into()));
+    }
+    (all, active_id)
+}
+
+fn build_rows(st: &mut StartState) -> Vec<RowKind> {
+    let (all, active_id) = loaded_profiles();
+    let total = all.len();
+    if !st.profile_init {
+        st.profile_idx = active_id
+            .as_deref()
+            .and_then(|id| all.iter().position(|p| p.id == id))
+            .unwrap_or(0);
+        st.profile_init = true;
+    }
+    if st.profile_idx >= total {
+        st.profile_idx = 0;
+    }
+    let chosen = &all[st.profile_idx];
+    let is_active = active_id.as_deref() == Some(chosen.id.as_str());
+    let has_save = crate::player::has_game_save(&chosen.id);
+    let mut rows = vec![RowKind::Play {
+        has_save,
+        switch_to: (!is_active).then(|| chosen.clone()),
+    }];
+    if total > 1 {
+        rows.push(RowKind::Profile {
+            idx: st.profile_idx,
+            total,
+            active: is_active,
+            profile: chosen.clone(),
+        });
+    }
+    rows.push(RowKind::Options);
+    rows.push(RowKind::Quit);
+    if st.selected >= rows.len() {
+        st.selected = rows.len() - 1;
+    }
+    rows
+}
+
 /// Key/pad/mouse poll while `is_open()` is true. Returns `true` if a redraw is needed.
 pub(crate) fn poll(keys: &[u8], pad_state: &pad::PadState, picture: [u32; 2], now: Instant) -> bool {
     if picture[0] == 0 || picture[1] == 0 {
         return false;
     }
-    let mut trigger: Option<StartChoice> = None;
+    enum PendingAction {
+        Activate(RowKind),
+        NewProfile,
+    }
+    let mut pending: Option<PendingAction> = None;
     let mut redraw = false;
 
     {
         let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
+        let rows = build_rows(&mut st);
         if st.painted_size != picture {
             redraw = true;
         }
@@ -141,13 +195,13 @@ pub(crate) fn poll(keys: &[u8], pad_state: &pad::PadState, picture: [u32; 2], no
 
         if !fresh_keys.is_empty() {
             st.pad_mode = false;
-        } else if fresh_pad != 0 || pad_state.left_y.abs() >= 0.5 {
+        } else if fresh_pad != 0 || pad_state.left_y.abs() >= 0.5 || pad_state.left_x.abs() >= 0.5 {
             st.pad_mode = true;
         }
 
         if st.swallow_release {
-            let nav_down = (buttons & (pad::A | pad::B | pad::UP | pad::DOWN | pad::MENU)) != 0
-                || keys.iter().any(|&k| matches!(k, 0x0D | 0x1B | 0x20 | 0x26 | 0x28 | b'W' | b'S'));
+            let nav_down = (buttons & (pad::A | pad::B | pad::X | pad::UP | pad::DOWN | pad::LEFT | pad::RIGHT | pad::MENU)) != 0
+                || keys.iter().any(|&k| matches!(k, 0x0D | 0x1B | 0x20 | 0x25..=0x28 | b'W' | b'S' | b'A' | b'D' | b'N'));
             if !nav_down {
                 st.swallow_release = false;
             }
@@ -155,75 +209,105 @@ pub(crate) fn poll(keys: &[u8], pad_state: &pad::PadState, picture: [u32; 2], no
             return redraw;
         }
 
-        let stick_dir: i8 = if pad_state.left_y >= 0.55 {
-            -1 // Up
+        let stick_y: i8 = if pad_state.left_y >= 0.55 {
+            -1
         } else if pad_state.left_y <= -0.55 {
-            1 // Down
+            1
         } else {
             0
         };
         let mut stick_step: i8 = 0;
-        if stick_dir == 0 {
+        if stick_y == 0 {
             st.last_stick_dir = 0;
             st.stick_repeat_at = None;
-        } else if stick_dir != st.last_stick_dir {
-            st.last_stick_dir = stick_dir;
+        } else if stick_y != st.last_stick_dir {
+            st.last_stick_dir = stick_y;
             st.stick_repeat_at = Some(now + Duration::from_millis(280));
-            stick_step = stick_dir;
+            stick_step = stick_y;
         } else if st.stick_repeat_at.is_some_and(|at| now >= at) {
             st.stick_repeat_at = Some(now + Duration::from_millis(120));
-            stick_step = stick_dir;
+            stick_step = stick_y;
         }
 
-        let up = fresh_keys.iter().any(|&vk| matches!(vk, 0x26 | b'W'))
-            || (fresh_pad & pad::UP != 0)
-            || stick_step < 0;
-        let down = fresh_keys.iter().any(|&vk| matches!(vk, 0x28 | b'S'))
-            || (fresh_pad & pad::DOWN != 0)
-            || stick_step > 0;
-        let confirm = fresh_keys.iter().any(|&vk| matches!(vk, 0x0D | 0x20))
-            || (fresh_pad & (pad::A | pad::MENU) != 0);
+        let up = fresh_keys.iter().any(|&vk| matches!(vk, 0x26 | b'W')) || (fresh_pad & pad::UP != 0) || stick_step < 0;
+        let down = fresh_keys.iter().any(|&vk| matches!(vk, 0x28 | b'S')) || (fresh_pad & pad::DOWN != 0) || stick_step > 0;
+        let left = fresh_keys.iter().any(|&vk| matches!(vk, 0x25 | b'A')) || (fresh_pad & pad::LEFT != 0);
+        let right = fresh_keys.iter().any(|&vk| matches!(vk, 0x27 | b'D')) || (fresh_pad & pad::RIGHT != 0);
+        let confirm = fresh_keys.iter().any(|&vk| matches!(vk, 0x0D | 0x20)) || (fresh_pad & (pad::A | pad::MENU) != 0);
         let back = fresh_keys.contains(&0x1B) || (fresh_pad & pad::B != 0);
+        let new_profile = fresh_keys.contains(&b'N') || (fresh_pad & pad::X != 0);
 
-        let cur = StartChoice::from_index(st.selected);
-        if up && !down {
-            st.selected = cur.prev() as usize;
+        let len = rows.len();
+        if new_profile {
+            pending = Some(PendingAction::NewProfile);
+        } else if up && !down {
+            st.selected = (st.selected + len - 1) % len;
+            st.note = None;
             redraw = true;
         } else if down && !up {
-            st.selected = cur.next() as usize;
+            st.selected = (st.selected + 1) % len;
+            st.note = None;
             redraw = true;
+        } else if (left || right) && matches!(rows.get(st.selected), Some(RowKind::Profile { total, .. }) if *total > 1) {
+            if let Some(RowKind::Profile { total, .. }) = rows.get(st.selected) {
+                let n = *total;
+                st.profile_idx = if left { (st.profile_idx + n - 1) % n } else { (st.profile_idx + 1) % n };
+                st.note = None;
+                redraw = true;
+            }
         } else if back {
-            if st.selected != StartChoice::Quit as usize {
-                st.selected = StartChoice::Quit as usize;
+            if st.selected + 1 != len {
+                st.selected = len - 1;
+                st.note = None;
                 redraw = true;
             }
         } else if confirm {
-            trigger = Some(cur);
+            pending = rows.get(st.selected).cloned().map(PendingAction::Activate);
         }
 
-        // Mouse hover & clicks on menu items.
-        if let Some(pt) = cursor_on_output(picture) {
-            if st.last_cursor != Some(pt) {
-                st.last_cursor = Some(pt);
-                if let Some(idx) = st.hits.iter().position(|r| in_rect(pt, *r))
-                    && st.selected != idx
-                {
-                    st.selected = idx;
-                    redraw = true;
-                }
+        if let Some(pt) = cursor_on_output(picture)
+            && st.last_cursor != Some(pt)
+        {
+            st.last_cursor = Some(pt);
+            if let Some(idx) = st.row_hits.iter().position(|r| in_rect(pt, r.rect))
+                && st.selected != idx
+            {
+                st.selected = idx;
+                st.note = None;
+                redraw = true;
             }
         }
+
         let clicks = mouse::take_menu_clicks();
-        if trigger.is_none() {
+        if pending.is_none() {
             for (at, size) in clicks {
                 if let Some(pt) = client_to_output(at, size, picture) {
-                    if let Some(idx) = st.hits.iter().position(|r| in_rect(pt, *r)) {
+                    if let Some(idx) = st.row_hits.iter().position(|r| in_rect(pt, r.rect)) {
                         st.selected = idx;
-                        trigger = Some(StartChoice::from_index(idx));
+                        let hit = st.row_hits[idx].clone();
+                        match hit.kind {
+                            RowKind::Profile { total, .. } if total > 1 => {
+                                if hit.back_span.is_some_and(|(l, r)| pt.0 >= l && pt.0 < r) {
+                                    st.profile_idx = (st.profile_idx + total - 1) % total;
+                                    redraw = true;
+                                } else {
+                                    // Clicking main area right of arrows activates/switches or cycles forward.
+                                    pending = Some(PendingAction::Activate(hit.kind));
+                                }
+                            }
+                            other => {
+                                pending = Some(PendingAction::Activate(other));
+                            }
+                        }
                         break;
                     }
-                    if in_rect(pt, st.footer_confirm_hit) {
-                        trigger = Some(StartChoice::from_index(st.selected));
+                    // Footer order: [NewProfile, Select]
+                    if st.footer_hits.first().is_some_and(|r| in_rect(pt, *r)) {
+                        pending = Some(PendingAction::NewProfile);
+                        break;
+                    }
+                    if st.footer_hits.get(1).is_some_and(|r| in_rect(pt, *r)) {
+                        pending = rows.get(st.selected).cloned().map(PendingAction::Activate);
                         break;
                     }
                 }
@@ -231,34 +315,84 @@ pub(crate) fn poll(keys: &[u8], pad_state: &pad::PadState, picture: [u32; 2], no
         }
     }
 
-    if let Some(choice) = trigger {
-        execute(choice);
-        redraw = true;
+    match pending {
+        Some(PendingAction::Activate(kind)) => {
+            execute(kind);
+            redraw = true;
+        }
+        Some(PendingAction::NewProfile) => {
+            create_profile_here();
+            redraw = true;
+        }
+        None => {}
     }
     redraw
 }
 
-fn execute(choice: StartChoice) {
-    match choice {
-        StartChoice::Play => {
+fn create_profile_here() {
+    let pt = !i18n::language().starts_with("en");
+    let res = crate::player::add_profile();
+    let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    match res {
+        Ok(Some(profile)) => {
+            let (all, _) = loaded_profiles();
+            if let Some(idx) = all.iter().position(|p| p.id == profile.id) {
+                st.profile_idx = idx;
+            }
+            if all.len() > 1 {
+                st.selected = 1; // Jump directly to the Perfil selector row.
+            }
+            st.note = Some(if pt {
+                format!("Perfil criado: {} — pressione Enter para ativá-lo.", profile.name)
+            } else {
+                format!("Profile created: {} — press Enter to switch.", profile.name)
+            });
+            tracing::info!("start_menu: created profile {} ({})", profile.name, profile.id);
+        }
+        Ok(None) => {
+            st.note = Some(if pt {
+                "Limite máximo de perfis atingido.".to_owned()
+            } else {
+                "Maximum number of profiles reached.".to_owned()
+            });
+        }
+        Err(e) => {
+            st.note = Some(format!("Erro ao criar perfil: {e}"));
+        }
+    }
+}
+
+fn execute(kind: RowKind) {
+    match kind {
+        RowKind::Play { switch_to: Some(target), .. } | RowKind::Profile { active: false, profile: target, .. } => {
+            tracing::info!("start_menu: switching profile -> {} ({})", target.name, target.id);
+            let _ = crate::player::switch_profile(&target.id);
+        }
+        RowKind::Profile { active: true, total, .. } => {
+            if total > 1 {
+                let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
+                st.profile_idx = (st.profile_idx + 1) % total;
+            }
+        }
+        RowKind::Play { switch_to: None, .. } => {
             LAUNCHED.store(true, Release);
             OPEN.store(false, Release);
             darner_input::trigger_start_confirm();
-            tracing::info!("start_menu: Iniciar Game selected -> dismissing boot screen");
+            tracing::info!("start_menu: Launching game -> dismissing boot screen");
         }
-        StartChoice::Options => {
+        RowKind::Options => {
             OPEN.store(false, Release);
             super::open_menu();
             tracing::info!("start_menu: Opções selected -> opening Fullscreen Menu AndCity");
         }
-        StartChoice::Quit => {
+        RowKind::Quit => {
             tracing::info!("start_menu: Sair selected -> exiting cleanly");
             crate::system::ending::end("player chose Quit on initial menu");
         }
     }
 }
 
-/// Paints the fullscreen native GTA VI-styled Initial Menu into a `Pane`.
+/// Paints the clean native Vice-dusk Initial Screen (without unnecessary title or dev badges).
 pub(crate) fn paint(picture: [u32; 2]) -> Option<Pane> {
     let [w, h] = picture;
     if w == 0 || h == 0 {
@@ -267,9 +401,10 @@ pub(crate) fn paint(picture: [u32; 2]) -> Option<Pane> {
     let mut c = Canvas::new(w, h)?;
     vice_theme::draw_dusk_backdrop(&mut c);
 
-    let (selected, pad_mode) = {
-        let st = STATE.lock().unwrap_or_else(|e| e.into_inner());
-        (st.selected, st.pad_mode)
+    let (rows, selected, pad_mode, note) = {
+        let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
+        let rows = build_rows(&mut st);
+        (rows, st.selected, st.pad_mode, st.note.clone())
     };
     let pt = !i18n::language().starts_with("en");
     let playstation = f1::base::modules::gameinput::playstation_pad_present();
@@ -278,52 +413,21 @@ pub(crate) fn paint(picture: [u32; 2]) -> Option<Pane> {
     let hf = h as f32;
 
     let left = (wf * 0.048).round();
-    let list_w = (wf * 0.42).clamp(360.0 * k, 740.0 * k);
-    let right_col_x = left + list_w + wf * 0.075;
+    let list_w = (wf * 0.43).clamp(390.0 * k, 780.0 * k);
+    let right_col_x = left + list_w + wf * 0.072;
     let right_edge = wf - left;
 
-    // Header title + crisp badge subtitle.
-    let title = if pt { "MENU PRINCIPAL" } else { "MAIN MENU" };
-    let title_face = Face::ui((34.0 * k).round().max(16.0) as u32, true);
-    c.text_mid(left as i32, (hf * 0.095) as i32, title, title_face, palette::TEXT_WHITE, false);
-
-    let build_txt = format!("ANDCITY  •  {}", build_name());
-    let sub_face = Face::ui((14.5 * k).round().max(10.0) as u32, true);
-    c.text_mid(left as i32, (hf * 0.145) as i32, &build_txt, sub_face, palette::TEXT_MUTED, false);
-
-    let labels = if pt {
-        ["Iniciar Game", "Opções", "Sair"]
-    } else {
-        ["Start Game", "Options", "Quit"]
-    };
-    let (help_titles, help_bodies) = if pt {
-        (
-            ["INICIAR GAME", "OPÇÕES", "SAIR"],
-            [
-                "Carrega o jogo diretamente e entra em Leonida sem passar pelo menu padrão.",
-                "Abre o Menu AndCity em tela cheia para configurar qualidade (Series S / X / PS5 / PS5 Pro), upscaling, geração de quadros, saves e controles.",
-                "Encerra o GTA VI e salva todas as configurações pendentes com segurança.",
-            ],
-        )
-    } else {
-        (
-            ["START GAME", "OPTIONS", "QUIT"],
-            [
-                "Loads straight into Leonida, bypassing the default boot profile prompt.",
-                "Opens Fullscreen Menu AndCity to configure presets (Series S / X / PS5 / PS5 Pro), upscaling, frame generation, saves, and controls.",
-                "Saves pending configuration and exits GTA VI cleanly.",
-            ],
-        )
-    };
-
-    let row_h = (60.0 * k).round();
+    let row_h = (58.0 * k).round();
     let row_gap = 6.0 * k;
-    let mut y = (hf * 0.30).round();
-    let row_face_sel = Face::ui((23.0 * k).round().max(13.0) as u32, true);
-    let row_face_idle = Face::ui((22.0 * k).round().max(12.0) as u32, false);
-    let mut new_hits = [[0u32; 4]; 3];
+    let mut y = (hf * 0.27).round();
+    let row_face_sel = Face::ui((22.0 * k).round().max(13.0) as u32, true);
+    let row_face_idle = Face::ui((21.0 * k).round().max(12.0) as u32, false);
+    let val_face = Face::ui((18.5 * k).round().max(11.0) as u32, false);
+    let val_face_bold = Face::ui((18.5 * k).round().max(11.0) as u32, true);
+    let cnt_face = Face::ui((15.5 * k).round().max(10.0) as u32, false);
+    let mut row_hits = Vec::with_capacity(rows.len());
 
-    for (idx, label) in labels.iter().enumerate() {
+    for (idx, kind) in rows.iter().enumerate() {
         let y0 = y;
         let y1 = y0 + row_h;
         let mid_y = ((y0 + y1) * 0.5).round() as i32;
@@ -331,58 +435,177 @@ pub(crate) fn paint(picture: [u32; 2]) -> Option<Pane> {
 
         if is_sel {
             vice_theme::draw_selection_bar(&mut c, left, y0, left + list_w, y1);
-            c.text_mid((left + 20.0 * k) as i32, mid_y, label, row_face_sel, palette::TEXT_BLACK, false);
-        } else {
-            c.text_mid((left + 20.0 * k) as i32, mid_y, label, row_face_idle, palette::TEXT_WHITE, false);
         }
-        vice_theme::draw_row_divider(&mut c, left, y1 + row_gap * 0.5, left + list_w, (1.5 * k).max(1.0), 0.16);
-        new_hits[idx] = [
-            left.max(0.0) as u32,
-            y0.max(0.0) as u32,
-            (left + list_w).min(wf) as u32,
-            y1.min(hf) as u32,
-        ];
+        vice_theme::draw_row_divider(&mut c, left, y1 + row_gap * 0.5, left + list_w, (1.4 * k).max(1.0), if is_sel { 0.0 } else { 0.18 });
+
+        let label_ink = if is_sel { palette::TEXT_BLACK } else { palette::TEXT_WHITE };
+        let sub_ink = if is_sel { (78, 52, 74) } else { palette::TEXT_MUTED };
+        let lface = if is_sel { row_face_sel } else { row_face_idle };
+        let vface = if is_sel { val_face_bold } else { val_face };
+        let mut back_span = None;
+
+        match kind {
+            RowKind::Play { has_save, switch_to } => {
+                let label = if let Some(target) = switch_to {
+                    if pt { format!("Entrar ({})", target.name) } else { format!("Switch ({})", target.name) }
+                } else if *has_save {
+                    if pt { "Continuar".to_owned() } else { "Continue".to_owned() }
+                } else if pt {
+                    "Iniciar Game".to_owned()
+                } else {
+                    "Start Game".to_owned()
+                };
+                c.text_mid((left + 20.0 * k) as i32, mid_y, &label, lface, label_ink, false);
+            }
+            RowKind::Profile { idx: pidx, total, active, profile } => {
+                let label = if pt { "Perfil" } else { "Profile" };
+                c.text_mid((left + 20.0 * k) as i32, mid_y, label, lface, label_ink, false);
+                let right_pad = left + list_w - 16.0 * k;
+                let arrow_l = right_pad - 24.0 * k;
+                let aw = c.text_mid(right_pad as i32, mid_y, ">", vface, label_ink, true) as f32;
+                c.text_mid(arrow_l as i32, mid_y, "<", vface, label_ink, true);
+                back_span = Some(((arrow_l - aw - 12.0 * k).max(0.0) as u32, (arrow_l + 4.0 * k) as u32));
+                let cnt = format!("{}  /  {}", pidx + 1, total);
+                let cw = c.text_mid((arrow_l - aw - 14.0 * k) as i32, mid_y, &cnt, cnt_face, sub_ink, true) as f32;
+                let tag = if *active {
+                    profile.name.clone()
+                } else if pt {
+                    format!("{} (Trocar)", profile.name)
+                } else {
+                    format!("{} (Switch)", profile.name)
+                };
+                c.text_mid((arrow_l - aw - 14.0 * k - cw - 14.0 * k) as i32, mid_y, &tag, vface, label_ink, true);
+            }
+            RowKind::Options => {
+                c.text_mid((left + 20.0 * k) as i32, mid_y, if pt { "Opções" } else { "Options" }, lface, label_ink, false);
+            }
+            RowKind::Quit => {
+                c.text_mid((left + 20.0 * k) as i32, mid_y, if pt { "Sair" } else { "Quit" }, lface, label_ink, false);
+            }
+        }
+
+        row_hits.push(RowHit {
+            kind: kind.clone(),
+            rect: [left.max(0.0) as u32, y0.max(0.0) as u32, (left + list_w).min(wf) as u32, y1.min(hf) as u32],
+            back_span,
+        });
         y = y1 + row_gap;
     }
 
-    // Counter bottom-left (`1 / 3`) like Configurações.
-    let counter = format!("{} / {}", selected + 1, labels.len());
-    let cnt_face = Face::ui((16.0 * k).round().max(11.0) as u32, false);
-    c.text_mid(left as i32, (hf * 0.84) as i32, &counter, cnt_face, palette::TEXT_MUTED, false);
+    // Counter bottom-left (`1 / 3` or `1 / 4`).
+    let cnt_str = format!("{}  /  {}", selected + 1, rows.len());
+    c.text_mid(left as i32, (hf * 0.84) as i32, &cnt_str, cnt_face, palette::TEXT_MUTED, false);
 
-    // Right description pane matching native Configurações right column.
-    if right_col_x + 140.0 * k < right_edge {
-        let mut ry = (hf * 0.30).round();
-        let h_face = Face::ui((23.0 * k).round().max(13.0) as u32, true);
+    // Borderless right description column matching native Configurações.
+    if right_col_x + 140.0 * k < right_edge
+        && let Some(cur) = rows.get(selected)
+    {
+        let (htitle, hbody) = help_for(cur, pt);
+        let mut ry = (hf * 0.27).round();
+        let h_face = Face::ui((22.5 * k).round().max(13.0) as u32, true);
         let b_face = Face::ui((18.0 * k).round().max(11.0) as u32, false);
         let room = (right_edge - right_col_x).max(120.0) as i32;
-        c.text_mid(right_col_x as i32, (ry + 16.0 * k) as i32, help_titles[selected], h_face, palette::TEXT_WHITE, false);
+        c.text_mid(right_col_x as i32, (ry + 16.0 * k) as i32, &htitle, h_face, palette::TEXT_WHITE, false);
         ry += 40.0 * k;
-        vice_theme::draw_row_divider(&mut c, right_col_x, ry, right_edge, (1.5 * k).max(1.0), 0.22);
+        vice_theme::draw_row_divider(&mut c, right_col_x, ry, right_edge, (1.4 * k).max(1.0), 0.22);
         ry += 22.0 * k;
-        for line in wrap_lines(&mut c, help_bodies[selected], b_face, room) {
+        for line in wrap_lines(&mut c, &hbody, b_face, room) {
             let lh = c.text_size(&line, b_face).1.max((20.0 * k) as i32);
             c.text_mid(right_col_x as i32, ry as i32 + lh / 2, &line, b_face, palette::TEXT_WHITE, false);
             ry += lh as f32 + 5.0 * k;
         }
     }
 
-    let select_label = if pt { "SELECIONAR" } else { "SELECT" };
-    let select_key = if pad_mode {
-        if playstation { "\u{2715}" } else { "A" }
-    } else {
-        "ENTER"
-    };
-    let footer_rects = vice_theme::draw_footer_prompts(&mut c, right_edge, hf * 0.93, k, &[(select_label, select_key)]);
+    // Bottom status note (after profile creation) + footer prompts (`NOVO PERFIL` + `SELECIONAR`).
+    let foot_y = hf * 0.935;
+    if let Some(msg) = note {
+        let nf = Face::ui((16.0 * k).round().max(11.0) as u32, false);
+        c.text_mid(left as i32, foot_y as i32, &msg, nf, palette::STATUS_AMBER, false);
+    }
+
+    let (l_new, k_new) = (
+        if pt { "NOVO PERFIL" } else { "NEW PROFILE" },
+        if pad_mode { if playstation { "□" } else { "X" } } else { "N" },
+    );
+    let (l_sel, k_sel) = (
+        if pt { "SELECIONAR" } else { "SELECT" },
+        if pad_mode { if playstation { "✕" } else { "A" } } else { "ENTER" },
+    );
+    let rects = vice_theme::draw_footer_prompts(&mut c, right_edge, foot_y, k, &[(l_new, k_new), (l_sel, k_sel)]);
 
     {
         let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
-        st.hits = new_hits;
-        st.footer_confirm_hit = footer_rects.first().copied().unwrap_or([0; 4]);
+        st.row_hits = row_hits;
+        st.footer_hits = rects;
         st.painted_size = picture;
     }
 
     Some(Pane { at: [0, 0], size: [w, h], texels: vice_theme::canvas_to_texels(&mut c) })
+}
+
+fn help_for(kind: &RowKind, pt: bool) -> (String, String) {
+    match kind {
+        RowKind::Play { has_save, switch_to } => {
+            if let Some(target) = switch_to {
+                if pt {
+                    (
+                        format!("TROCAR PARA {}", target.name.to_uppercase()),
+                        format!("O perfil {} será ativado para esta sessão (reinicia brevemente para carregar os saves e o progresso exclusivos desse perfil).", target.name),
+                    )
+                } else {
+                    (
+                        format!("SWITCH TO {}", target.name.to_uppercase()),
+                        format!("Activates profile {} for this session by reloading into its own isolated saves and storage.", target.name),
+                    )
+                }
+            } else if *has_save {
+                if pt {
+                    ("CONTINUAR".to_owned(), "Carrega o save existente deste perfil diretamente em Leonida.".to_owned())
+                } else {
+                    ("CONTINUE".to_owned(), "Loads the existing campaign save of the active profile straight into Leonida.".to_owned())
+                }
+            } else if pt {
+                ("INICIAR GAME".to_owned(), "Inicia um novo jogo diretamente em Leonida sem passar pela tela padrão.".to_owned())
+            } else {
+                ("START GAME".to_owned(), "Starts a new game straight into Leonida without the default boot screen.".to_owned())
+            }
+        }
+        RowKind::Profile { profile, active, .. } => {
+            if pt {
+                (
+                    "PERFIL".to_owned(),
+                    if *active {
+                        format!("Perfil em uso: {}. Use Esquerda / Direita para escolher outro perfil.", profile.name)
+                    } else {
+                        format!("Perfil selecionado: {}. Pressione Enter ou clique para reiniciar neste perfil.", profile.name)
+                    },
+                )
+            } else {
+                (
+                    "PROFILE".to_owned(),
+                    if *active {
+                        format!("Active profile: {}. Use Left / Right to pick another profile.", profile.name)
+                    } else {
+                        format!("Selected profile: {}. Press Enter or click to restart under this profile.", profile.name)
+                    },
+                )
+            }
+        }
+        RowKind::Options => {
+            if pt {
+                ("OPÇÕES".to_owned(), "Abre o Menu AndCity em tela cheia para configurar qualidade gráfica (Series S / Series X / PS5 / PS5 Pro), upscaling, geração de quadros, saves e controles.".to_owned())
+            } else {
+                ("OPTIONS".to_owned(), "Opens Fullscreen Menu AndCity to configure presets (Series S / Series X / PS5 / PS5 Pro), upscaling, frame generation, saves, and controls.".to_owned())
+            }
+        }
+        RowKind::Quit => {
+            if pt {
+                ("SAIR".to_owned(), "Encerra o GTA VI e salva todas as configurações pendentes com segurança.".to_owned())
+            } else {
+                ("QUIT".to_owned(), "Saves pending configuration and exits GTA VI cleanly.".to_owned())
+            }
+        }
+    }
 }
 
 fn wrap_lines(c: &mut Canvas, text: &str, face: Face, room: i32) -> Vec<String> {
@@ -445,9 +668,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn start_choice_wraps_cleanly() {
-        assert_eq!(StartChoice::Play.next(), StartChoice::Options);
-        assert_eq!(StartChoice::Quit.next(), StartChoice::Play);
-        assert_eq!(StartChoice::Play.prev(), StartChoice::Quit);
+    fn start_menu_rows_adapt_to_save_and_multiple_profiles() {
+        let mut st = StartState::new();
+        let single = build_rows(&mut st);
+        assert_eq!(single.len(), 3);
+        assert!(matches!(single[0], RowKind::Play { has_save: false, .. }));
+        assert_eq!(single[1], RowKind::Options);
+        assert_eq!(single[2], RowKind::Quit);
     }
 }

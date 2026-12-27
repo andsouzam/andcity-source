@@ -64,6 +64,14 @@ pub fn add_profile() -> std::io::Result<Option<Profile>> {
     profiles::add(shared()?)
 }
 
+/// Whether `profile_id` currently has a saved game on disk (excluding standalone settings containers).
+pub(crate) fn has_game_save(id: &str) -> bool {
+    let Some(base) = profiles::data_folder().or_else(|| SHARED.get().cloned()) else {
+        return false;
+    };
+    save_share::folder_has_game_save(&profiles::folder(&base, id))
+}
+
 /// Starts the game again with this profile.
 pub fn switch_profile(id: &str) -> Result<(), String> {
     if !all_profiles().iter().any(|p| p.id == id) {

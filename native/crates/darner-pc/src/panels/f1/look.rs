@@ -470,7 +470,7 @@ const FULLSCREEN_LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
     (
         "look.tab.picture",
         &[
-            ("look.section.presets", &["+picture_preset", "*console"]),
+            ("look.section.presets", &["+picture_preset"]),
             (
                 "look.section.upscaler",
                 &[
@@ -540,10 +540,16 @@ const FULLSCREEN_LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
         ],
     ),
     (
-        "look.tab.game_saves",
+        "look.tab.saves",
         &[
-            ("look.section.saves", &["*import_save", "*export_save", "*save_now", "*add_player", "*switch_player"]),
-            ("look.section.language", &["language", "+skip_intro", "+skip_start", "*auto_detect"]),
+            ("look.section.saves", &["*import_save", "*export_save", "*save_now"]),
+            ("look.section.profiles", &["*add_player", "*switch_player"]),
+        ],
+    ),
+    (
+        "look.tab.game",
+        &[
+            ("look.section.language", &["language", "*console", "+skip_intro", "+skip_start", "*auto_detect"]),
             ("look.section.game_exit", &["*reset_all", "*restart", "*save_quit"]),
         ],
     ),
@@ -2094,9 +2100,9 @@ fn values_of(s: &State, item: &Item) -> Option<(usize, usize)> {
             let now = super::extra::asked().or(super::extra::heap().flatten());
             Some((super::extra::HEAPS.len(), super::extra::HEAPS.iter().position(|&mb| Some(mb) == now).unwrap_or(0)))
         }
-        // (PRESETS is stepped and applied by its own keys.)
-        Item::Start(i) if super::picture::is_preset(i) => None,
-        Item::Start(i) if !super::extra::fixed(i) && waiting(s, i).is_none() => Some((super::extra::STARTS[i].values.len(), super::picture::current(s, i))),
+        Item::Start(i) if !super::extra::fixed(i) && waiting(s, i).is_none() => {
+            Some((super::extra::STARTS[i].values.len(), super::picture::current(s, i)))
+        }
         Item::See => Some((menu::SEES.len(), menu::SEES.iter().position(|&v| v == menu::see(s)).unwrap_or(0))),
         Item::Console if !menu::console_fixed() => Some((2, usize::from(menu::series_s(s)))),
         Item::KeyboardDriving => Some((2, usize::from(mouse::keyboard_driving_wanted()))),
@@ -2145,6 +2151,9 @@ fn set_to(s: &mut State, item: Item, to: usize) {
             if Some(mb) != now && !super::extra::set_heap(mb) {
                 s.menu.note = Some(t("look.heap.refused").to_owned());
             }
+        }
+        Item::Start(i) if super::picture::is_preset(i) => {
+            super::picture::apply_preset(s, i, to);
         }
         Item::Start(i) => {
             if super::extra::current(s, i) != to {
@@ -3004,6 +3013,11 @@ pub(super) fn act_on(s: &mut State, act: u32) {
                 } else if act & CONFIRM != 0 {
                     let at = super::picture::current(s, i);
                     super::picture::apply_preset(s, i, at);
+                } else if s.menu.look.fullscreen {
+                    let n = super::extra::STARTS[i].values.len();
+                    let cur = super::picture::current(s, i);
+                    let to = if back { (cur + n - 1) % n } else { (cur + 1) % n };
+                    super::picture::apply_preset(s, i, to);
                 } else {
                     super::picture::step_preset(s, i, back);
                 }
@@ -3526,7 +3540,13 @@ fn view(s: &State) -> View {
                 Item::Start(i) => {
                     let o = &super::extra::STARTS[i];
                     let here = super::base::ready::has_here(o.key).and_then(|v| o.values.iter().position(|(value, _)| *value == v));
-                    let at = here.unwrap_or_else(|| super::extra::shown(s, i));
+                    let at = here.unwrap_or_else(|| {
+                        if super::picture::is_preset(i) {
+                            super::picture::current(s, i)
+                        } else {
+                            super::extra::shown(s, i)
+                        }
+                    });
                     let fixed = super::extra::fixed(i);
                     let values: Vec<String> = o.values.iter().map(|v| super::picture::value_name(o.key, v.0, v.1)).collect();
                     let off_on = o.values.len() == 2 && o.values.iter().all(|v| v.1.starts_with("menu.choice.o"));
@@ -4397,7 +4417,7 @@ pub(super) fn open_from_pause(s: &mut State) {
     s.menu.look.row.clear();
     if crate::panels::take_open_import() {
         let tlist = tabs(s);
-        if let Some(i) = tlist.iter().position(|t| t.name == "look.tab.game_saves") {
+        if let Some(i) = tlist.iter().position(|t| t.name == "look.tab.saves") {
             s.menu.look.tab = i;
         }
         super::tools::open_import(s);
@@ -4742,18 +4762,20 @@ mod memory_tests {
     }
 
     #[test]
-    fn fullscreen_layout_includes_saves_and_omits_pause_and_granular_tabs() {
+    fn fullscreen_layout_separates_saves_and_game_and_places_presets_alone() {
         let all_keys: Vec<&str> = FULLSCREEN_LAYOUT
             .iter()
             .flat_map(|(_, secs)| secs.iter().flat_map(|(_, keys)| keys.iter().copied()))
             .collect();
-        for required in ["*import_save", "*export_save", "+picture_preset", "*neural_enabled", "frame_generation", "+ray_reconstruction", "+rr_raw", "+ray_tracing", "resolution", "+aspect_ratio"] {
+        for required in ["*import_save", "*export_save", "*add_player", "*switch_player", "+picture_preset", "*neural_enabled", "frame_generation", "+ray_reconstruction", "+rr_raw", "+ray_tracing", "resolution", "+aspect_ratio"] {
             assert!(all_keys.contains(&required), "missing {required} in FULLSCREEN_LAYOUT");
         }
         assert!(!all_keys.contains(&"*homestead"));
         assert_eq!(tools_item("*import_save"), Some(Item::ImportSave));
         let tab_names: Vec<&str> = FULLSCREEN_LAYOUT.iter().map(|(name, _)| *name).collect();
-        assert!(tab_names.contains(&"look.tab.game_saves"));
+        assert!(tab_names.contains(&"look.tab.saves"));
+        assert!(tab_names.contains(&"look.tab.game"));
+        assert!(!tab_names.contains(&"look.tab.game_saves"));
         for omitted in ["look.tab.map", "look.tab.shadows", "look.tab.stats", "look.tab.advanced"] {
             assert!(!tab_names.contains(&omitted));
         }

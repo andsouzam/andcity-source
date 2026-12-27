@@ -115,6 +115,18 @@ fn bring_home(saves: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Whether `data` contains at least one saved game container (ignoring settings containers) or staged import.
+pub(crate) fn folder_has_game_save(data: &Path) -> bool {
+    if data.join(PENDING).join(NEEDED).exists() {
+        return true;
+    }
+    let saves = data.join(NEEDED);
+    let Ok(users) = folders(&saves) else {
+        return false;
+    };
+    users.into_iter().any(|user| folders(&user).is_ok_and(|titles| titles.into_iter().any(|t| has_save(&t))))
+}
+
 /// The folders [`start`] found: `<data>\<title id>` and `Saves` in the game's folder.
 static FOLDERS: OnceLock<(PathBuf, PathBuf)> = OnceLock::new();
 
