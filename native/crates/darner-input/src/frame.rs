@@ -3,7 +3,7 @@
 //! Pads, keys and mouse are read at one moment, on the thread that makes the frame, when the engine asks for the first of them
 //! ([`crate::engine`]). Everything it asks afterwards is answered from that, so a press reaches the game in the very frame that reads it.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::{Acquire, Relaxed, Release}};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -89,14 +89,25 @@ pub(crate) fn stirs() -> bool {
 }
 
 static ANSWERS_START: AtomicBool = AtomicBool::new(false);
+static CONFIRM_START_SCREEN: AtomicBool = AtomicBool::new(false);
+static CONFIRM_START_SINCE: AtomicU64 = AtomicU64::new(0);
 static PULSE_BACK_UNTIL: AtomicU64 = AtomicU64::new(0);
 
 pub(crate) fn pulse_pause_back() {
     PULSE_BACK_UNTIL.store(clock().saturating_add(90), Relaxed);
 }
 
+pub(crate) fn trigger_start_confirm() {
+    CONFIRM_START_SINCE.store(clock(), Relaxed);
+    CONFIRM_START_SCREEN.store(true, Release);
+}
+
 pub(crate) fn answer_start_screen(on: bool) {
     ANSWERS_START.store(on, Relaxed);
+}
+
+pub(crate) fn answering_start_screen() -> bool {
+    ANSWERS_START.load(Relaxed) || RUNS_ITSELF.load(Relaxed)
 }
 
 /// A run that plays by itself: the game gets nothing of the player's, but it has to get past the start screen.
@@ -279,9 +290,17 @@ pub(crate) fn next() -> Keys {
     if let Some(told) = crate::aim::told() {
         (told.stick)(pad.right_x, pad.right_y, crate::vehicle::seat() != crate::vehicle::Seat::None);
     }
+    if world && CONFIRM_START_SCREEN.load(Relaxed) {
+        CONFIRM_START_SCREEN.store(false, Release);
+    }
     let answered = is_answered(RUNS_ITSELF.load(Relaxed), ANSWERS_START.load(Relaxed), out);
     let mut ours = 0;
-    if answers(answered, reader.began.elapsed(), world) {
+    let manual_confirm = CONFIRM_START_SCREEN.load(Acquire) && !world && !out;
+    let manual_pulse = manual_confirm && {
+        let elapsed = clock().saturating_sub(CONFIRM_START_SINCE.load(Relaxed));
+        elapsed >= 90 && (elapsed - 90) % 750 < 180
+    };
+    if manual_pulse || answers(answered, reader.began.elapsed(), world) {
         ours |= A;
         pad.buttons |= A;
     }

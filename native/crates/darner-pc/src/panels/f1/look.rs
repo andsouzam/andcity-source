@@ -463,6 +463,92 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
     ),
 ];
 
+/// Streamlined categories shown in Fullscreen integrated mode (`Pause > Menu AndCity` or
+/// `Start Menu > Opções`), omitting granular shadows/lighting/textures/debug tabs and
+/// redundant Pause buttons (Conquistas, Mapa, Homestead) while keeping overlay mode untouched.
+const FULLSCREEN_LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
+    (
+        "look.tab.picture",
+        &[
+            ("look.section.presets", &["+picture_preset", "*console"]),
+            (
+                "look.section.upscaler",
+                &[
+                    "upscaler",
+                    "upscaler_mode",
+                    "scaling_mode",
+                    "+dlss_preset",
+                    "upscaler_sharpening",
+                    "+sharpener",
+                    "*neural_enabled",
+                    "neural_rendering_scale",
+                ],
+            ),
+            (
+                "look.section.generation",
+                &["frame_generation", "frame_generator", "stay_under_screen", "+mfg_unlocker", "+force_mfg_rtx40"],
+            ),
+            ("look.section.ray_tracing", &["+ray_tracing", "+ray_reconstruction", "+rr_preset", "+rr_raw"]),
+            ("look.section.world", &["crowd_density", "traffic_density", "draw_distance"]),
+        ],
+    ),
+    (
+        "look.tab.display",
+        &[
+            (
+                "look.section.output",
+                &[
+                    "resolution",
+                    "+aspect_ratio",
+                    "+display_mode",
+                    "+vsync",
+                    "sync_interval",
+                    "frame_rate",
+                    "reflex",
+                    "+hdr",
+                    "+hdr_paper_white",
+                    "+hdr_max_nits",
+                    "+supersampling",
+                    "+stretch",
+                    "+pause_bars",
+                    "+cutscene_bars",
+                ],
+            ),
+            ("look.section.image", &["exposure", "gamma", "color_temperature", "hud_placement", "hud_scale"]),
+        ],
+    ),
+    (
+        "look.tab.controls",
+        &[
+            (SHARE_CONTROLS, &[]),
+            ("look.section.input", &["+controls", "*mnk", "+pc_controls", "+game_keyboard", "+mouse_capture", "+english_keyboard"]),
+            (
+                "look.section.mouse",
+                &["+sensitivity", "+native_mouse", "+invert_y", "+lmb_melee", "+menu_mouse", "+wheel_invert", "+mouse_linear_look"],
+            ),
+            ("look.section.camera", &["first_person", "+view_notice", "+vehicle_auto_center"]),
+            ("look.section.vehicle", &["*keyboard_driving", "+wheel_hold"]),
+            (
+                "look.section.pad",
+                &["+prompts", "+dualsense", "+ds_link", "+generic_pads", "*pad_map", "+hid_pads"],
+            ),
+            ("look.section.dualsense", &["+ds_haptics", "+ds_triggers", "+ds_trigger_strength", "+ds_speaker", "+ds_lightbar", "+ds_touchpad"]),
+            ("look.section.vibration", &["+vibration_strength", "+trigger_vibration_strength", "+vibration_game"]),
+            (PAD_BINDINGS, &[]),
+            ("look.section.key_strength", &["+lt_strength", "+rt_strength", "+strength_step"]),
+            (BINDINGS, &[]),
+        ],
+    ),
+    (
+        "look.tab.game_saves",
+        &[
+            ("look.section.saves", &["*import_save", "*export_save", "*save_now", "*add_player", "*switch_player"]),
+            ("look.section.language", &["language", "+skip_intro", "+skip_start", "*auto_detect"]),
+            ("look.section.game_exit", &["*reset_all", "*restart", "*save_quit"]),
+        ],
+    ),
+];
+
 /// The section of KEY BINDINGS (Darner's): a row per control of
 /// `mouse::CONTROLS`, filled in by [`fill_bindings`].
 const BINDINGS: &str = "look.section.bindings";
@@ -1053,11 +1139,14 @@ fn untested_tab(key: &str) -> usize {
     }
 }
 
-/// The tabs with the options there are, every option in one of them.
-fn tabs(s: &State) -> Vec<Tab> {
+/// Shared layout builder used by both Fullscreen Menu AndCity and classic Overlay mode.
+fn build_layout_tabs(
+    s: &State,
+    layout: &[(&'static str, &[(&'static str, &[&'static str])])],
+    placed: &mut [bool],
+) -> Vec<Tab> {
     let find = |key: &str| s.opts.iter().position(|o| o.def.key == key);
-    let mut placed = vec![false; s.opts.len()];
-    let mut tabs: Vec<Tab> = LAYOUT
+    layout
         .iter()
         .map(|(name, sections)| Tab {
             name,
@@ -1095,11 +1184,8 @@ fn tabs(s: &State) -> Vec<Tab> {
                             if k == "*console" {
                                 return Some(Item::Console);
                             }
-                            // Tested options, and an untested one a section names (it then
-                            // leaves the untested group).
                             let o = find(k).filter(|&o| matches!(s.opts[o].def.page, Page::Picture | Page::Untested))?;
                             placed[o] = true;
-                            // Frame Warp only where the card offers it (NGX ready).
                             if (k == "frame_warp" || k == "frame_warp_reach") && !crate::panels::f1::base::gpu::dlss::framewarp::offered() {
                                 return None;
                             }
@@ -1109,31 +1195,36 @@ fn tabs(s: &State) -> Vec<Tab> {
                 })
                 .collect(),
         })
-        .collect();
-    let after_picture = tabs.iter().position(|t| t.name == "look.tab.picture").map_or(1, |i| i+1);
-    tabs.insert(after_picture, Tab {
-        name: "DLSS 5",
-        sections: vec![Section {
-            title: "Neural rendering",
-            items: neural::rows().map(Item::Neural).collect(),
-        }],
-    });
-    // The trainer's tab, after Controls (`super::trainer`).
+        .collect()
+}
+
+/// Inserts Online and optional Trainer tabs and filters control sections for the active input mode.
+fn finalize_tabs(s: &State, tabs: &mut Vec<Tab>, include_map: bool) {
     let after_controls = tabs.iter().position(|t| t.name == "look.tab.controls").map_or(tabs.len(), |i| i + 1);
-    // Don't tempt me: no Trainer tab.
     if !crate::panels::f1::base::trainer::locked() {
         let title = super::trainer::page().map_or(TRAINER_OPTIONS, super::trainer::section_key);
         tabs.insert(after_controls, Tab { name: TRAINER, sections: vec![Section { title, items: trainer_rows() }] });
     }
-    // Online, a tab of its own after the Trainer's (`super::online`).
-    let after_trainer = tabs.iter().position(|t| t.name == TRAINER).or_else(|| tabs.iter().position(|t| t.name == "look.tab.controls")).map_or(tabs.len(), |i| i + 1);
-    tabs.insert(after_trainer, Tab { name: ONLINE, sections: vec![Section { title: online::section(online::page()), items: online::rows(&s.path).into_iter().map(Item::Online).collect() }] });
-    tabs.insert(after_trainer + 1, Tab { name: MAP, sections: vec![Section { title: crate::map::section_title(), items: crate::map::rows().into_iter().map(Item::Map).collect() }] });
-    fill_bindings(&mut tabs, mouse::profile());
-    fill_pad_bindings(&mut tabs);
-    // Controls was a mile long: Input mode Controller leaves out the keyboard's and mouse's
-    // sections, Keyboard and mouse the controller's; Auto leaves out the keyboard's while a
-    // pad is in hand. Search finds them all (anth_iv, 12-17).
+    let after_trainer = tabs
+        .iter()
+        .position(|t| t.name == TRAINER)
+        .or_else(|| tabs.iter().position(|t| t.name == "look.tab.controls"))
+        .map_or(tabs.len(), |i| i + 1);
+    tabs.insert(
+        after_trainer,
+        Tab {
+            name: ONLINE,
+            sections: vec![Section { title: online::section(online::page()), items: online::rows(&s.path).into_iter().map(Item::Online).collect() }],
+        },
+    );
+    if include_map {
+        tabs.insert(
+            after_trainer + 1,
+            Tab { name: MAP, sections: vec![Section { title: crate::map::section_title(), items: crate::map::rows().into_iter().map(Item::Map).collect() }] },
+        );
+    }
+    fill_bindings(tabs, mouse::profile());
+    fill_pad_bindings(tabs);
     if s.menu.look.search.is_none() {
         let mode = menu::value(s, "controls").or_else(|| std::env::var("DARNER_CONTROLS").ok()).unwrap_or_default();
         let (no_keys, no_pad) = match mode.trim() {
@@ -1153,7 +1244,45 @@ fn tabs(s: &State) -> Vec<Tab> {
             });
         }
     }
-    fill_share_controls(&mut tabs);
+    fill_share_controls(tabs);
+}
+
+/// The tabs with the options there are, every option in one of them.
+fn tabs(s: &State) -> Vec<Tab> {
+    let mut placed = vec![false; s.opts.len()];
+    if s.menu.look.fullscreen {
+        let mut tabs = build_layout_tabs(s, FULLSCREEN_LAYOUT, &mut placed);
+        finalize_tabs(s, &mut tabs, false);
+        for t in &mut tabs {
+            t.sections.retain(|sec| !sec.items.is_empty());
+        }
+        tabs.retain(|t| !t.sections.is_empty());
+        if let Some(words) = &s.menu.look.search {
+            let words: Vec<String> = words.split_whitespace().map(str::to_lowercase).collect();
+            let mut found = Vec::new();
+            for t in &tabs {
+                for section in &t.sections {
+                    for &item in &section.items {
+                        if !found.contains(&item) && named(&words, || format!("{} {}", label_of(s, item), t_section(section.title))) {
+                            found.push(item);
+                        }
+                    }
+                }
+            }
+            tabs.push(Tab { name: SEARCH, sections: vec![Section { title: RESULTS, items: found }] });
+        }
+        return tabs;
+    }
+    let mut tabs = build_layout_tabs(s, LAYOUT, &mut placed);
+    let after_picture = tabs.iter().position(|t| t.name == "look.tab.picture").map_or(1, |i| i + 1);
+    tabs.insert(after_picture, Tab {
+        name: "DLSS 5",
+        sections: vec![Section {
+            title: "Neural rendering",
+            items: neural::rows().map(Item::Neural).collect(),
+        }],
+    });
+    finalize_tabs(s, &mut tabs, true);
     // Tested options this layout does not name: under "Other" in the first tab.
     let other: Vec<Item> = (0..s.opts.len())
         .filter(|&o| !placed[o] && s.opts[o].def.page == Page::Picture)
@@ -1499,14 +1628,23 @@ fn another_shape_is_offered_where_the_start_makes_one() {
     assert_eq!(shape_note(Some((3840, 1600)), false, 2), None, "a shape kept from before can be put back");
 }
 
-/// Darner's Tools rows by their `LAYOUT` keys.
+/// Darner's Tools and Fullscreen Save/System rows by their `LAYOUT` / `FULLSCREEN_LAYOUT` keys.
 fn tools_item(key: &str) -> Option<Item> {
     Some(match key {
         "*homestead" => return crate::mods::homestead_loaded().then_some(Item::Homestead),
         "*home_folder" => Item::Folder(false),
         "*cache_folder" => Item::Folder(true),
-        // (On the bar too, which the simple view has not and the search does not look at.)
         "*zip_logs" => Item::ZipLogs,
+        "*import_save" => Item::ImportSave,
+        "*export_save" => Item::ExportSave,
+        "*save_now" => Item::SaveNow,
+        "*save_quit" => Item::SaveQuit,
+        "*reset_all" => Item::ResetAll,
+        "*auto_detect" => Item::AutoDetect,
+        "*add_player" => Item::AddPlayer,
+        "*switch_player" => Item::SwitchPlayer,
+        "*restart" => Item::Restart("look.save_restart"),
+        "*neural_enabled" => Item::Neural("enabled"),
         _ => return None,
     })
 }
@@ -2350,14 +2488,41 @@ fn click_inner(s: &mut State, hit: dmenu::Hit) {
             // A trainer option's hotkey slot: Set hotkey.
             let tabs = tabs(s);
             let list = rows(&tabs[tab.min(tabs.len() - 1)]);
+            if tag && let Some(&Item::Start(i)) = list.get(item)
+                && super::picture::is_preset(i)
+            {
+                act_on(s, CONFIRM);
+                return;
+            }
             if tag && let Some(&Item::Trainer(i)) = list.get(item) {
                 start_capture(s, i);
                 return;
             }
-            // A trainer section's card, Don't tempt me, a trainer action and a vehicle or a
-            // weather (but their back arrow): as Enter.
-            if matches!(list.get(item), Some(Item::TrainerFold(_) | Item::TrainerTempt))
-                || (!back && matches!(list.get(item), Some(Item::TrainerVehicle(_))))
+            // Action rows (Import Save, Export Save, Save & Quit, etc.) and Trainer cards execute directly on click.
+            if matches!(
+                list.get(item),
+                Some(
+                    Item::TrainerFold(_)
+                        | Item::TrainerTempt
+                        | Item::Export
+                        | Item::Import
+                        | Item::Restart(_)
+                        | Item::ResetAll
+                        | Item::ExportSave
+                        | Item::ImportSave
+                        | Item::ExportControls
+                        | Item::ImportControls
+                        | Item::KeybindPresets
+                        | Item::AutoDetect
+                        | Item::ZipLogs
+                        | Item::AddPlayer
+                        | Item::SwitchPlayer
+                        | Item::Close
+                        | Item::SaveQuit
+                        | Item::SaveNow
+                        | Item::Homestead
+                )
+            ) || (!back && matches!(list.get(item), Some(Item::TrainerVehicle(_))))
                 || matches!(list.get(item), Some(&Item::Map(r)) if crate::map::is_action(r))
                 || matches!(list.get(item), Some(&Item::Trainer(i))
                     if !super::trainer::is_toggle(i) && !(back && crate::panels::f1::base::trainer::is_list(i)))
@@ -2374,6 +2539,9 @@ fn click_inner(s: &mut State, hit: dmenu::Hit) {
         dmenu::Hit::MapExitFullscreen => {
             crate::map::set_fullscreen(false);
         }
+        dmenu::Hit::FullscreenBack => act_on(s, BACK),
+        dmenu::Hit::FullscreenReset => act_on(s, RESET),
+        dmenu::Hit::FullscreenResetAll => act_on(s, RESET_ALL),
         // A trigger opens its menu and closes it again; another place acts at once.
         dmenu::Hit::Bar(spot) => {
             if s.menu.look.open.is_some_and(|(from, _)| from == spot) {
@@ -2656,7 +2824,9 @@ pub(super) fn act_on(s: &mut State, act: u32) {
     // The bar sits after the last row and before the first: down from the one and up from
     // the other go to it, where the old buttons' wrap went.
     if act & UP != 0 {
-        if at == 0 && quick {
+        if at == 0 && s.menu.look.fullscreen {
+            s.menu.look.row[tab] = list.len().saturating_sub(1);
+        } else if at == 0 && quick {
             s.menu.look.shortcut = Some(dmenu::Hit::Optimize);
             s.menu.look.top = None;
         } else if at == 0 && !searching(s) {
@@ -2673,7 +2843,11 @@ pub(super) fn act_on(s: &mut State, act: u32) {
         }
     } else if act & DOWN != 0 {
         if at + 1 >= list.len() {
-            enter_bar(s, false);
+            if s.menu.look.fullscreen {
+                s.menu.look.row[tab] = 0;
+            } else {
+                enter_bar(s, false);
+            }
         } else {
             s.menu.look.row[tab] = at + 1;
             if let Some(&Item::Map(r)) = list.get(s.menu.look.row[tab]) {
@@ -3850,6 +4024,14 @@ fn view(s: &State) -> View {
             }
             _ => {}
         }
+        if matches!(item, Item::Start(i) if super::picture::is_preset(i)) && super::picture::pending().is_some() {
+            let apply_txt = if crate::panels::f1::base::core::i18n::language().starts_with("en") {
+                "Enter · Apply"
+            } else {
+                "Enter · Aplicar"
+            };
+            row.push((apply_txt.to_owned(), dmenu::Mark::Info));
+        }
         if matches!(lines.get(line), Some(Line::Row { pending: true, .. })) {
             row.push((upper(t("look.tag.restart"), chinese), dmenu::Mark::Warn));
         }
@@ -3877,15 +4059,32 @@ fn view(s: &State) -> View {
     // Per line: drawn as a button (a trainer action).
     let mut kinds = vec![dmenu::RowKind::Plain; lines.len()];
     for &(line, item) in &line_items {
-        if let Item::Trainer(i) = item
-            && !super::trainer::is_toggle(i)
+        if matches!(
+            item,
+            Item::Trainer(i) if !super::trainer::is_toggle(i)
+        ) || matches!(item, Item::Map(r) if crate::map::is_action(r))
+            || matches!(
+                item,
+                Item::Homestead
+                    | Item::ImportSave
+                    | Item::ExportSave
+                    | Item::SaveNow
+                    | Item::SaveQuit
+                    | Item::ResetAll
+                    | Item::AutoDetect
+                    | Item::AddPlayer
+                    | Item::SwitchPlayer
+                    | Item::Restart(_)
+                    | Item::Export
+                    | Item::Import
+                    | Item::ExportControls
+                    | Item::ImportControls
+                    | Item::KeybindPresets
+                    | Item::ZipLogs
+                    | Item::Close
+                    | Item::ResetControls
+            )
         {
-            kinds[line] = dmenu::RowKind::Action;
-        } else if let Item::Map(r) = item
-            && crate::map::is_action(r)
-        {
-            kinds[line] = dmenu::RowKind::Action;
-        } else if matches!(item, Item::Homestead) {
             kinds[line] = dmenu::RowKind::Action;
         }
     }
@@ -3921,7 +4120,8 @@ fn view(s: &State) -> View {
         tabs: tabs.iter().map(|page| {
             let key = match page.name {
                 QUICK => "look.section.quick",
-                "look.tab.picture" if !s.menu.look.expert => "look.simple.graphics",
+                "look.tab.picture" if s.menu.look.fullscreen || !s.menu.look.expert => "look.simple.graphics",
+                "look.tab.display" if s.menu.look.fullscreen => "look.tab.display_short",
                 "look.tab.display" if !s.menu.look.expert => "look.simple.interface",
                 "look.tab.advanced" if !s.menu.look.expert => "look.simple.advanced",
                 name => name,
@@ -4183,11 +4383,23 @@ fn with_size(s: &State, opt: &super::Opt, pick: Option<usize>, text: String) -> 
 /// The size [`show`] first paints the menu at, to learn whether it can be painted.
 const PROBE: (u32, u32) = (1280, 720);
 
-/// Opens the menu in fullscreen integrated mode (from Pause Menu).
+/// Opens the menu in fullscreen integrated mode (from Pause Menu or Initial Menu).
 pub(super) fn open_from_pause(s: &mut State) {
     menu::open_now(s);
     s.menu.look.fullscreen = true;
+    s.menu.look.search = None;
+    s.menu.look.bar = None;
+    s.menu.look.open = None;
+    s.menu.look.choosing = None;
+    s.menu.look.shortcut = None;
+    s.menu.look.top = None;
+    s.menu.look.tab = 0;
+    s.menu.look.row.clear();
     if crate::panels::take_open_import() {
+        let tlist = tabs(s);
+        if let Some(i) = tlist.iter().position(|t| t.name == "look.tab.game_saves") {
+            s.menu.look.tab = i;
+        }
         super::tools::open_import(s);
         settle_top(s);
         show(s);
@@ -4254,6 +4466,47 @@ const KEYBOARD_KEYS: [&str; 5] = ["F", "SPACE", "Q/E", "ENTER", "ESC"];
 const PAD_KEYS: [&str; 5] = ["Y", "X", "LB/RB", "A", "B"];
 const PLAYSTATION_KEYS: [&str; 5] = ["TRIANGLE", "SQUARE", "L1/R1", "CROSS", "CIRCLE"];
 
+/// Detects ordered numeric sequences (`%`, `EV`, `nits`, multipliers, decimals) so fullscreen
+/// settings can render authentic horizontal progress sliders while keeping discrete choices as selectors.
+fn slider_fraction(values: &[String], value: &str, toggle: Option<bool>, kind: dmenu::RowKind) -> Option<f32> {
+    if toggle.is_some() || kind == dmenu::RowKind::Action || values.len() < 4 {
+        return None;
+    }
+    let idx = values.iter().position(|v| v == value)?;
+    let parse_num = |s: &str| -> Option<f32> {
+        let head = s.split('·').next()?.trim();
+        let clean = head.trim_end_matches(['%', '°', 'x']).replace(" EV", "");
+        let clean = clean.trim();
+        if clean.contains('×') || clean.contains(':') {
+            return None;
+        }
+        clean.parse::<f32>().ok()
+    };
+    let parsed: Vec<Option<f32>> = values.iter().map(|v| parse_num(v)).collect();
+    let numeric_count = parsed.iter().filter(|p| p.is_some()).count();
+    if numeric_count * 4 < values.len() * 3 {
+        return None;
+    }
+    let mut nums: Vec<f32> = parsed.iter().filter_map(|&p| p).collect();
+    if nums.len() < 4 {
+        return None;
+    }
+    let (first_n, last_n) = (nums[0], nums[nums.len() - 1]);
+    let descending = first_n > last_n;
+    nums.sort_by(|a, b| a.total_cmp(b));
+    let min_v = nums[0];
+    let max_v = nums[nums.len() - 1];
+    if (max_v - min_v).abs() < 1e-4 {
+        return None;
+    }
+    let cur = match parsed[idx] {
+        Some(v) => v,
+        None => return Some(if descending { 1.0 } else { 0.5 }),
+    };
+    let frac = (cur - min_v) / (max_v - min_v);
+    Some(frac.clamp(0.0, 1.0))
+}
+
 /// The menu as Darner draws it (`crate::panels::f1::base::gpu::overlay::dmenu`): the look's view in its terms.
 fn darner_view(v: &View) -> dmenu::MenuView {
     let off_words = [t("menu.choice.off"), t("menu.value.default"), t("menu.value.title")];
@@ -4275,14 +4528,21 @@ fn darner_view(v: &View) -> dmenu::MenuView {
                     None if values.len() >= 2 => dmenu::Tone::Choice,
                     None => dmenu::Tone::Plain,
                 };
-                let place = (v.expert && toggle.is_none() && values.len() >= 2)
+                let kinds_n = v.kinds.get(n).copied().unwrap_or_default();
+                let place = ((v.expert || v.fullscreen) && toggle.is_none() && values.len() >= 2)
                     .then(|| values.iter().position(|x| x == value).map(|i| (i + 1, values.len())))
                     .flatten();
-                let label = if !v.expert || v.chinese { label.clone() } else { label.to_uppercase() };
-                let value = if !v.expert || v.chinese { value.clone() } else { value.to_uppercase() };
+                let slider = if v.fullscreen {
+                    slider_fraction(values, value, toggle, kinds_n)
+                } else {
+                    None
+                };
+                let caps = v.expert && !v.fullscreen && !v.chinese;
+                let label = if !caps { label.clone() } else { label.to_uppercase() };
+                let value = if !caps { value.clone() } else { value.to_uppercase() };
                 let tags = v.tags.get(n).cloned().unwrap_or_default();
-                let kind = v.kinds.get(n).copied().unwrap_or_default();
-                dmenu::MenuRow::Setting { label, value, tone, toggle, place, pending: *pending, dim: *dim, tags, kind }
+                let kind = kinds_n;
+                dmenu::MenuRow::Setting { label, value, tone, toggle, place, slider, pending: *pending, dim: *dim, tags, kind }
             }
         })
         .collect();
@@ -4466,7 +4726,7 @@ fn text_box_view(s: &State) -> Option<dmenu::TextBox> {
 
 #[cfg(test)]
 mod memory_tests {
-    use super::{Item, memory_full, tools_action, tools_item};
+    use super::{FULLSCREEN_LAYOUT, Item, dmenu, memory_full, slider_fraction, tools_action, tools_item};
 
     #[test]
     fn what_stays_for_later_does_not_fill_the_card() {
@@ -4479,5 +4739,36 @@ mod memory_tests {
         assert_eq!(tools_action(Item::Homestead), Some("look.homestead"));
         // Without loading homestead.dll in test harness, optional tools entry stays hidden.
         assert_eq!(tools_item("*homestead"), None);
+    }
+
+    #[test]
+    fn fullscreen_layout_includes_saves_and_omits_pause_and_granular_tabs() {
+        let all_keys: Vec<&str> = FULLSCREEN_LAYOUT
+            .iter()
+            .flat_map(|(_, secs)| secs.iter().flat_map(|(_, keys)| keys.iter().copied()))
+            .collect();
+        for required in ["*import_save", "*export_save", "+picture_preset", "*neural_enabled", "frame_generation", "+ray_reconstruction", "+rr_raw", "+ray_tracing", "resolution", "+aspect_ratio"] {
+            assert!(all_keys.contains(&required), "missing {required} in FULLSCREEN_LAYOUT");
+        }
+        assert!(!all_keys.contains(&"*homestead"));
+        assert_eq!(tools_item("*import_save"), Some(Item::ImportSave));
+        let tab_names: Vec<&str> = FULLSCREEN_LAYOUT.iter().map(|(name, _)| *name).collect();
+        assert!(tab_names.contains(&"look.tab.game_saves"));
+        for omitted in ["look.tab.map", "look.tab.shadows", "look.tab.stats", "look.tab.advanced"] {
+            assert!(!tab_names.contains(&omitted));
+        }
+    }
+
+    #[test]
+    fn slider_fraction_normalizes_ascending_and_descending_ranges() {
+        let asc: Vec<String> = ["0%", "25%", "50%", "75%", "100%"].into_iter().map(str::to_owned).collect();
+        assert_eq!(slider_fraction(&asc, "0%", None, dmenu::RowKind::Plain), Some(0.0));
+        assert_eq!(slider_fraction(&asc, "50%", None, dmenu::RowKind::Plain), Some(0.5));
+        assert_eq!(slider_fraction(&asc, "100%", None, dmenu::RowKind::Plain), Some(1.0));
+        let desc: Vec<String> = ["100%", "75%", "50%", "25%", "0%"].into_iter().map(str::to_owned).collect();
+        assert_eq!(slider_fraction(&desc, "100%", None, dmenu::RowKind::Plain), Some(1.0));
+        assert_eq!(slider_fraction(&desc, "0%", None, dmenu::RowKind::Plain), Some(0.0));
+        let res: Vec<String> = ["1920x1080", "2560x1440", "3840x2160", "3440x1440"].into_iter().map(str::to_owned).collect();
+        assert_eq!(slider_fraction(&res, "2560x1440", None, dmenu::RowKind::Plain), None);
     }
 }

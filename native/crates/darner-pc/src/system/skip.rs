@@ -55,8 +55,15 @@ pub(super) fn instead(name: &str, at: usize) -> usize {
 
 /// The open films that were looked at, and whether each is left out.
 static OPEN: Mutex<Option<HashMap<usize, bool>>> = Mutex::new(None);
+/// Open non-looping intro films currently playing (`again == false`, `!out`).
+static ACTIVE_INTROS: Mutex<Option<HashMap<usize, ()>>> = Mutex::new(None);
 /// One was looked at in this run.
 static SEEN: AtomicBool = AtomicBool::new(false);
+
+/// Whether a non-looping intro movie is currently playing on screen.
+pub(crate) fn intro_playing() -> bool {
+    lock(&ACTIVE_INTROS).as_ref().is_some_and(|m| !m.is_empty())
+}
 
 fn left_out(which: u8, again: bool, pictures: u32, in_the_world: bool, first: bool) -> bool {
     pictures > 0 && !in_the_world && if again { which == 2 } else { which != 0 && first }
@@ -74,6 +81,9 @@ fn is_left_out(film: *mut Film) -> bool {
         // (Other tests of this process draw worlds of theirs.)
         let in_the_world = !cfg!(test) && crate::render::frames::world_drawn();
         let out = left_out(WHICH.load(Relaxed), again, pictures, in_the_world, !SEEN.swap(true, Relaxed));
+        if !in_the_world && !again && !out && pictures > 0 {
+            lock(&ACTIVE_INTROS).get_or_insert_default().insert(film as usize, ());
+        }
         let what = if out { "left out" } else { "played" };
         tracing::info!("films: one of {width}x{height} with {pictures} pictures{} is {what}", if again { ", over and over," } else { "" });
         out
@@ -99,6 +109,9 @@ extern "system" fn close(film: *mut Film, a: usize, b: usize, c: usize) -> usize
     // (Another film may lie in its place.)
     if let Some(open) = lock(&OPEN).as_mut() {
         open.remove(&(film as usize));
+    }
+    if let Some(intros) = lock(&ACTIVE_INTROS).as_mut() {
+        intros.remove(&(film as usize));
     }
     theirs(0)(film, a, b, c)
 }

@@ -623,15 +623,14 @@ pub fn input_with_state(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
     if s.menu.open {
         let mut fresh: Vec<u8> = raw_vks.iter().copied().filter(|vk| !last_vks.contains(vk)).collect();
         // Ctrl + arrows (pad: View + d-pad) move the window, Ctrl + Home puts it back
-        // in the middle; the menu takes nothing else from those presses.
-        if move_menu(s, raw_vks, &fresh, pad_buttons, before_pad) {
+        // in the middle; skipped in Fullscreen mode.
+        if !s.menu.look.fullscreen && move_menu(s, raw_vks, &fresh, pad_buttons, before_pad) {
             s.menu.held = held;
             show(s);
             return true;
         }
-        // A View tap on a pad flips Expert mode (a pad player's one-press way to it;
-        // anth_iv, 12-17); on the tools page it goes back, as T does.
-        if view_tapped {
+        // A View tap on a pad flips Expert mode in Overlay mode (`!fullscreen`).
+        if view_tapped && !s.menu.look.fullscreen {
             if super::look::studio::active(s) {
                 if !fresh.contains(&0x54) {
                     fresh.push(0x54);

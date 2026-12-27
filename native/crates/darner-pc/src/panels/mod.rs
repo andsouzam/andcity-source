@@ -16,6 +16,7 @@ mod notice;
 mod overlay;
 mod page;
 mod paint;
+mod start_menu;
 pub(crate) mod waiting;
 
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering::*};
@@ -128,9 +129,13 @@ pub(crate) fn pc() -> String {
     format!("{}; {all:.1} GiB of memory, {free:.1} free, {kept:.1} with the page file; Windows build {windows}", overlay::pc())
 }
 
-/// The menu, the achievements' page, or the fullscreen Leonida map is open: pads, keys and the mouse are its own.
+/// The menu, the achievements' page, the fullscreen Leonida map, or the initial start menu is open: pads, keys and the mouse are its own.
 pub fn open() -> bool {
-    OPEN.load(Relaxed) || awards_page::is_open() || crate::map::page::is_open() || crate::map::page::is_closing_guard(Instant::now())
+    OPEN.load(Relaxed)
+        || awards_page::is_open()
+        || crate::map::page::is_open()
+        || crate::map::page::is_closing_guard(Instant::now())
+        || start_menu::is_open()
 }
 
 /// Whether there is anybody to paint panels and to close them again.
@@ -418,8 +423,8 @@ fn wanted(keys: &[u8]) -> u32 {
         0x1b => f1::BACK,
         0x21 | b'Q' => f1::PREV_PAGE,
         0x22 | 0x09 | b'E' => f1::NEXT_PAGE,
-        b' ' => f1::RESET,
-        b'F' => f1::RESET_ALL,
+        b' ' | b'R' => f1::RESET,
+        b'F' | b'Y' => f1::RESET_ALL,
         _ => 0,
     };
     keys.iter().map(of).fold(0, |all, one| all | one)
@@ -481,6 +486,7 @@ struct Panels {
     map: Option<crate::map::page::MapPageView>,
     was_map_open: bool,
     map_tick: Option<Instant>,
+    was_start_menu: bool,
     key_again: Option<(u8, Instant)>,
     /// What the pad held there.
     held: u32,
@@ -563,13 +569,30 @@ impl Panels {
         if !map_open && self.keys.is_empty() && darner_input::pads_now().buttons == 0 {
             crate::map::page::release_close_guard();
         }
-        if map_open {
-            self.ask_map(event_key, now);
-        } else if awards_page::is_open() && !OPEN.load(Relaxed) {
-            self.ask_awards(event_key, now);
+        let start_open = if asked {
+            self.ask_menu(true);
+            start_menu::sync_visibility(map_open || awards_page::is_open() || OPEN.load(Relaxed))
         } else {
-            self.ask_menu(asked);
-        }
+            let show_start = start_menu::sync_visibility(map_open || awards_page::is_open() || OPEN.load(Relaxed));
+            if !show_start {
+                if map_open {
+                    self.ask_map(event_key, now);
+                } else if awards_page::is_open() && !OPEN.load(Relaxed) {
+                    self.ask_awards(event_key, now);
+                } else {
+                    self.ask_menu(false);
+                }
+            }
+            start_menu::sync_visibility(map_open || awards_page::is_open() || OPEN.load(Relaxed))
+        };
+        let was_start = std::mem::replace(&mut self.was_start_menu, start_open);
+        let start_toggled = start_open != was_start;
+        let start_changed = if start_open {
+            let pads = darner_input::pads_now();
+            start_menu::poll(&self.keys, &pads, picture, now) || !was_start || another
+        } else {
+            start_toggled
+        };
         let map_due = map_open && self.map_tick.is_none_or(|t| now >= t);
         let (map_view, map_changed) = if map_open {
             self.map_tick = Some(now + Self::MAP_GPS_TICK);
@@ -586,14 +609,14 @@ impl Panels {
             (None, had)
         };
         // (Its pictures come later than the page.)
-        let awards = if map_open { None } else { awards_page::shown() };
-        let awards_changed = !map_open && (awards != self.awards || (awards.is_some() && (another || of_page)));
+        let awards = if map_open || start_open { None } else { awards_page::shown() };
+        let awards_changed = !map_open && !start_open && (awards != self.awards || (awards.is_some() && (another || of_page)));
         self.awards = awards;
         let menu = f1::overlay::changed();
         let menu_changed = !map_open && (std::mem::replace(&mut self.menu, menu) != menu || another && open() || returning_from_map);
         // (Without a picture nobody would see it: it waits.)
         let notice_changed = picture[0] != 0 && (self.notices.turn(now) || another);
-        if !menu_changed && !awards_changed && !map_changed && !returning_from_map && !figures_due && !notice_changed && !another_kind {
+        if !menu_changed && !awards_changed && !map_changed && !start_changed && !returning_from_map && !figures_due && !notice_changed && !another_kind {
             return;
         }
         (self.figures, self.limits) = (figures, limits);
@@ -603,21 +626,23 @@ impl Panels {
         if picture[0] == 0 {
             return;
         }
-        if map_open {
+        if map_open || start_open {
             self.painted[0] = None;
         } else if menu_changed {
             let began = Instant::now();
             self.painted[0] = f1::overlay::painted((picture[0], picture[1])).map(Arc::new);
             tracing::debug!("panels: the menu is painted in {:.1} ms", began.elapsed().as_secs_f32() * 1000.0);
         }
-        if map_open && map_changed {
+        if start_open && start_changed {
+            self.painted[4] = start_menu::paint(picture).map(Arc::new);
+        } else if map_open && map_changed {
             if let Some(pm) = map_view.as_ref().and_then(|view| map_view::paint(view, picture)) {
                 crate::map::page::set_hit_boxes(pm.hit_boxes);
                 self.painted[4] = Some(Arc::new(pm.pane));
             } else {
                 self.painted[4] = None;
             }
-        } else if !map_open && (awards_changed || returning_from_map) {
+        } else if !map_open && !start_open && (awards_changed || returning_from_map || start_toggled) {
             self.painted[4] = self.awards.as_ref().and_then(|view| awards::paint(view, picture)).map(Arc::new);
         }
         if notice_changed {

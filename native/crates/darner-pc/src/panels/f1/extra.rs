@@ -197,15 +197,14 @@ const VIBRATION_STRENGTHS: &[(&str, &str)] = &[
 const STRENGTH_STEPS: &[(&str, &str)] = &[("5", "5%"), ("1", "1%"), ("2", "2%"), ("10", "10%"), ("20", "20%"), ("25", "25%")];
 
 /// Darner's PRESETS row (`super::picture`): CUSTOM, then from the most
-/// frames to the best picture.
+/// Console quality presets (`super::picture`) inspired by larp-more-better:
+/// CUSTOM first, then Series S, Series X, PS5, and PS5 Pro.
 const PICTURE_PRESETS: &[(&str, &str)] = &[
     ("custom", "look.start.picture_preset.custom"),
-    ("ultra", "look.start.picture_preset.ultra"),
-    ("low", "look.start.picture_preset.low"),
-    ("medium", "look.start.picture_preset.medium"),
-    ("high", "look.start.picture_preset.high"),
-    ("veryhigh", "look.start.picture_preset.veryhigh"),
-    ("max", "look.start.picture_preset.max"),
+    ("series_s", "look.start.picture_preset.series_s"),
+    ("series_x", "look.start.picture_preset.series_x"),
+    ("ps5", "look.start.picture_preset.ps5"),
+    ("ps5_pro", "look.start.picture_preset.ps5_pro"),
 ];
 
 /// Darner's TEXTURE LOD BIAS values (`crate::panels::f1::base::gpu::mip_bias`): off (the

@@ -15,6 +15,9 @@ use std::sync::Mutex;
 
 use super::dfont::{Canvas, Face, Rgb, border, layout_scale, mix, theme, ui_scale};
 
+#[path = "fullscreen.rs"]
+mod fullscreen;
+
 /// What a value is, for its colour (Darner's `value_colour`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tone {
@@ -85,6 +88,8 @@ pub enum MenuRow {
         tone: Tone,
         toggle: Option<bool>,
         place: Option<(usize, usize)>,
+        /// Normalized progress (`0.0..=1.0`) when the setting is drawn as a slider bar.
+        slider: Option<f32>,
         pending: bool,
         dim: bool,
         /// Tags between the name and the value (untested, restart, a key used twice...).
@@ -507,6 +512,9 @@ pub enum Hit {
     OffMenu,
     MapCanvas,
     MapExitFullscreen,
+    FullscreenBack,
+    FullscreenReset,
+    FullscreenResetAll,
 }
 
 /// Where the parts of the box last painted are, in pixels of the output, and the output's
@@ -992,6 +1000,9 @@ fn render(v: &MenuView, height: u32) -> Option<(Canvas, Hits)> {
 
 /// [`render`] on an output `out_w` x `out_h` pixels high (column or fullscreen take viewport dimensions).
 fn render_in(v: &MenuView, height: u32, out_w: u32, out_h: u32, publish_map: bool) -> Option<(Canvas, Hits)> {
+    if v.fullscreen {
+        return fullscreen::render(v, out_w, out_h);
+    }
     let base = layout(height);
     let (k, g, width, box_h) = if v.fullscreen {
         let k = base
@@ -1415,6 +1426,7 @@ fn render_in(v: &MenuView, height: u32, out_w: u32, out_h: u32, publish_map: boo
                 dim,
                 tags,
                 kind,
+                ..
             } => (label, value, *tone, *toggle, *place, *pending, *dim, tags, *kind),
         };
         if i == 1 && let Some((selected, names)) = &v.presets && !names.is_empty() {
@@ -2092,6 +2104,32 @@ fn render_in(v: &MenuView, height: u32, out_w: u32, out_h: u32, publish_map: boo
         }
     }
 
+    draw_modals(&mut c, v, w, h, k, &mut hits, &p, &px, &font);
+    Some((c, hits))
+}
+
+/// Shared Reset confirmation and TextBox virtual-keyboard modal painter used by both Overlay and Fullscreen views.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn draw_modals(
+    c: &mut Canvas,
+    v: &MenuView,
+    w: f32,
+    h: f32,
+    k: f32,
+    hits: &mut Hits,
+    p: &impl Fn(f32) -> f32,
+    px: &impl Fn(f32) -> i32,
+    font: &impl Fn(f32, bool) -> Face,
+) {
+    let rect = |x0: f32, y0: f32, x1: f32, y1: f32| {
+        [
+            (x0 * k).round().max(0.0) as u32,
+            (y0 * k).round().max(0.0) as u32,
+            (x1 * k).round() as u32,
+            (y1 * k).round() as u32,
+        ]
+    };
+    let body = font(17.0, false);
     // The reset question over the middle of the box.
     if let Some(q) = &v.question {
         let half = (w / 2.0 - 16.0).min(300.0);
@@ -2126,7 +2164,7 @@ fn render_in(v: &MenuView, height: u32, out_w: u32, out_h: u32, publish_map: boo
             false,
         );
         let mut at = px(y0 + 70.0);
-        for line in wrapped(&mut c, &q.text, body, px(x1 - x0 - 56.0)) {
+        for line in wrapped(c, &q.text, body, px(x1 - x0 - 56.0)) {
             let lh = c.text_size(&line, body).1;
             c.text_mid(px(x0 + 28.0), at + lh / 2, &line, body, theme::LABEL, false);
             at += lh + px(2.0);
@@ -2202,11 +2240,10 @@ fn render_in(v: &MenuView, height: u32, out_w: u32, out_h: u32, publish_map: boo
             c.text_mid(px((bx0 + bx1) / 2.0 - tw / 2.0), px((by0 + by1) / 2.0), label, key_face, if on { theme::BG } else { theme::TEXT }, false);
         }
         let hy = ky0 + 6.0 * (kh + 4.0) + 14.0;
-        for (n, line) in wrapped(&mut c, &tb.hint, body, px(x1 - x0 - 48.0)).into_iter().enumerate() {
+        for (n, line) in wrapped(c, &tb.hint, body, px(x1 - x0 - 48.0)).into_iter().enumerate() {
             c.text_mid(px(x0 + 24.0), px(hy) + n as i32 * px(18.0), &line, body, theme::LABEL, false);
         }
     }
-    Some((c, hits))
 }
 
 /// Whether a pixel is the box's ground (its dark gradient), which the game may show through.
@@ -2335,6 +2372,7 @@ mod tests {
                 tone: Tone::On,
                 toggle: Some(true),
                 place: None,
+                slider: None,
                 pending: false,
                 dim: false,
                 tags: Vec::new(),

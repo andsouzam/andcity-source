@@ -274,6 +274,16 @@ pub fn answer_start_screen(on: bool) {
     frame::answer_start_screen(on);
 }
 
+/// Whether the game is automatically answering the start screen (`skip_start` or autonomous run).
+pub fn answering_start_screen() -> bool {
+    frame::answering_start_screen()
+}
+
+/// Sends confirm (`A`) pulses to advance past the native boot screen until the world loads.
+pub fn trigger_start_confirm() {
+    frame::trigger_start_confirm();
+}
+
 /// This run plays by itself, and its start screen is answered whoever has the pad.
 pub fn runs_itself() {
     frame::runs_itself();

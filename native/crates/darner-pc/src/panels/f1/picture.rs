@@ -1,20 +1,9 @@
-//! Darner's F1 Picture and Screen effects rows that the base's menu did not
-//! have (the rows themselves are `super::extra::STARTS` entries, placed by
-//! `super::look::LAYOUT`): the PRESETS row, the rows that act at once
-//! (SHARPENER, TEXTURE LOD BIAS), the names of the PC's cards for the GPU row,
-//! and the rows whose feature this build does not have, shown dimmed.
+//! Darner's F1 Picture and Console Quality Presets (`super::extra::STARTS`),
+//! including the larp-more-better console profiles (`Series S`, `Series X`, `PS5`, `PS5 Pro`).
 //!
-//! PRESETS (Darner's `PRESETS`, `host/menu.rs`): a preset sets the rows it
-//! names at once. Left and right show a preset, Enter applies it (as in
-//! Darner: a preset never changes the picture rows unseen); a row changed
-//! by hand afterwards makes it CUSTOM again. Darner's preset rows map onto
-//! the base's own: the console, the resolution (Series X 2560x1440 or
-//! 3840x2160, Series S 1920x1080), DLSS's mode as the upscaler's mode
-//! (DLAA as native), and texture quality as the base's texture detail. Its
-//! ray tracing and light rows are the rows other parts of the menu have for
-//! the same switches (`DARNER_MENU_RT`, `DARNER_AMBIENT`,
-//! `DARNER_AMBIENT_SPECULAR`, `DARNER_AMBIENT_AIR`), each set where there is
-//! one with that value; repainted textures is not in this build (below).
+//! PRESETS: left and right cycle presets, Enter applies the selected profile across console
+//! target, resolution, upscaler/RT settings, anisotropic filtering, and the engine's
+//! Untested graphics quality fields. Any subsequent manual change returns the badge to Custom.
 
 use std::sync::Mutex;
 
@@ -25,34 +14,317 @@ use super::menu;
 /// The PRESETS row's key, a `STARTS` entry.
 pub(super) const PRESET: &str = "picture_preset";
 
-/// The presets in the row's order (after CUSTOM), from the most frames to
-/// the best picture, as Darner's `PRESETS`: console, Series X resolution,
-/// Series S scene height, DLSS mode, ray tracing, light estimate,
-/// reflection estimate, fog cap, repainted textures, texture quality.
-#[rustfmt::skip]
-const PRESETS: &[(&str, Preset)] = &[
-    ("ultra", Preset { series_s: true, x_res: "1080to1440", s_res: "540", dlss: "performance", rt: "off", ambient: "", specular: "", air: "", painted: "", textures: "low" }),
-    ("low", Preset { series_s: true, x_res: "1080to1440", s_res: "540", dlss: "performance", rt: "off", ambient: "0.8", specular: "1", air: "1", painted: "", textures: "half" }),
-    ("medium", Preset { series_s: true, x_res: "1080to1440", s_res: "720", dlss: "quality", rt: "off", ambient: "0.8", specular: "1", air: "1", painted: "", textures: "half" }),
-    ("high", Preset { series_s: false, x_res: "1080to1440", s_res: "720", dlss: "quality", rt: "off", ambient: "0.8", specular: "1", air: "1", painted: "", textures: "medium" }),
-    ("veryhigh", Preset { series_s: false, x_res: "1440", s_res: "720", dlss: "dlaa", rt: "software", ambient: "0.8", specular: "1", air: "1", painted: "", textures: "" }),
-    ("max", Preset { series_s: false, x_res: "4k", s_res: "720", dlss: "dlaa", rt: "hardware", ambient: "0.8", specular: "1", air: "1", painted: "4", textures: "" }),
+/// Engine quality keys managed uniformly by console presets (resetting unstamped keys back to
+/// `"default"` so switching between Series S, Series X, PS5, and PS5 Pro leaves no stale tweaks).
+const ENGINE_PRESET_KEYS: &[&str] = &[
+    "lighting_quality",
+    "particle_quality",
+    "subsurface_scatter_quality",
+    "tessellation",
+    "texture_quality",
+    "volumetrics_quality",
+    "water_quality",
+    "async_compute_enabled",
+    "damage_models_enabled",
+    "decal_quality",
+    "decoration_texture_shift",
+    "deepsurface_quality",
+    "fur_display_quality",
+    "hair_gpu_memory_budget",
+    "hair_simulation_quality",
+    "texture_upgrades_a_frame",
+    "texture_streaming_quality",
+    "people_texture_limit",
+    "people_props_texture_limit",
+    "pom_quality",
+    "shadow_alpha_shadow_quality",
+    "shadow_alpha_tinted_shadows",
+    "shadow_grass_shadows",
+    "shadow_long_shadows",
+    "shadow_particle_shadows",
+    "vehicle_texture_limit",
+    "vehicle_hd_count",
+    "volumetrics_lighting_quality",
+    "volumetrics_raymarch_resolution_unclamped",
+    "water_lighting_quality",
+    "water_simulation_quality",
+    "water_surface_wave_sim_quality",
+    "weapon_texture_limit",
+    "map_msaa",
+    "vrs_enabled",
+    "timecycle_quality",
+    "bvh_quality",
+    "rt_directional_shadows",
+    "rt_lod_light_shadows",
+    "rt_dynamic_shadows",
+    "global_illumination_quality",
+    "reflection_quality",
+    "mirror_quality",
+    "directional_shadow_quality",
+    "local_shadow_quality",
+    "shadow_soft_shadows",
+    "directional_screen_space_shadow_quality",
 ];
 
-/// One of Darner's presets, by its own values.
+const SERIES_S_ENGINE: &[(&str, &str)] = &[
+    ("lighting_quality", "medium"),
+    ("particle_quality", "medium"),
+    ("subsurface_scatter_quality", "low"),
+    ("tessellation", "low"),
+    ("texture_quality", "medium"),
+    ("volumetrics_quality", "low"),
+    ("water_quality", "medium"),
+    ("async_compute_enabled", "off"),
+    ("damage_models_enabled", "on"),
+    ("decal_quality", "medium"),
+    ("deepsurface_quality", "low"),
+    ("fur_display_quality", "low"),
+    ("hair_gpu_memory_budget", "medium"),
+    ("hair_simulation_quality", "medium"),
+    ("texture_streaming_quality", "medium"),
+    ("pom_quality", "low"),
+    ("shadow_alpha_shadow_quality", "low"),
+    ("shadow_grass_shadows", "low"),
+    ("shadow_long_shadows", "off"),
+    ("shadow_particle_shadows", "off"),
+    ("vehicle_hd_count", "1"),
+    ("volumetrics_lighting_quality", "low"),
+    ("volumetrics_raymarch_resolution_unclamped", "off"),
+    ("water_lighting_quality", "medium"),
+    ("water_simulation_quality", "medium"),
+    ("water_surface_wave_sim_quality", "medium"),
+    ("map_msaa", "off"),
+    ("vrs_enabled", "on"),
+    ("timecycle_quality", "low"),
+    ("bvh_quality", "low"),
+    ("rt_directional_shadows", "low"),
+    ("rt_lod_light_shadows", "off"),
+    ("rt_dynamic_shadows", "off"),
+    ("global_illumination_quality", "medium"),
+    ("reflection_quality", "low"),
+    ("mirror_quality", "low"),
+    ("directional_shadow_quality", "medium"),
+    ("local_shadow_quality", "low"),
+    ("shadow_soft_shadows", "medium"),
+    ("directional_screen_space_shadow_quality", "1"),
+];
+
+const SERIES_X_ENGINE: &[(&str, &str)] = &[
+    ("lighting_quality", "medium"),
+    ("particle_quality", "high"),
+    ("subsurface_scatter_quality", "medium"),
+    ("tessellation", "medium"),
+    ("texture_quality", "high"),
+    ("volumetrics_quality", "medium"),
+    ("water_quality", "high"),
+    ("async_compute_enabled", "off"),
+    ("damage_models_enabled", "on"),
+    ("decal_quality", "high"),
+    ("deepsurface_quality", "medium"),
+    ("fur_display_quality", "medium"),
+    ("hair_gpu_memory_budget", "high"),
+    ("hair_simulation_quality", "medium"),
+    ("texture_streaming_quality", "high"),
+    ("pom_quality", "medium"),
+    ("shadow_grass_shadows", "medium"),
+    ("shadow_long_shadows", "on"),
+    ("shadow_particle_shadows", "off"),
+    ("vehicle_hd_count", "2"),
+    ("volumetrics_lighting_quality", "medium"),
+    ("volumetrics_raymarch_resolution_unclamped", "off"),
+    ("water_lighting_quality", "high"),
+    ("water_simulation_quality", "high"),
+    ("water_surface_wave_sim_quality", "medium"),
+    ("map_msaa", "on"),
+    ("vrs_enabled", "off"),
+    ("timecycle_quality", "medium"),
+    ("bvh_quality", "medium"),
+    ("rt_directional_shadows", "low"),
+    ("rt_lod_light_shadows", "off"),
+    ("rt_dynamic_shadows", "off"),
+    ("global_illumination_quality", "high"),
+    ("reflection_quality", "medium"),
+    ("mirror_quality", "medium"),
+    ("directional_shadow_quality", "high"),
+    ("local_shadow_quality", "medium"),
+    ("shadow_soft_shadows", "high"),
+    ("directional_screen_space_shadow_quality", "2"),
+];
+
+const PS5_ENGINE: &[(&str, &str)] = &[
+    ("lighting_quality", "high"),
+    ("particle_quality", "high"),
+    ("subsurface_scatter_quality", "medium"),
+    ("tessellation", "high"),
+    ("texture_quality", "high"),
+    ("volumetrics_quality", "medium"),
+    ("water_quality", "high"),
+    ("async_compute_enabled", "off"),
+    ("damage_models_enabled", "on"),
+    ("decal_quality", "high"),
+    ("decoration_texture_shift", "0"),
+    ("deepsurface_quality", "high"),
+    ("fur_display_quality", "high"),
+    ("hair_gpu_memory_budget", "high"),
+    ("hair_simulation_quality", "high"),
+    ("texture_streaming_quality", "high"),
+    ("people_texture_limit", "high"),
+    ("people_props_texture_limit", "high"),
+    ("pom_quality", "high"),
+    ("shadow_alpha_shadow_quality", "high"),
+    ("shadow_grass_shadows", "high"),
+    ("shadow_long_shadows", "on"),
+    ("shadow_particle_shadows", "on"),
+    ("vehicle_texture_limit", "high"),
+    ("vehicle_hd_count", "2"),
+    ("volumetrics_lighting_quality", "medium"),
+    ("volumetrics_raymarch_resolution_unclamped", "off"),
+    ("water_lighting_quality", "high"),
+    ("water_simulation_quality", "high"),
+    ("water_surface_wave_sim_quality", "high"),
+    ("weapon_texture_limit", "high"),
+    ("map_msaa", "on"),
+    ("vrs_enabled", "off"),
+    ("timecycle_quality", "medium"),
+    ("bvh_quality", "high"),
+    ("rt_directional_shadows", "low"),
+    ("rt_lod_light_shadows", "on"),
+    ("rt_dynamic_shadows", "off"),
+    ("global_illumination_quality", "high"),
+    ("reflection_quality", "high"),
+    ("mirror_quality", "high"),
+    ("directional_shadow_quality", "high"),
+    ("local_shadow_quality", "medium"),
+    ("shadow_soft_shadows", "high"),
+    ("directional_screen_space_shadow_quality", "2"),
+];
+
+const PS5_PRO_ENGINE: &[(&str, &str)] = &[
+    ("lighting_quality", "high"),
+    ("particle_quality", "high"),
+    ("subsurface_scatter_quality", "high"),
+    ("tessellation", "high"),
+    ("texture_quality", "high"),
+    ("volumetrics_quality", "high"),
+    ("water_quality", "high"),
+    ("async_compute_enabled", "off"),
+    ("damage_models_enabled", "on"),
+    ("decal_quality", "high"),
+    ("decoration_texture_shift", "0"),
+    ("deepsurface_quality", "high"),
+    ("fur_display_quality", "high"),
+    ("hair_gpu_memory_budget", "high"),
+    ("hair_simulation_quality", "high"),
+    ("texture_upgrades_a_frame", "20"),
+    ("texture_streaming_quality", "high"),
+    ("people_texture_limit", "ultra"),
+    ("people_props_texture_limit", "ultra"),
+    ("pom_quality", "high"),
+    ("shadow_alpha_shadow_quality", "high"),
+    ("shadow_alpha_tinted_shadows", "on"),
+    ("shadow_grass_shadows", "high"),
+    ("shadow_long_shadows", "on"),
+    ("shadow_particle_shadows", "on"),
+    ("vehicle_texture_limit", "ultra"),
+    ("vehicle_hd_count", "2"),
+    ("volumetrics_lighting_quality", "medium"),
+    ("volumetrics_raymarch_resolution_unclamped", "on"),
+    ("water_lighting_quality", "high"),
+    ("water_simulation_quality", "high"),
+    ("water_surface_wave_sim_quality", "high"),
+    ("weapon_texture_limit", "high"),
+    ("map_msaa", "on"),
+    ("vrs_enabled", "off"),
+    ("timecycle_quality", "medium"),
+    ("bvh_quality", "ultra"),
+    ("rt_directional_shadows", "low"),
+    ("rt_lod_light_shadows", "on"),
+    ("rt_dynamic_shadows", "on"),
+    ("global_illumination_quality", "high"),
+    ("reflection_quality", "high"),
+    ("mirror_quality", "high"),
+    ("directional_shadow_quality", "high"),
+    ("local_shadow_quality", "medium"),
+    ("shadow_soft_shadows", "high"),
+    ("directional_screen_space_shadow_quality", "2"),
+];
+
+const PRESETS: &[(&str, Preset)] = &[
+    (
+        "series_s",
+        Preset {
+            series_s: true,
+            resolution: "1920x1080",
+            upscaler: "dlss",
+            upscaler_mode: "balanced",
+            reflex: "on",
+            rt: "off",
+            rr: "0",
+            rr_raw: "0",
+            aniso: "16",
+            engine: SERIES_S_ENGINE,
+        },
+    ),
+    (
+        "series_x",
+        Preset {
+            series_s: false,
+            resolution: "2560x1440",
+            upscaler: "dlss",
+            upscaler_mode: "quality",
+            reflex: "boost",
+            rt: "software",
+            rr: "0",
+            rr_raw: "0",
+            aniso: "16",
+            engine: SERIES_X_ENGINE,
+        },
+    ),
+    (
+        "ps5",
+        Preset {
+            series_s: false,
+            resolution: "2560x1440",
+            upscaler: "dlss",
+            upscaler_mode: "quality",
+            reflex: "boost",
+            rt: "hardware",
+            rr: "0",
+            rr_raw: "0",
+            aniso: "16",
+            engine: PS5_ENGINE,
+        },
+    ),
+    (
+        "ps5_pro",
+        Preset {
+            series_s: false,
+            resolution: "default",
+            upscaler: "dlss",
+            upscaler_mode: "balanced",
+            reflex: "boost",
+            rt: "hardware",
+            rr: "1",
+            rr_raw: "0",
+            aniso: "16",
+            engine: PS5_PRO_ENGINE,
+        },
+    ),
+];
+
+/// Console graphics preset definition mapped onto engine and launcher settings.
 #[derive(Clone, Copy, Debug)]
 struct Preset {
     series_s: bool,
-    x_res: &'static str,
-    s_res: &'static str,
-    dlss: &'static str,
+    resolution: &'static str,
+    upscaler: &'static str,
+    upscaler_mode: &'static str,
+    reflex: &'static str,
     rt: &'static str,
-    ambient: &'static str,
-    specular: &'static str,
-    air: &'static str,
-    #[allow(dead_code)]
-    painted: &'static str,
-    textures: &'static str,
+    rr: &'static str,
+    rr_raw: &'static str,
+    aniso: &'static str,
+    engine: &'static [(&'static str, &'static str)],
 }
 
 /// What a preset sets in this menu.
@@ -60,77 +332,52 @@ struct Preset {
 enum Set {
     /// The console of the next start (true: Series S).
     Console(bool),
-    /// A title or layer option, by its key, to the choice of this text
-    /// (`default`: the option's default).
+    /// A title or layer option, by its key, to the choice of this text (`"default"` clears it).
     Opt(&'static str, &'static str),
     /// The start row whose variable this is, to this value.
     Start(&'static str, &'static str),
 }
 
 impl Preset {
-    fn sets(&self) -> Vec<Set> {
-        let resolution = if self.series_s {
-            "1920x1080"
-        } else if self.x_res == "4k" {
-            "3840x2160"
-        } else {
-            "2560x1440"
-        };
-        // Series S: the scene's height is DLSS's mode (Darner's `S_MODES`).
-        let dlss = if self.series_s {
-            match self.s_res {
-                "540" => "performance",
-                "626" => "balanced",
-                "360" => "ultraperformance",
-                _ => "quality",
-            }
-        } else {
-            self.dlss
-        };
-        let mode = match dlss {
-            "dlaa" => "native",
-            "ultraperformance" => "ultra performance",
-            other => other,
-        };
-        // Darner's texture quality as the base's texture detail: half and
-        // medium a level down, low two, full and high as they come.
-        let detail = match self.textures {
-            "low" => "2 levels down",
-            "half" | "medium" => "1 level down",
-            _ => "default",
-        };
-        vec![
+    fn core_sets(&self) -> [Set; 9] {
+        [
             Set::Console(self.series_s),
-            Set::Opt("resolution", resolution),
-            Set::Opt("upscaler_mode", mode),
-            Set::Opt("texture_detail", detail),
+            Set::Opt("resolution", self.resolution),
+            Set::Opt("upscaler", self.upscaler),
+            Set::Opt("upscaler_mode", self.upscaler_mode),
+            Set::Opt("reflex", self.reflex),
+            Set::Opt("texture_detail", "default"),
             Set::Start("DARNER_MENU_RT", self.rt),
-            Set::Start("DARNER_AMBIENT", self.ambient),
-            Set::Start("DARNER_AMBIENT_SPECULAR", self.specular),
-            Set::Start("DARNER_AMBIENT_AIR", self.air),
+            Set::Start("DARNER_RR", self.rr),
+            Set::Start("DARNER_RR_RAW", self.rr_raw),
         ]
+    }
+
+    fn sets(&self) -> Vec<Set> {
+        let mut all = self.core_sets().to_vec();
+        all.push(Set::Start("DARNER_ANISO", self.aniso));
+        for &key in ENGINE_PRESET_KEYS {
+            let val = self.engine.iter().find(|&&(k, _)| k == key).map_or("default", |&(_, v)| v);
+            all.push(Set::Opt(key, val));
+        }
+        all
     }
 }
 
-/// The start row of variable `var` and the index of `value` among its
-/// values, if the menu has that row with that value.
+/// The start row of variable `var` and the index of `value` among its values.
 fn start_of(var: &str, value: &str) -> Option<(usize, usize)> {
     let i = STARTS.iter().position(|o| o.first == Some(var))?;
     Some((i, STARTS[i].values.iter().position(|(v, _)| *v == value)?))
 }
 
-/// Whether `set` holds now; `None` where it cannot be set here (a value
-/// the environment or the command line fixes, or no such row).
+/// Whether `set` currently holds; `None` if fixed externally or unavailable.
 fn holds(s: &State, set: &Set) -> Option<bool> {
     match *set {
         Set::Console(series_s) => (!menu::console_fixed()).then(|| menu::series_s(s) == series_s),
         Set::Opt(key, text) => {
             let o = s.opts.iter().position(|o| o.def.key == key)?;
             let opt = &s.opts[o];
-            if opt.env.is_some() {
-                return None;
-            }
-            if !opt.ready {
+            if opt.env.is_some() || !opt.ready {
                 return None;
             }
             Some(opt.wanted == super::parse(opt.def, text)?)
@@ -163,8 +410,7 @@ fn apply(s: &mut State, set: &Set) {
     }
 }
 
-/// The preset shown but not applied yet (left and right on the row), by
-/// its index in the row's values.
+/// The preset shown while browsing (`Left`/`Right`) before pressing `Enter`.
 static PENDING: Mutex<Option<usize>> = Mutex::new(None);
 
 pub(super) fn pending() -> Option<usize> {
@@ -175,9 +421,7 @@ pub(super) fn set_pending(to: Option<usize>) {
     *PENDING.lock().unwrap_or_else(|e| e.into_inner()) = to;
 }
 
-/// The row's value (an index into its values) for start row `i`: for
-/// PRESETS the preset shown, else the one applied while all of its rows
-/// still hold (else CUSTOM); for any other row its kept value.
+/// Returns the active or previewed preset index for `picture_preset`.
 pub(super) fn current(s: &State, i: usize) -> usize {
     if STARTS[i].key != PRESET {
         return extra::current(s, i);
@@ -197,8 +441,7 @@ pub(super) fn is_preset(i: usize) -> bool {
     STARTS[i].key == PRESET
 }
 
-/// Left or right on PRESETS: the preset before or after the one shown,
-/// not applied yet. Its note asks for Enter.
+/// Left or right on PRESETS: previews the previous/next console profile until Enter applies it.
 pub(super) fn step_preset(s: &mut State, i: usize, back: bool) {
     let n = STARTS[i].values.len();
     let now = current(s, i);
@@ -206,7 +449,7 @@ pub(super) fn step_preset(s: &mut State, i: usize, back: bool) {
     s.menu.note = Some(crate::panels::f1::base::core::i18n::text("look.start.picture_preset.ask").to_owned());
 }
 
-/// Enter on PRESETS: the preset shown is applied (CUSTOM: nothing changes).
+/// Enter on PRESETS: applies the selected console preset (`custom` makes no change).
 pub(super) fn apply_preset(s: &mut State, i: usize, at: usize) {
     set_pending(None);
     let Some(&(name, _)) = STARTS[i].values.get(at) else { return };
@@ -217,18 +460,17 @@ pub(super) fn apply_preset(s: &mut State, i: usize, at: usize) {
     for set in preset.sets() {
         apply(s, &set);
     }
-    tracing::info!("settings       menu: preset {name} applied");
+    tracing::info!("settings       menu: console preset {name} applied");
     s.menu.note = Some(crate::panels::f1::base::core::i18n::text("look.start.picture_preset.done").to_owned());
 }
 
-/// Space on PRESETS: the preset shown goes back to the one in use.
+/// Reset on PRESETS: restores preview to currently active preset.
 pub(super) fn reset_preset(s: &mut State) {
     set_pending(None);
     s.menu.note = None;
 }
 
-/// Start row `key` was set to `value`: the rows that act at once in Darner
-/// do so here too.
+/// Live-apply hooks for start rows that take effect immediately.
 pub(super) fn after_set(key: &str, value: &str) {
     match key {
         "sharpener" => crate::panels::f1::base::gpu::sharpen::set_sharpener(value),
@@ -242,8 +484,7 @@ pub(super) fn live(key: &str) -> bool {
     matches!(key, "sharpener" | "mip_bias" | "picture_preset")
 }
 
-/// The name a start row's value is shown by: for the GPU row's cards, the
-/// card's name (`crate::panels::f1::base::gpu::adapter::cards`), else the value's own.
+/// The display name for a start row value.
 pub(super) fn value_name(key: &str, value: &str, name: &'static str) -> String {
     if key == "adapter"
         && let Some(n) = value.strip_prefix('#').and_then(|n| n.parse::<usize>().ok())
@@ -254,4 +495,42 @@ pub(super) fn value_name(key: &str, value: &str, name: &'static str) -> String {
         };
     }
     extra::name(name).to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::panels::f1::base::game::settings::SETTINGS;
+
+    #[test]
+    fn every_console_preset_key_and_value_exists_in_registries() {
+        let preset_idx = extra::start("picture_preset").expect("picture_preset row exists");
+        for &(name, preset) in PRESETS {
+            assert!(
+                STARTS[preset_idx].values.iter().any(|(v, _)| *v == name),
+                "preset {name} missing from STARTS"
+            );
+            for set in preset.sets() {
+                match set {
+                    Set::Console(_) => {}
+                    Set::Opt(key, val) => {
+                        let def = SETTINGS
+                            .iter()
+                            .find(|d| d.key == key)
+                            .unwrap_or_else(|| panic!("preset {name}: unknown Opt key {key}"));
+                        assert!(
+                            super::super::parse(def, val).is_some(),
+                            "preset {name}: invalid value {val:?} for Opt {key}"
+                        );
+                    }
+                    Set::Start(var, val) => {
+                        assert!(
+                            start_of(var, val).is_some(),
+                            "preset {name}: invalid Start ({var}, {val:?})"
+                        );
+                    }
+                }
+            }
+        }
+    }
 }
