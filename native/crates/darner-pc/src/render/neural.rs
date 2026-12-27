@@ -63,7 +63,7 @@ pub(crate) fn ask(on: bool) {
 }
 
 pub(crate) fn ask_part(part: f32) {
-    PART.store(part.clamp(0.25, 1.0).to_bits(), Relaxed);
+    PART.store(part.clamp(0.10, 1.0).to_bits(), Relaxed);
 }
 
 /// The model has worked since it was switched on.

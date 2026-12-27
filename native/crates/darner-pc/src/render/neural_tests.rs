@@ -22,9 +22,15 @@ fn the_model_works_at_even_sizes_no_larger_than_the_picture() {
     assert_eq!(worked_at([2560, 1440], 0.75), [1920, 1080]);
     assert_eq!(worked_at([1920, 1080], 0.5), [960, 540]);
     assert_eq!(worked_at([1920, 1080], 0.35), [672, 378]);
+    assert_eq!(worked_at([1920, 1080], 0.25), [480, 270]);
+    assert_eq!(worked_at([1920, 1080], 0.15), [288, 162]);
     assert_eq!(worked_at([2560, 1440], 0.35), [896, 504]);
+    assert_eq!(worked_at([2560, 1440], 0.15), [384, 216]);
     assert_eq!(worked_at([1921, 1081], 0.75), [1440, 810]);
     assert_eq!(worked_at([1, 1], 0.5), [2, 2]);
+    ask_part(0.15);
+    assert!((f32::from_bits(PART.load(Relaxed)) - 0.15).abs() < 1e-6);
+    ask_part(1.0);
 }
 
 #[test]

@@ -842,7 +842,7 @@ pub const SETTINGS: &[Setting] = &[
         label: "Neural Rendering resolution",
         about: "Sets the model resolution. Lower settings reduce GPU work and fine detail. The display resolution stays the same.",
         target: Target::NeuralRenderingScale,
-        choices: &[c("100%", 1.0), c("75%", 0.75), c("50%", 0.5), c("35%", 0.35)],
+        choices: &[c("15%", 0.15), c("25%", 0.25), c("35%", 0.35), c("50%", 0.5), c("75%", 0.75), c("100%", 1.0)],
         when: When::Now,
         env: None,
     },
@@ -1791,12 +1791,13 @@ mod tests {
     }
 
     #[test]
-    fn neural_rendering_scale_offers_down_to_35_percent() {
+    fn neural_rendering_scale_offers_down_to_15_percent_ascending() {
         let def = SETTINGS.iter().find(|s| s.key == "neural_rendering_scale").unwrap();
         assert_eq!(def.page, Page::Picture);
         assert_eq!(def.target, Target::NeuralRenderingScale);
         assert_eq!(def.target.layer_default(), Some("100%"));
+        assert!(def.choices.is_sorted_by(|a, b| a.value < b.value));
         let choices: Vec<_> = def.choices.iter().map(|c| (c.text, c.value)).collect();
-        assert_eq!(choices, [("100%", 1.0), ("75%", 0.75), ("50%", 0.5), ("35%", 0.35)]);
+        assert_eq!(choices, [("15%", 0.15), ("25%", 0.25), ("35%", 0.35), ("50%", 0.5), ("75%", 0.75), ("100%", 1.0)]);
     }
 }

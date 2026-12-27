@@ -3248,7 +3248,13 @@ pub(super) fn act_on(s: &mut State, act: u32) {
                 None => {
                     let count = s.opts[o].def.choices.len() + 1;
                     let now = menu::index(s.opts[o].wanted);
-                    let next = if back { (now + count - 1) % count } else { (now + 1) % count };
+                    let next = s
+                        .menu
+                        .look
+                        .fullscreen
+                        .then(|| slider_step_opt(&s.opts[o], now, back))
+                        .flatten()
+                        .unwrap_or_else(|| if back { (now + count - 1) % count } else { (now + 1) % count });
                     menu::change(s, o, menu::pick(next));
                 }
             },
@@ -4640,6 +4646,42 @@ const KEYBOARD_KEYS: [&str; 5] = ["F", "SPACE", "Q/E", "ENTER", "ESC"];
 const PAD_KEYS: [&str; 5] = ["Y", "X", "LB/RB", "A", "B"];
 const PLAYSTATION_KEYS: [&str; 5] = ["TRIANGLE", "SQUARE", "L1/R1", "CROSS", "CIRCLE"];
 
+fn parse_slider_num(s: &str) -> Option<f32> {
+    let head = s.split('·').next()?.trim();
+    let clean = head.trim_end_matches(['%', '°', 'x']).replace(" EV", "");
+    let clean = clean.trim();
+    if clean.contains('×') || clean.contains(':') {
+        return None;
+    }
+    clean.parse::<f32>().ok()
+}
+
+/// Steps ascending numeric slider options monotonically (never wrapping endpoints) and maps
+/// index 0 ("default (...)") onto the matching numeric choice so Left/Right follow the bar.
+fn slider_step_opt(opt: &super::Opt, now: usize, back: bool) -> Option<usize> {
+    let choices = opt.def.choices;
+    if choices.len() < 4
+        || !choices.windows(2).all(|w| w[0].value < w[1].value)
+        || !choices.iter().all(|c| parse_slider_num(c.text).is_some())
+    {
+        return None;
+    }
+    let effective = if now == 0 {
+        let def_txt = opt.def.target.layer_default()?;
+        choices.iter().position(|c| c.text.eq_ignore_ascii_case(def_txt))? + 1
+    } else {
+        now
+    };
+    if now == 0 && ((back && effective == 1) || (!back && effective == choices.len())) {
+        return Some(0);
+    }
+    Some(if back {
+        effective.saturating_sub(1).max(1)
+    } else {
+        (effective + 1).min(choices.len())
+    })
+}
+
 /// Detects ordered numeric sequences (`%`, `EV`, `nits`, multipliers, decimals) so fullscreen
 /// settings can render authentic horizontal progress sliders while keeping discrete choices as selectors.
 fn slider_fraction(values: &[String], value: &str, toggle: Option<bool>, kind: dmenu::RowKind) -> Option<f32> {
@@ -4647,16 +4689,7 @@ fn slider_fraction(values: &[String], value: &str, toggle: Option<bool>, kind: d
         return None;
     }
     let idx = values.iter().position(|v| v == value)?;
-    let parse_num = |s: &str| -> Option<f32> {
-        let head = s.split('·').next()?.trim();
-        let clean = head.trim_end_matches(['%', '°', 'x']).replace(" EV", "");
-        let clean = clean.trim();
-        if clean.contains('×') || clean.contains(':') {
-            return None;
-        }
-        clean.parse::<f32>().ok()
-    };
-    let parsed: Vec<Option<f32>> = values.iter().map(|v| parse_num(v)).collect();
+    let parsed: Vec<Option<f32>> = values.iter().map(|v| parse_slider_num(v)).collect();
     let numeric_count = parsed.iter().filter(|p| p.is_some()).count();
     if numeric_count * 4 < values.len() * 3 {
         return None;
@@ -4673,7 +4706,12 @@ fn slider_fraction(values: &[String], value: &str, toggle: Option<bool>, kind: d
     if (max_v - min_v).abs() < 1e-4 {
         return None;
     }
-    let cur = match parsed[idx] {
+    let paren_num = |s: &str| -> Option<f32> {
+        let open = s.rfind('(')?;
+        let close = s[open + 1..].find(')')?;
+        parse_slider_num(&s[open + 1..open + 1 + close])
+    };
+    let cur = match parsed[idx].or_else(|| paren_num(value)) {
         Some(v) => v,
         None => return Some(if descending { 1.0 } else { 0.5 }),
     };
@@ -5012,8 +5050,47 @@ mod memory_tests {
         assert!(adv_labels.iter().any(|l| l.contains("Distant RT shadows")));
         assert!(adv_labels.iter().any(|l| l.contains("Lighting quality")));
         assert!(adv_labels.iter().any(|l| l.contains("Texture quality")));
-        let nr_row = rows.iter().find(|(_, vals)| vals.iter().any(|v| v == "100%") && vals.iter().any(|v| v == "35%"));
-        assert!(nr_row.is_some(), "fullscreen graphics tab should offer 35% for neural_rendering_scale");
+        let nr_row = rows.iter().find(|(_, vals)| vals.iter().any(|v| v == "15%") && vals.iter().any(|v| v == "100%"));
+        let (_, nr_vals) = nr_row.expect("fullscreen graphics tab should offer 15%..100% for neural_rendering_scale");
+        assert_eq!(&nr_vals[1..], ["15%", "25%", "35%", "50%", "75%", "100%"]);
+
+        // Stepping neural_rendering_scale with LEFT decreases percentage & bar; RIGHT increases both.
+        let list = super::rows(&super::tabs(&s)[1]);
+        let nr_opt_idx = list
+            .iter()
+            .find_map(|item| match *item {
+                Item::Opt(o) if s.opts[o].def.key == "neural_rendering_scale" => Some(o),
+                _ => None,
+            })
+            .unwrap();
+        let nr_opt = &s.opts[nr_opt_idx];
+        let mut now = super::super::menu::index(nr_opt.wanted);
+        let cur_frac = |idx: usize| {
+            let txt = nr_opt.display_text(super::super::menu::pick(idx));
+            let frac = slider_fraction(nr_vals, &txt, None, dmenu::RowKind::Plain).unwrap();
+            (txt, frac)
+        };
+        assert_eq!(now, 0);
+        assert_eq!(cur_frac(now).1, 1.0);
+        assert_eq!(super::slider_step_opt(nr_opt, now, false), Some(0), "RIGHT at max default 100% stays at 100%");
+        let expected_desc = ["75%", "50%", "35%", "25%", "15%", "15%"];
+        let mut prev_frac = 1.0;
+        for expect in expected_desc {
+            now = super::slider_step_opt(nr_opt, now, true).unwrap();
+            let (txt, frac) = cur_frac(now);
+            assert_eq!(txt, expect);
+            assert!(frac <= prev_frac);
+            prev_frac = frac;
+        }
+        assert_eq!(prev_frac, 0.0);
+        for expect in ["25%", "35%", "50%", "75%", "100%", "100%"] {
+            now = super::slider_step_opt(nr_opt, now, false).unwrap();
+            let (txt, frac) = cur_frac(now);
+            assert_eq!(txt, expect);
+            assert!(frac >= prev_frac);
+            prev_frac = frac;
+        }
+        assert_eq!(prev_frac, 1.0);
     }
 
     #[test]
@@ -5025,9 +5102,11 @@ mod memory_tests {
         let desc: Vec<String> = ["100%", "75%", "50%", "25%", "0%"].into_iter().map(str::to_owned).collect();
         assert_eq!(slider_fraction(&desc, "100%", None, dmenu::RowKind::Plain), Some(1.0));
         assert_eq!(slider_fraction(&desc, "0%", None, dmenu::RowKind::Plain), Some(0.0));
-        let nr_scale: Vec<String> = ["100%", "75%", "50%", "35%"].into_iter().map(str::to_owned).collect();
+        let nr_scale: Vec<String> = ["padrão (100%)", "15%", "25%", "35%", "50%", "75%", "100%"].into_iter().map(str::to_owned).collect();
+        assert_eq!(slider_fraction(&nr_scale, "padrão (100%)", None, dmenu::RowKind::Plain), Some(1.0));
+        assert_eq!(slider_fraction(&nr_scale, "15%", None, dmenu::RowKind::Plain), Some(0.0));
+        assert!(slider_fraction(&nr_scale, "50%", None, dmenu::RowKind::Plain).unwrap() > slider_fraction(&nr_scale, "25%", None, dmenu::RowKind::Plain).unwrap());
         assert_eq!(slider_fraction(&nr_scale, "100%", None, dmenu::RowKind::Plain), Some(1.0));
-        assert_eq!(slider_fraction(&nr_scale, "35%", None, dmenu::RowKind::Plain), Some(0.0));
         let res: Vec<String> = ["1920x1080", "2560x1440", "3840x2160", "3440x1440"].into_iter().map(str::to_owned).collect();
         assert_eq!(slider_fraction(&res, "2560x1440", None, dmenu::RowKind::Plain), None);
     }
