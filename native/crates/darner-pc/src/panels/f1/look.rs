@@ -261,7 +261,7 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
             ("look.section.presets", &["+picture_preset"]),
             (
                 "look.section.output",
-                &["resolution", "*console", "+aspect_ratio", "+supersampling", "+stretch", "+pause_bars", "+cutscene_bars", "upscaler", "upscaler_mode", "scaling_mode", "frame_rate", "reflex", "frame_warp", "frame_warp_reach", "+adapter"],
+                &["resolution", "+aspect_ratio", "+supersampling", "+stretch", "+pause_bars", "+cutscene_bars", "upscaler", "upscaler_mode", "scaling_mode", "frame_rate", "reflex", "frame_warp", "frame_warp_reach", "+adapter"],
             ),
             ("look.section.upscaler", &["+dlss_preset", "upscaler_sharpening", "+sharpener"]),
             ("look.section.detail", &["+mip_bias", "+aniso", "taa", "draw_distance"]),
@@ -470,7 +470,7 @@ const FULLSCREEN_LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
     (
         "look.tab.picture",
         &[
-            ("look.section.presets", &["+picture_preset", "*console"]),
+            ("look.section.presets", &["+picture_preset"]),
             (
                 "look.section.upscaler",
                 &[
@@ -3550,13 +3550,17 @@ fn view(s: &State) -> View {
                     let fixed = super::extra::fixed(i);
                     let values: Vec<String> = o.values.iter().map(|v| super::picture::value_name(o.key, v.0, v.1)).collect();
                     let off_on = o.values.len() == 2 && o.values.iter().all(|v| v.1.starts_with("menu.choice.o"));
+                    let pending = super::picture::is_preset(i)
+                        && !menu::console_fixed()
+                        && menu::series_s(s) != (crate::panels::f1::base::console::current() == crate::panels::f1::base::console::Console::SeriesS);
+                    pending_any |= pending;
                     Line::Row {
                         label: t(&format!("look.start.{}.label", o.key)).to_owned(),
                         value: if o.key == "sensitivity" { format!("{:.2}", mouse::look_sensitivity()) } else { values[at].clone() },
                         control: if off_on { Control::Switch(o.values[at].0 == "1") } else { Control::Choice },
                         values,
                         dim: fixed || waiting(s, i).is_some(),
-                        pending: false,
+                        pending,
                     }
                 }
                 Item::See => Line::Row {
@@ -3887,6 +3891,16 @@ fn view(s: &State) -> View {
             }
             if o.key == "pause_entries" && crate::panels::f1::base::achievements::pause::changed_by_another() {
                 notes.insert(0, t("look.start.pause_entries.changed").to_owned());
+            }
+            if super::picture::is_preset(i) {
+                let chosen = menu::series_s(s);
+                let running = crate::panels::f1::base::console::current() == crate::panels::f1::base::console::Console::SeriesS;
+                if menu::console_fixed() {
+                    notes.push(t("look.console.cli").to_owned());
+                } else if chosen != running {
+                    notes.push(t("look.console.next").to_owned());
+                }
+                notes.push(format!("\t{}", crate::panels::f1::base::core::i18n::format("menu.status.this_run", &[&console_name(running)])));
             }
             if let Some(note) = waiting(s, i) {
                 notes = vec![t(note).to_owned()];
@@ -4301,6 +4315,9 @@ fn waiting_card(s: &State, tabs: &[Tab], chinese: bool) -> Option<dmenu::Waiting
             Item::Heap => {
                 let read = super::extra::heap();
                 super::extra::asked().is_some_and(|a| Some(Some(a)) != read)
+            }
+            Item::Start(i) if super::picture::is_preset(i) => {
+                !menu::console_fixed() && menu::series_s(s) != (crate::panels::f1::base::console::current() == crate::panels::f1::base::console::Console::SeriesS)
             }
             Item::Console => {
                 !menu::console_fixed() && menu::series_s(s) != (crate::panels::f1::base::console::current() == crate::panels::f1::base::console::Console::SeriesS)
@@ -4767,7 +4784,7 @@ mod memory_tests {
             .iter()
             .flat_map(|(_, secs)| secs.iter().flat_map(|(_, keys)| keys.iter().copied()))
             .collect();
-        for required in ["*import_save", "*export_save", "*add_player", "*switch_player", "+picture_preset", "*console", "*neural_enabled", "frame_generation", "+ray_reconstruction", "+rr_raw", "+ray_tracing", "resolution", "+aspect_ratio"] {
+        for required in ["*import_save", "*export_save", "*add_player", "*switch_player", "+picture_preset", "*neural_enabled", "frame_generation", "+ray_reconstruction", "+rr_raw", "+ray_tracing", "resolution", "+aspect_ratio"] {
             assert!(all_keys.contains(&required), "missing {required} in FULLSCREEN_LAYOUT");
         }
         let picture_keys: Vec<&str> = FULLSCREEN_LAYOUT
@@ -4775,8 +4792,14 @@ mod memory_tests {
             .find(|(name, _)| *name == "look.tab.picture")
             .map(|(_, secs)| secs.iter().flat_map(|(_, keys)| keys.iter().copied()).collect())
             .unwrap_or_default();
-        assert!(picture_keys.contains(&"*console"), "*console must live in Graphics tab");
         assert!(picture_keys.contains(&"+picture_preset"), "+picture_preset must live in Graphics tab");
+        assert!(!all_keys.contains(&"*console"), "unified Console/Quality preset must not duplicate *console in FULLSCREEN_LAYOUT");
+        let overlay_keys: Vec<&str> = super::LAYOUT
+            .iter()
+            .flat_map(|(_, secs)| secs.iter().flat_map(|(_, keys)| keys.iter().copied()))
+            .collect();
+        assert!(overlay_keys.contains(&"+picture_preset"));
+        assert!(!overlay_keys.contains(&"*console"), "unified Console/Quality preset must not duplicate *console in overlay LAYOUT");
         assert!(!all_keys.contains(&"*homestead"));
         assert_eq!(tools_item("*import_save"), Some(Item::ImportSave));
         let tab_names: Vec<&str> = FULLSCREEN_LAYOUT.iter().map(|(name, _)| *name).collect();
@@ -4795,7 +4818,7 @@ mod memory_tests {
     }
 
     #[test]
-    fn fullscreen_view_surfaces_console_and_ps5_presets_under_graphics() {
+    fn fullscreen_view_surfaces_unified_console_and_ps5_presets_under_graphics() {
         let mut s = super::super::State {
             file: super::super::file::File::parse(""),
             path: std::path::PathBuf::from("settings.ini"),
@@ -4817,11 +4840,12 @@ mod memory_tests {
                 _ => None,
             })
             .collect();
-        let preset_values = rows
+        let preset_rows: Vec<_> = rows
             .iter()
-            .find(|(_, vals)| vals.iter().any(|v| v == "PlayStation 5 Pro"))
-            .map(|(_, vals)| *vals)
-            .expect("PS5 / PS5 Pro preset row visible in Graphics tab");
+            .filter(|(_, vals)| vals.iter().any(|v| v == "Xbox Series S"))
+            .collect();
+        assert_eq!(preset_rows.len(), 1, "only one unified Console / Quality selector should exist");
+        let preset_values = preset_rows[0].1;
         assert!(preset_values.iter().any(|v| v == "PlayStation 5"));
         assert!(preset_values.iter().any(|v| v == "PlayStation 5 Pro"));
         assert!(preset_values.iter().any(|v| v == "Xbox Series S"));

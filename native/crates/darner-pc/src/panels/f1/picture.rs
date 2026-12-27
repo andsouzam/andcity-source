@@ -1,9 +1,11 @@
-//! Darner's F1 Picture and Console Quality Presets (`super::extra::STARTS`),
+//! Unified Console & Quality Presets (`super::extra::STARTS`),
 //! including the larp-more-better console profiles (`Series S`, `Series X`, `PS5`, `PS5 Pro`).
 //!
-//! PRESETS: left and right cycle presets, Enter applies the selected profile across console
-//! target, resolution, upscaler/RT settings, anisotropic filtering, and the engine's
-//! Untested graphics quality fields. Any subsequent manual change returns the badge to Custom.
+//! PRESETS: left and right cycle presets, Enter applies the selected profile across base
+//! console target (`series-s` / `series-x`), upscaler/RT settings, anisotropic filtering,
+//! and the engine's Untested graphics quality fields. Display resolution, aspect ratio, and
+//! window/fullscreen mode remain strictly independent of quality presets. Any subsequent
+//! manual quality change returns the badge to Custom.
 
 use std::sync::Mutex;
 
@@ -254,7 +256,6 @@ const PRESETS: &[(&str, Preset)] = &[
         "series_s",
         Preset {
             series_s: true,
-            resolution: "1920x1080",
             upscaler: "dlss",
             upscaler_mode: "balanced",
             reflex: "on",
@@ -269,7 +270,6 @@ const PRESETS: &[(&str, Preset)] = &[
         "series_x",
         Preset {
             series_s: false,
-            resolution: "2560x1440",
             upscaler: "dlss",
             upscaler_mode: "quality",
             reflex: "boost",
@@ -284,7 +284,6 @@ const PRESETS: &[(&str, Preset)] = &[
         "ps5",
         Preset {
             series_s: false,
-            resolution: "2560x1440",
             upscaler: "dlss",
             upscaler_mode: "quality",
             reflex: "boost",
@@ -299,7 +298,6 @@ const PRESETS: &[(&str, Preset)] = &[
         "ps5_pro",
         Preset {
             series_s: false,
-            resolution: "default",
             upscaler: "dlss",
             upscaler_mode: "balanced",
             reflex: "boost",
@@ -312,11 +310,11 @@ const PRESETS: &[(&str, Preset)] = &[
     ),
 ];
 
-/// Console graphics preset definition mapped onto engine and launcher settings.
+/// Console graphics preset definition mapped onto engine and launcher settings,
+/// keeping user display resolution and screen mode independent.
 #[derive(Clone, Copy, Debug)]
 struct Preset {
     series_s: bool,
-    resolution: &'static str,
     upscaler: &'static str,
     upscaler_mode: &'static str,
     reflex: &'static str,
@@ -339,10 +337,9 @@ enum Set {
 }
 
 impl Preset {
-    fn core_sets(&self) -> [Set; 9] {
+    fn core_sets(&self) -> [Set; 8] {
         [
             Set::Console(self.series_s),
-            Set::Opt("resolution", self.resolution),
             Set::Opt("upscaler", self.upscaler),
             Set::Opt("upscaler_mode", self.upscaler_mode),
             Set::Opt("reflex", self.reflex),
@@ -514,6 +511,7 @@ mod tests {
                 match set {
                     Set::Console(_) => {}
                     Set::Opt(key, val) => {
+                        assert_ne!(key, "resolution", "preset {name} must not alter display resolution");
                         let def = SETTINGS
                             .iter()
                             .find(|d| d.key == key)
@@ -532,5 +530,48 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn resolution_and_display_mode_remain_independent_from_console_presets() {
+        let at = std::env::temp_dir().join(format!("larp-preset-indep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&at);
+        std::fs::create_dir_all(&at).unwrap();
+        let ini = at.join("settings.ini");
+
+        let mut opts: Vec<super::super::Opt> = SETTINGS
+            .iter()
+            .map(|def| {
+                let wanted = match def.key {
+                    "resolution" => super::super::parse(def, "2560x1080").flatten(),
+                    _ => None,
+                };
+                super::super::Opt { def, wanted, running: wanted, title: None, env: None, ready: true }
+            })
+            .collect();
+        let mut s = State {
+            file: super::super::file::File::parse("resolution = 2560x1080\n"),
+            path: ini.clone(),
+            opts,
+            menu: super::super::menu::Menu::default(),
+            live: true,
+        };
+        let preset_idx = extra::start("picture_preset").unwrap();
+        let ps5_idx = STARTS[preset_idx].values.iter().position(|(v, _)| *v == "ps5").unwrap();
+        let ps5_pro_idx = STARTS[preset_idx].values.iter().position(|(v, _)| *v == "ps5_pro").unwrap();
+
+        apply_preset(&mut s, preset_idx, ps5_pro_idx);
+        assert_eq!(current(&s, preset_idx), ps5_pro_idx);
+
+        // Changing resolution afterwards must keep PS5 Pro active rather than reverting to Custom.
+        let res_opt = s.opts.iter().position(|o| o.def.key == "resolution").unwrap();
+        s.opts[res_opt].wanted = super::super::parse(s.opts[res_opt].def, "3440x1440").flatten();
+        assert_eq!(current(&s, preset_idx), ps5_pro_idx);
+
+        apply_preset(&mut s, preset_idx, ps5_idx);
+        assert_eq!(current(&s, preset_idx), ps5_idx);
+        // Resolution stays untouched when switching presets.
+        assert_eq!(s.opts[res_opt].wanted, super::super::parse(s.opts[res_opt].def, "3440x1440").flatten());
+        let _ = std::fs::remove_dir_all(&at);
     }
 }
