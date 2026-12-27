@@ -5012,6 +5012,8 @@ mod memory_tests {
         assert!(adv_labels.iter().any(|l| l.contains("Distant RT shadows")));
         assert!(adv_labels.iter().any(|l| l.contains("Lighting quality")));
         assert!(adv_labels.iter().any(|l| l.contains("Texture quality")));
+        let nr_row = rows.iter().find(|(_, vals)| vals.iter().any(|v| v == "100%") && vals.iter().any(|v| v == "35%"));
+        assert!(nr_row.is_some(), "fullscreen graphics tab should offer 35% for neural_rendering_scale");
     }
 
     #[test]
@@ -5023,6 +5025,9 @@ mod memory_tests {
         let desc: Vec<String> = ["100%", "75%", "50%", "25%", "0%"].into_iter().map(str::to_owned).collect();
         assert_eq!(slider_fraction(&desc, "100%", None, dmenu::RowKind::Plain), Some(1.0));
         assert_eq!(slider_fraction(&desc, "0%", None, dmenu::RowKind::Plain), Some(0.0));
+        let nr_scale: Vec<String> = ["100%", "75%", "50%", "35%"].into_iter().map(str::to_owned).collect();
+        assert_eq!(slider_fraction(&nr_scale, "100%", None, dmenu::RowKind::Plain), Some(1.0));
+        assert_eq!(slider_fraction(&nr_scale, "35%", None, dmenu::RowKind::Plain), Some(0.0));
         let res: Vec<String> = ["1920x1080", "2560x1440", "3840x2160", "3440x1440"].into_iter().map(str::to_owned).collect();
         assert_eq!(slider_fraction(&res, "2560x1440", None, dmenu::RowKind::Plain), None);
     }
