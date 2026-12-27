@@ -615,6 +615,15 @@ fn trainer_cards() -> usize {
     if super::trainer::page().is_none() { super::trainer::BOUND + 1 } else { 0 }
 }
 
+/// How many leading Trainer items currently render as a 3-column card grid (never in fullscreen).
+fn trainer_cards_for(s: &State, tab_name: &str) -> usize {
+    if !s.menu.look.fullscreen && tab_name == TRAINER {
+        trainer_cards()
+    } else {
+        0
+    }
+}
+
 fn fill_pad_bindings(tabs: &mut [Tab]) {
     for section in tabs.iter_mut().flat_map(|t| t.sections.iter_mut()).filter(|s| s.title == PAD_BINDINGS) {
         section.items = std::iter::once(Item::PadFind).chain((0..bindings::BUTTONS.len()).map(Item::PadBind)).collect();
@@ -1971,8 +1980,13 @@ fn open_menu(s: &mut State, spot: BarSpot) {
 fn pick(s: &mut State, entry: Option<Entry>, armed: bool) {
     match entry {
         Some(Entry::Profile { playing: true, .. }) => s.menu.look.open = None,
-        // Another profile: a restart with it.
-        Some(Entry::Profile { name, .. }) => super::tools::switch_player(s, Some(&name)),
+        // Another profile: switches live before gameplay or restarts mid-game.
+        Some(Entry::Profile { name, .. }) => {
+            super::tools::switch_player(s, Some(&name));
+            if !super::tools::switch_armed() {
+                s.menu.look.open = None;
+            }
+        }
         Some(Entry::Run(item)) => {
             if !matches!(item, Item::Restart(_)) || armed {
                 s.menu.look.open = None;
@@ -2891,13 +2905,8 @@ pub(super) fn act_on(s: &mut State, act: u32) {
         }
         return;
     }
-    // Trainer cards are three a line: the arrows move between them, and Enter (A, Cross)
-    // takes one, whose value left and right then change until Enter or back lets it go.
-    let cards = if tabs[tab].name == TRAINER {
-        trainer_cards()
-    } else {
-        0
-    };
+    // Trainer cards are three a line in overlay mode; in fullscreen Menu AndCity every tab is a vertical list.
+    let cards = trainer_cards_for(s, tabs[tab].name);
     // Back on an Online page or a trainer section's: to the page it was opened from.
     if act & BACK != 0 && page_up(s, tab, tabs[tab].name) {
         return;
@@ -3043,6 +3052,7 @@ pub(super) fn act_on(s: &mut State, act: u32) {
                     }
                     super::trainer::set_page(Some(k));
                     s.menu.look.row[tab] = 0;
+                    s.menu.look.top = None;
                 }
             }
             // Left and right pick a vehicle, Enter spawns it.
@@ -3057,7 +3067,7 @@ pub(super) fn act_on(s: &mut State, act: u32) {
                 }
             }
             Some(Item::TrainerTempt) => {
-                if act & RESET == 0 {
+                if act & CONFIRM != 0 {
                     s.menu.look.ask_tempt = true;
                 }
             }
@@ -4210,9 +4220,9 @@ fn view(s: &State) -> View {
         }
         tags[line] = row;
     }
-    // Only the trainer uses a card grid.
-    let quick = if tabs[tab].name == TRAINER && s.menu.look.search.is_none() {
-        trainer_cards()
+    // Only the overlay trainer uses a 3-column card grid.
+    let quick = if s.menu.look.search.is_none() {
+        trainer_cards_for(s, tabs[tab].name)
     } else {
         0
     };
@@ -5013,5 +5023,55 @@ mod memory_tests {
         assert_eq!(slider_fraction(&desc, "0%", None, dmenu::RowKind::Plain), Some(0.0));
         let res: Vec<String> = ["1920x1080", "2560x1440", "3840x2160", "3440x1440"].into_iter().map(str::to_owned).collect();
         assert_eq!(slider_fraction(&res, "2560x1440", None, dmenu::RowKind::Plain), None);
+    }
+
+    #[test]
+    fn fullscreen_trainer_navigates_as_vertical_list() {
+        let _guard = super::super::trainer::test_page_lock();
+        super::super::trainer::set_page(None);
+        let mut s = super::super::State {
+            file: super::super::file::File::parse(""),
+            path: std::path::PathBuf::from("settings.ini"),
+            opts: super::super::SETTINGS
+                .iter()
+                .map(|def| super::super::Opt { def, wanted: None, running: None, title: None, env: None, ready: true })
+                .collect(),
+            menu: super::super::menu::Menu::default(),
+            live: true,
+        };
+        s.menu.look.fullscreen = true;
+        let tabs = super::tabs(&s);
+        let trainer_tab = tabs.iter().position(|t| t.name == super::TRAINER).expect("trainer tab in fullscreen");
+        s.menu.look.tab = trainer_tab;
+        s.menu.look.row.resize(tabs.len(), 0);
+        s.menu.look.row[trainer_tab] = 0;
+
+        let v = super::view(&s);
+        assert_eq!(v.quick, 0, "fullscreen trainer must not expose 3-column card grid");
+
+        // Down moves sequentially (0 -> 1), not by card row (+3).
+        super::act_on(&mut s, super::DOWN);
+        assert_eq!(s.menu.look.row[trainer_tab], 1);
+
+        // Right on a TrainerFold does not shift focus sideways.
+        super::act_on(&mut s, super::RIGHT);
+        assert_eq!(s.menu.look.row[trainer_tab], 1);
+
+        // Right/Left on TrainerTempt (last row) must not open confirmation prompt.
+        let list = super::rows(&tabs[trainer_tab]);
+        let tempt_idx = list.len() - 1;
+        assert!(matches!(list.get(tempt_idx), Some(Item::TrainerTempt)));
+        s.menu.look.row[trainer_tab] = tempt_idx;
+        super::act_on(&mut s, super::RIGHT);
+        assert!(!s.menu.look.ask_tempt);
+
+        // Confirm on first section opens its subpage, and Back returns cleanly to root.
+        s.menu.look.row[trainer_tab] = 0;
+        super::act_on(&mut s, super::CONFIRM);
+        assert_eq!(super::super::trainer::page(), Some(0));
+        assert_eq!(s.menu.look.row[trainer_tab], 0);
+        super::act_on(&mut s, super::BACK);
+        assert_eq!(super::super::trainer::page(), None);
+        super::super::trainer::set_page(None);
     }
 }

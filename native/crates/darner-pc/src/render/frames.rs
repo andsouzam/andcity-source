@@ -117,12 +117,12 @@ pub(super) fn ends(draws: u64) {
 }
 
 /// How many the window has shown.
-pub(super) fn so_far() -> u64 {
+pub(crate) fn so_far() -> u64 {
     SHOWN.all.load(Relaxed)
 }
 
 /// Sleeps until it has shown more than `shown`, for `time` at the most; how many then (none: no more than that).
-pub(super) fn next(shown: u64, time: Duration) -> Option<u64> {
+pub(crate) fn next(shown: u64, time: Duration) -> Option<u64> {
     let until = Instant::now() + time;
     loop {
         let now = so_far();

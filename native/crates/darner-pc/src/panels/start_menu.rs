@@ -128,6 +128,11 @@ pub(crate) fn is_open() -> bool {
     OPEN.load(Relaxed)
 }
 
+/// Whether the user has launched past the initial screen (`Continuar` / `Iniciar Game`).
+pub(crate) fn has_launched() -> bool {
+    LAUNCHED.load(Acquire) || CLOSING.load(Acquire)
+}
+
 /// Synchronizes `OPEN` with child screens (F1/map/awards pause `start_menu`).
 pub(crate) fn sync_visibility(f1_or_child_open: bool) -> bool {
     finish_closing_if_due();

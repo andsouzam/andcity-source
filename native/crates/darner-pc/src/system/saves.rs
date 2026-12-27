@@ -791,6 +791,10 @@ unsafe fn lay_out(parts: &Parts, out: *mut u8, size: usize) -> Result<u32, HRESU
     Ok(parts.len() as u32)
 }
 
+fn should_mark_campaign_read(slot_name: &str, post_boot: bool) -> bool {
+    post_boot && is_campaign_slot(slot_name)
+}
+
 /// # Safety
 /// As for [`wanted`].
 unsafe fn read_now(slot: *const Slot, names: *const *const c_char, count: u32) -> Result<Parts, HRESULT> {
@@ -799,8 +803,11 @@ unsafe fn read_now(slot: *const Slot, names: *const *const c_char, count: u32) -
     let root = ensure_save_root(&slot.configuration);
     let _turn = turn();
     let parts = read(&root, &slot.name, names)?;
-    if is_campaign_slot(&slot.name) {
-        CAMPAIGN_ACTIVE.store(true, Ordering::Release);
+    let post_boot = crate::render::frames::world_drawn()
+        || crate::panels::start_menu::has_launched()
+        || darner_input::answering_start_screen();
+    if should_mark_campaign_read(&slot.name, post_boot) && !CAMPAIGN_ACTIVE.swap(true, Ordering::AcqRel) {
+        tracing::info!("saves: campaign active after read of {}", slot.name);
     }
     Ok(parts)
 }
@@ -876,8 +883,8 @@ pub(super) extern "system" fn write_async(update: *const Arc<Update>, block: *mu
     };
     call.take();
     let (asked, ticket) = (Instant::now(), ticket());
-    if is_campaign_slot(&update.name) {
-        CAMPAIGN_ACTIVE.store(true, Ordering::Release);
+    if is_campaign_slot(&update.name) && !CAMPAIGN_ACTIVE.swap(true, Ordering::AcqRel) {
+        tracing::info!("saves: campaign active after write of {}", update.name);
     }
     let root = ensure_save_root(&update.configuration);
     tasks::on_the_pool(Box::new(move || {
@@ -1329,7 +1336,7 @@ mod tests {
         let settings_name = c_string("SettingsProfileSettings");
         let mut s_slot_ptr = 0usize;
         assert_eq!(slot(store, settings_name.as_ptr(), &mut s_slot_ptr), S_OK);
-        let s_slot = s_slot_ptr as *const Slot;
+        let _s_slot = s_slot_ptr as *const Slot;
         assert!(!campaign_active(), "open_async alone must not mark campaign saves active");
 
         let p2_root = p2.0.join("saves").join(format!("{:016X}", user::ID)).join("default");
@@ -1352,19 +1359,32 @@ mod tests {
         assert_eq!(each_slot(store, (&mut found as *mut Vec<String>).cast(), Some(collect_names)), S_OK);
         assert_eq!(found, vec!["Player_Slot2".to_owned()]);
 
-        // Reading or writing a campaign slot marks campaign saves active.
+        // Pre-launch boot reads (while the native start menu has not launched yet) do NOT lock out live switching.
         let camp_name = c_string("Player_Slot2");
         let mut c_slot_ptr = 0usize;
         assert_eq!(slot(store, camp_name.as_ptr(), &mut c_slot_ptr), S_OK);
         let c_slot = c_slot_ptr as *const Slot;
         let read_block = block(std::ptr::null(), std::ptr::null_mut(), None);
         assert_eq!(read_async(c_slot, std::ptr::null(), 0, read_block), S_OK);
-        assert!(campaign_active(), "reading a campaign save slot must mark campaign saves active");
+        assert!(!campaign_active(), "boot-time slot peek before start menu launch must keep live switch open");
+
+        // Post-launch campaign reads or campaign writes mark campaign saves active.
+        assert!(!should_mark_campaign_read("SettingsProfileSettings", true));
+        assert!(!should_mark_campaign_read("Player_Slot2", false));
+        assert!(should_mark_campaign_read("Player_Slot2", true));
+
+        let mut upd_ptr = 0usize;
+        assert_eq!(update(c_slot, std::ptr::null(), &mut upd_ptr), S_OK);
+        let upd = upd_ptr as *mut Arc<Update>;
+        let write_block = block(std::ptr::null(), std::ptr::null_mut(), None);
+        assert_eq!(write_async(upd, write_block), S_OK);
+        close_update(upd);
+        assert!(campaign_active(), "writing a campaign save slot must mark campaign saves active");
 
         close_slot(s_slot_ptr as *mut Slot);
         close_slot(c_slot_ptr as *mut Slot);
         close_store(store_ptr as *mut Store);
-        for b in [open_block, read_block] {
+        for b in [open_block, read_block, write_block] {
             let _ = tasks::status(b, true);
         }
     }

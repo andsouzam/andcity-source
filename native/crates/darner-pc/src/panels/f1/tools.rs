@@ -539,11 +539,15 @@ pub(super) fn add_player(s: &mut State) {
     }
 }
 
-/// SWITCH PROFILE was pressed once: the next press restarts.
+/// SWITCH PROFILE was pressed once (when mid-game restart is needed): the next press restarts.
 static SWITCH_ARMED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// SWITCH PROFILE: starts the game again as the profile of this name, or as the next one (two presses, as the
-/// restart: progress since the last game save is lost).
+pub(super) fn switch_armed() -> bool {
+    SWITCH_ARMED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// SWITCH PROFILE: switches instantaneously in-process before gameplay/saves load, or starts
+/// the game again with the chosen profile (two presses when mid-game progress would be lost).
 pub(super) fn switch_player(s: &mut State, name: Option<&str>) {
     use std::sync::atomic::Ordering;
     let all = crate::player::all_profiles();
@@ -554,6 +558,20 @@ pub(super) fn switch_player(s: &mut State, name: Option<&str>) {
         say(s, t("look.switch_player.one"));
         return;
     };
+    match crate::player::try_switch_profile_in_process(&next.id) {
+        Ok(true) => {
+            SWITCH_ARMED.store(false, Ordering::Relaxed);
+            say(s, t("look.switch_player.live").replace("{name}", &next.name));
+            return;
+        }
+        Ok(false) => {}
+        Err(e) => {
+            SWITCH_ARMED.store(false, Ordering::Relaxed);
+            tracing::warn!("profile: live switch check failed for {}: {e}", next.name);
+            say(s, t("look.switch_player.failed"));
+            return;
+        }
+    }
     if !SWITCH_ARMED.swap(true, Ordering::Relaxed) {
         let who = crate::panels::f1::base::profiles::active().map(|p| p.name).unwrap_or_default();
         say(s, t("look.switch_player.again").replace("{name}", &who));

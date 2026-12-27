@@ -16,7 +16,7 @@ mod notice;
 mod overlay;
 mod page;
 mod paint;
-mod start_menu;
+pub(crate) mod start_menu;
 pub(crate) mod waiting;
 
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering::*};
@@ -189,9 +189,13 @@ pub(crate) fn take_open_import() -> bool {
 pub(crate) fn show_restart_curtain(profile_name: Option<&str>) {
     *RESTART_CURTAIN.lock().unwrap_or_else(PoisonError::into_inner) = Some(profile_name.unwrap_or_default().to_owned());
     if there_are_any() {
+        #[cfg(not(test))]
+        let before = crate::render::frames::so_far();
         tell(Event::Changed);
         #[cfg(not(test))]
-        std::thread::sleep(Duration::from_millis(160));
+        if crate::render::frames::next(before, Duration::from_millis(200)).is_none() {
+            std::thread::sleep(Duration::from_millis(160));
+        }
     }
 }
 

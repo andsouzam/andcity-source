@@ -442,10 +442,24 @@ fn draw_footer_actions(c: &mut Canvas, v: &MenuView, pt: bool, right_edge: f32, 
     } else {
         ("ESC", "ENTER", "R", "Y")
     };
+    let is_trainer = v
+        .tabs
+        .get(v.tab)
+        .is_some_and(|tab| tab == crate::panels::f1::base::core::i18n::text("look.tab.trainer"));
     let (l_back, l_sel, l_def, l_all) = if pt {
-        ("VOLTAR", "SELECIONAR", "RESTAURAR PADRÃO", "RESTAURAR TODAS")
+        (
+            "VOLTAR",
+            "SELECIONAR",
+            "RESTAURAR PADRÃO",
+            if is_trainer { "DEFINIR ATALHO" } else { "RESTAURAR TODAS" },
+        )
     } else {
-        ("BACK", "SELECT", "RESET DEFAULT", "RESET ALL")
+        (
+            "BACK",
+            "SELECT",
+            "RESET DEFAULT",
+            if is_trainer { "SET HOTKEY" } else { "RESET ALL" },
+        )
     };
     let rects = vice_theme::draw_footer_prompts(
         c,

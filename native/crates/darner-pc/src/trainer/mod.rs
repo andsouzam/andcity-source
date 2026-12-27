@@ -347,10 +347,26 @@ pub const WEATHERS: [u32; 13] = [
 ];
 /// How many of [`WEATHERS`] are stepped through.
 const WEATHER_STEPS: usize = WEATHERS.len();
-/// What the weather rows and the note after a step call each of the [`WEATHERS`].
-const WEATHER_NAMES: [&str; WEATHER_STEPS] = [
-    "the game's own", "Sunny", "Clouds", "Light overcast", "Overcast", "Misty", "Fog", "Haze", "Rain", "Heavy rain", "Thunderstorm", "Hurricane", "Sandstorm",
+/// Locale keys matching each of [`WEATHERS`] in [`last_text`] and the Weather row.
+const WEATHER_KEYS: [&str; WEATHER_STEPS] = [
+    "trainer.val.game_own",
+    "trainer.weather_val.sunny",
+    "trainer.weather_val.clouds",
+    "trainer.weather_val.light_overcast",
+    "trainer.weather_val.overcast",
+    "trainer.weather_val.misty",
+    "trainer.weather_val.fog",
+    "trainer.weather_val.haze",
+    "trainer.weather_val.rain",
+    "trainer.weather_val.heavy_rain",
+    "trainer.weather_val.thunderstorm",
+    "trainer.weather_val.hurricane",
+    "trainer.weather_val.sandstorm",
 ];
+
+fn weather_name(w: usize) -> &'static str {
+    darner_core::i18n::text(WEATHER_KEYS[w % WEATHER_STEPS])
+}
 /// The Weather row's list (indices into [`WEATHERS`]): the title's own, then fair weather to
 /// storms.
 const WEATHER_GROUPS: [&[usize]; 1] = [&[0, 1, 2, 3, 4, 7, 5, 6, 8, 9, 10, 11, 12]];
@@ -621,7 +637,7 @@ pub fn last() -> String {
 /// weather it picked, `weather` (an index into [`WEATHERS`]).
 pub fn last_text(last: &str, weather: usize) -> String {
     if last == "trainer.done.weather" {
-        darner_core::i18n::format(last, &[&WEATHER_NAMES[weather % WEATHER_STEPS]])
+        darner_core::i18n::format(last, &[&weather_name(weather % WEATHER_STEPS)])
     } else if last == "trainer.done.rain" {
         darner_core::i18n::format(last, &[&rain_name(RAIN_STRENGTH.load(Ordering::Relaxed))])
     } else if let Some(row) = ROWS.iter().find(|r| r.done == last) {
@@ -854,22 +870,29 @@ struct Row {
 static WIND_PICK: AtomicUsize = AtomicUsize::new(0);
 static CYCLE_PICK: AtomicUsize = AtomicUsize::new(0);
 
-/// The criminal profile rows' picks: 0 the title's own, else 1 + the level ([`PROFILE_NAMES`]).
+/// The criminal profile rows' picks: 0 the title's own, else 1 + the level ([`PROFILE_KEYS`]).
 static PROFILE_PICKS: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
-const PROFILE_NAMES: [&str; 4] = ["Psycho", "Violent", "Hardened", "Professional"];
+const PROFILE_KEYS: [&str; 4] = [
+    "trainer.profile_val.psycho",
+    "trainer.profile_val.violent",
+    "trainer.profile_val.hardened",
+    "trainer.profile_val.professional",
+];
 
 fn profile_name(s: usize) -> String {
-    s.checked_sub(1).and_then(|i| PROFILE_NAMES.get(i)).map_or_else(|| "the game's own".to_owned(), |n| (*n).to_owned())
+    s.checked_sub(1)
+        .and_then(|i| PROFILE_KEYS.get(i))
+        .map_or_else(|| darner_core::i18n::text("trainer.val.game_own").to_owned(), |&k| darner_core::i18n::text(k).to_owned())
 }
 
 /// The profile picked on Jason's (`who` 0) or Lucia's (1) row: 0 the title's own, else 1 + the level.
 pub(crate) fn profile_pick(who: usize) -> usize {
-    PROFILE_PICKS[who].load(Ordering::Relaxed) % (PROFILE_NAMES.len() + 1)
+    PROFILE_PICKS[who].load(Ordering::Relaxed) % (PROFILE_KEYS.len() + 1)
 }
 
 const ROWS: [Row; 7] = [
-    Row { key: "jason_profile", steps: PROFILE_NAMES.len() + 1, pick: &PROFILE_PICKS[0], name: profile_name, done: "trainer.done.profile" },
-    Row { key: "lucia_profile", steps: PROFILE_NAMES.len() + 1, pick: &PROFILE_PICKS[1], name: profile_name, done: "trainer.done.profile" },
+    Row { key: "jason_profile", steps: PROFILE_KEYS.len() + 1, pick: &PROFILE_PICKS[0], name: profile_name, done: "trainer.done.profile" },
+    Row { key: "lucia_profile", steps: PROFILE_KEYS.len() + 1, pick: &PROFILE_PICKS[1], name: profile_name, done: "trainer.done.profile" },
     Row { key: "sea_level", steps: SEA_LEVELS.len(), pick: &SEA_PICK, name: sea_name, done: "trainer.done.sea" },
     Row { key: "waves", steps: SEAS.len() + 1, pick: &WAVES_PICK, name: waves_name, done: "trainer.done.waves" },
     Row { key: "time_of_day", steps: TIMES.len() + 1, pick: &TIME_PICK, name: time_name, done: "trainer.done.time" },
@@ -904,9 +927,9 @@ const CYCLES: [u64; 6] = [0, 1, 2, 5, 10, 30];
 
 fn cycle_name(s: usize) -> String {
     match CYCLES.get(s).copied().unwrap_or(0) {
-        0 => "off".to_owned(),
-        1 => "every minute".to_owned(),
-        m => format!("every {m} minutes"),
+        0 => darner_core::i18n::text("menu.choice.off").to_owned(),
+        1 => darner_core::i18n::text("trainer.cycle.every_minute").to_owned(),
+        m => darner_core::i18n::format("trainer.cycle.every_n_minutes", &[&m]),
     }
 }
 
@@ -1013,7 +1036,7 @@ const RAIN_STEPS: usize = 11;
 
 /// What the Rain strength row calls pick `s`.
 fn rain_name(s: usize) -> String {
-    if s == 0 { "the weather's own".to_owned() } else { format!("{}%", s * 10) }
+    if s == 0 { darner_core::i18n::text("trainer.val.weather_own").to_owned() } else { format!("{}%", s * 10) }
 }
 
 /// The rain the trainer makes fall at once for rain strength `s` and weather `w` (an index
@@ -1061,7 +1084,7 @@ pub fn list_names(i: usize) -> (Vec<String>, usize) {
     let now = weather() % WEATHER_STEPS;
     let g = weather_group(i).unwrap_or(0);
     (
-        WEATHER_GROUPS[g].iter().map(|&w| WEATHER_NAMES[w].to_owned()).collect(),
+        WEATHER_GROUPS[g].iter().map(|&w| weather_name(w).to_owned()).collect(),
         WEATHER_GROUPS[g].iter().position(|&w| w == now).unwrap_or(0),
     )
 }
@@ -1129,14 +1152,25 @@ fn set_weather(t: &mut Thread, to: usize) -> &'static str {
 
 /// The sea states on the Beaufort scale, 0 to 12, the Ocean waves row's after the weather's own.
 const SEAS: [&str; 13] = [
-    "calm", "light air", "light breeze", "gentle breeze", "moderate breeze", "fresh breeze", "strong breeze",
-    "near gale", "gale", "strong gale", "storm", "violent storm", "hurricane",
+    "trainer.waves_val.0",
+    "trainer.waves_val.1",
+    "trainer.waves_val.2",
+    "trainer.waves_val.3",
+    "trainer.waves_val.4",
+    "trainer.waves_val.5",
+    "trainer.waves_val.6",
+    "trainer.waves_val.7",
+    "trainer.waves_val.8",
+    "trainer.waves_val.9",
+    "trainer.waves_val.10",
+    "trainer.waves_val.11",
+    "trainer.waves_val.12",
 ];
 
 fn waves_name(s: usize) -> String {
-    match s.checked_sub(1).and_then(|b| SEAS.get(b).map(|n| (b, n))) {
-        Some((b, name)) => format!("{b} {name}"),
-        None => "the weather's own".to_owned(),
+    match s.checked_sub(1).and_then(|b| SEAS.get(b).map(|&k| (b, k))) {
+        Some((b, key)) => format!("{b} {}", darner_core::i18n::text(key)),
+        None => darner_core::i18n::text("trainer.val.weather_own").to_owned(),
     }
 }
 
@@ -1199,12 +1233,21 @@ fn pc_clock() -> (u64, u64, u64) {
 
 /// The Time of day row's steps after the first (the game's own clock), three hours apart from
 /// midnight.
-const TIMES: [&str; 8] = ["Midnight", "Night", "Dawn", "Morning", "Noon", "Afternoon", "Evening", "Late evening"];
+const TIMES: [&str; 8] = [
+    "trainer.time_val.0",
+    "trainer.time_val.1",
+    "trainer.time_val.2",
+    "trainer.time_val.3",
+    "trainer.time_val.4",
+    "trainer.time_val.5",
+    "trainer.time_val.6",
+    "trainer.time_val.7",
+];
 
 fn time_name(s: usize) -> String {
-    match s.checked_sub(1).and_then(|i| TIMES.get(i).map(|n| (i, n))) {
-        Some((i, name)) => format!("{:02}:00 {name}", i * 3),
-        None => "the game's own".to_owned(),
+    match s.checked_sub(1).and_then(|i| TIMES.get(i).map(|&k| (i, k))) {
+        Some((i, key)) => format!("{:02}:00 {}", i * 3, darner_core::i18n::text(key)),
+        None => darner_core::i18n::text("trainer.val.game_own").to_owned(),
     }
 }
 
@@ -2703,11 +2746,11 @@ mod tests {
     #[test]
     fn the_rain_rows_are_types_that_rain() {
         const RAINED: [u32; 4] = [0x1a53_7e25, 0x4827_7893, 0x2392_c7ac, 0x0365_3f47];
-        for ((name, hash), rain) in WEATHER_NAMES.iter().zip(WEATHERS).zip(WEATHER_RAIN) {
-            let rainy = ["Rain", "Heavy rain", "Thunderstorm", "Hurricane"].contains(name);
-            assert_eq!(rain > 0.0, rainy, "{name}: rain {rain}");
+        for (w, hash, rain) in (0..WEATHER_STEPS).map(|w| (weather_name(w), WEATHERS[w], WEATHER_RAIN[w])) {
+            let rainy = ["Rain", "Heavy rain", "Thunderstorm", "Hurricane"].contains(&w);
+            assert_eq!(rain > 0.0, rainy, "{w}: rain {rain}");
             if rainy {
-                assert!(RAINED.contains(&hash), "{name} is {hash:#010x}, which did not rain");
+                assert!(RAINED.contains(&hash), "{w} is {hash:#010x}, which did not rain");
             }
         }
         for dry in ["rain", "drizzle", "thunder", "thunderstorm"] {
@@ -2736,9 +2779,9 @@ mod tests {
     /// before the script thread sets the first go two places on.
     #[test]
     fn a_weather_row_steps_through_its_list() {
-        let sunny = WEATHER_NAMES.iter().position(|&n| n == "Sunny").unwrap();
-        let clouds = WEATHER_NAMES.iter().position(|&n| n == "Clouds").unwrap();
-        let sandstorm = WEATHER_NAMES.iter().position(|&n| n == "Sandstorm").unwrap();
+        let sunny = (0..WEATHER_STEPS).position(|w| weather_name(w) == "Sunny").unwrap();
+        let clouds = (0..WEATHER_STEPS).position(|w| weather_name(w) == "Clouds").unwrap();
+        let sandstorm = (0..WEATHER_STEPS).position(|w| weather_name(w) == "Sandstorm").unwrap();
         assert_eq!(step_group(0, 0, false), sunny);
         assert_eq!(step_group(0, sunny, false), clouds);
         assert_eq!(step_group(0, 0, true), sandstorm);
@@ -2821,8 +2864,8 @@ mod tests {
         assert_eq!(names.len(), RAIN_STEPS);
         assert_eq!((names[0].as_str(), names[1].as_str(), names[10].as_str()), ("the weather's own", "10%", "100%"));
         assert!(is_list(idx("weather_rain")));
-        let rain = WEATHER_NAMES.iter().position(|&n| n == "Rain").unwrap();
-        let sunny = WEATHER_NAMES.iter().position(|&n| n == "Sunny").unwrap();
+        let rain = (0..WEATHER_STEPS).position(|w| weather_name(w) == "Rain").unwrap();
+        let sunny = (0..WEATHER_STEPS).position(|w| weather_name(w) == "Sunny").unwrap();
         assert_eq!(rain_amount(0, 0), None);
         assert_eq!(rain_amount(0, sunny), None);
         assert_eq!(rain_amount(0, rain), Some(0.5));

@@ -84,18 +84,23 @@ pub fn switch_profile(id: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Switches to `id` instantaneously in-process before campaign saves mount (returning `Ok(true)`),
-/// showing a fullscreen transition canvas and restarting only if gameplay/saves have already loaded.
-pub fn switch_profile_live(id: &str) -> Result<bool, String> {
+/// Switches to `id` instantaneously in-process before campaign saves/world are active (`Ok(true)`).
+/// Returns `Ok(false)` without restarting when campaign saves or the world are already loaded.
+pub fn try_switch_profile_in_process(id: &str) -> Result<bool, String> {
     let all = all_profiles();
     let target = all.iter().find(|p| p.id == id).cloned().ok_or_else(|| format!("there is no profile {id}"))?;
-    let data = shared().map_err(|e| e.to_string())?;
-    let _ = profiles::remember(data, &target.id);
     if system::campaign_save_active() || crate::render::frames::world_drawn() {
-        crate::panels::show_restart_curtain(Some(&target.name));
-        system::again(vec![(PROFILE, target.id)], Vec::new());
+        tracing::info!(
+            "profile: in-process switch deferred to restart for {} ({}) (campaign_active={}, world_drawn={})",
+            target.name,
+            target.id,
+            system::campaign_save_active(),
+            crate::render::frames::world_drawn()
+        );
         return Ok(false);
     }
+    let data = shared().map_err(|e| e.to_string())?;
+    let _ = profiles::remember(data, &target.id);
     let own = profiles::folder(data, &target.id);
     system::set_profile_dirs(&own)?;
     profiles::set_active(data, target.clone());
@@ -104,6 +109,16 @@ pub fn switch_profile_live(id: &str) -> Result<bool, String> {
     }
     tracing::info!("profile: switched live in-process to {} ({})", target.name, target.id);
     Ok(true)
+}
+
+/// Switches to `id` instantaneously in-process before campaign saves mount (returning `Ok(true)`),
+/// showing a fullscreen transition canvas and restarting only if gameplay/saves have already loaded.
+pub fn switch_profile_live(id: &str) -> Result<bool, String> {
+    if try_switch_profile_in_process(id)? {
+        return Ok(true);
+    }
+    switch_profile(id)?;
+    Ok(false)
 }
 
 fn shared() -> std::io::Result<&'static Path> {
@@ -258,6 +273,13 @@ mod tests {
         assert_eq!(system::active_saves(), own_p2.join("saves"));
         assert_eq!(system::active_storage(), own_p2.join("storage"));
         assert!(own_p2.join("temp").is_dir());
+
+        // Switching live in-process via SHARED + set_profile_dirs succeeds without restart before campaign launch.
+        let _ = SHARED.set(at.clone());
+        if SHARED.get() == Some(&at) {
+            assert_eq!(try_switch_profile_in_process(&p2.id), Ok(true));
+        }
+
         drop(_reset);
         std::fs::remove_dir_all(&at).unwrap();
     }

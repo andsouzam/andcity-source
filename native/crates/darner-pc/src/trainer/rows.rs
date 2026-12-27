@@ -387,6 +387,14 @@ pub(crate) fn bind_key(settings: &Path, i: usize, k: u16) -> Result<(), String> 
 }
 
 #[cfg(test)]
+static TEST_PAGE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(test)]
+pub(crate) fn test_page_lock() -> std::sync::MutexGuard<'static, ()> {
+    TEST_PAGE_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -447,6 +455,8 @@ mod tests {
     /// Without a hotkey the page of those that have one is none: the tab shows its cards, and stays.
     #[test]
     fn no_hotkeys_no_page_of_them() {
+        let _guard = test_page_lock();
+        set_page(None);
         assert!(fold_items(BOUND).is_empty(), "a test bound one");
         set_page(Some(BOUND));
         assert_eq!(page(), None);
