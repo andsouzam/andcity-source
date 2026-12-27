@@ -2525,6 +2525,8 @@
     "look.ask_restart.title": "Restart to apply?",
     "look.ask_restart.yes": "Restart now",
     "look.import_save.external_done_live": "Imported save from {0} ({1} files, {2} achievements). Return to the start screen and click Continue.",
-    "look.import_save.zip_done_live": "Imported save '{0}' ({1} synced achievements). Return to the start screen and click Continue."
+    "look.import_save.zip_done_live": "Imported save '{0}' ({1} synced achievements). Return to the start screen and click Continue.",
+    "look.start.vram_mode.about": "Chiude i processi della shell di Windows (explorer.exe, Start, Ricerca, Widget) durante il gioco per liberare VRAM sulle GPU da 8 GB. Ripristina explorer.exe automaticamente all'uscita.",
+    "look.start.vram_mode.label": "Modalità VRAM"
   }
 }

@@ -171,6 +171,11 @@ pub(crate) fn load(path: PathBuf) {
     s.menu.initial_keyboard_driving = Some(base::modules::gameinput::mouse::keyboard_driving_wanted());
     s.menu.initial_console = Some(menu::series_s(&s));
     s.menu.initial_folders = Some([tools::folder_picked(false), tools::folder_picked(true)]);
+    if extra::start("vram_mode").is_some_and(|i| extra::current(&s, i) == 1) {
+        darner_core::vram_mode::suspend_for_game();
+    } else {
+        darner_core::vram_mode::restore_if_owner_dead();
+    }
     if crate::panels::auto_load_active() && !crate::player::all_profiles().is_empty() {
         crate::system::skip_films(1);
         darner_input::answer_start_screen(true);

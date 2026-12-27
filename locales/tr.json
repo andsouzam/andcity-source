@@ -2525,6 +2525,8 @@
     "look.ask_restart.title": "Restart to apply?",
     "look.ask_restart.yes": "Restart now",
     "look.import_save.external_done_live": "Imported save from {0} ({1} files, {2} achievements). Return to the start screen and click Continue.",
-    "look.import_save.zip_done_live": "Imported save '{0}' ({1} synced achievements). Return to the start screen and click Continue."
+    "look.import_save.zip_done_live": "Imported save '{0}' ({1} synced achievements). Return to the start screen and click Continue.",
+    "look.start.vram_mode.about": "8 GB ekran kartlarında bellek açmak için oyun sırasında Windows masaüstü kabuk işlemlerini (explorer.exe, Başlat, Arama, Araçlar) kapatır. Çıkışta explorer.exe'yi otomatik geri yükler.",
+    "look.start.vram_mode.label": "VRAM modu"
   }
 }

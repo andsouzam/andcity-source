@@ -2524,6 +2524,8 @@
     "look.ask_restart.title": "Reiniciar para aplicar?",
     "look.ask_restart.yes": "Reiniciar agora",
     "look.import_save.external_done_live": "Save de {0} importado ({1} arquivos, {2} conquistas). Volte ao menu inicial e clique em Continuar.",
-    "look.import_save.zip_done_live": "Save '{0}' importado ({1} conquistas sincronizadas). Volte ao menu inicial e clique em Continuar."
+    "look.import_save.zip_done_live": "Save '{0}' importado ({1} conquistas sincronizadas). Volte ao menu inicial e clique em Continuar.",
+    "look.start.vram_mode.about": "Encerra processos nativos da área de trabalho do Windows (explorer.exe, Iniciar, Pesquisa, Widgets) enquanto você joga para liberar VRAM em placas de 8 GB. O explorer.exe volta automaticamente ao sair.",
+    "look.start.vram_mode.label": "Modo VRAM"
   }
 }

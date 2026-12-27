@@ -20,6 +20,7 @@ pub mod policy;
 pub mod runinfo;
 pub mod supersample;
 pub mod switch;
+pub mod vram_mode;
 
 pub use config::Config;
 pub use policy::{PolicyError, ensure_outside_repo};

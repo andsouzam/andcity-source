@@ -820,6 +820,7 @@ pub(super) const STARTS: &[Start] = &[
     },
     Start { key: "bake_flush_narrow", store: Store::Menu, values: ON_OFF, first: Some("DARNER_BAKE_FLUSH_NARROW") },
     Start { key: "rain_range", store: Store::Menu, values: ON_OFF, first: Some("DARNER_RAIN_RANGE") },
+    Start { key: "vram_mode", store: Store::Menu, values: OFF_ON, first: Some("DARNER_VRAM_MODE") },
     Start { key: "record_guard", store: Store::Menu, values: ON_OFF, first: Some("DARNER_RECORD_GUARD") },
     Start { key: "skip_title_asserts", store: Store::Menu, values: OFF_ON, first: Some("DARNER_SKIP_TITLE_ASSERTS") },
 ];
@@ -1242,11 +1243,20 @@ pub(super) fn set(s: &mut State, i: usize, to: usize) {
         // Ray tracing keeps every pick, its first one too: where it keeps none the card's
         // default runs, which is off on AMD RX 6000 and on 8 GB cards, so "hardware"
         // picked there was lost at the next start.
-        Store::Menu => menu::set_value(
-            s,
-            o.key,
-            ((to != default_of(o) || o.key == "ray_tracing") && !value.is_empty()).then_some(value),
-        ),
+        Store::Menu => {
+            menu::set_value(
+                s,
+                o.key,
+                ((to != default_of(o) || o.key == "ray_tracing") && !value.is_empty()).then_some(value),
+            );
+            if o.key == "vram_mode" {
+                if value == "1" {
+                    darner_core::vram_mode::suspend_for_game();
+                } else {
+                    darner_core::vram_mode::restore_if_suspended();
+                }
+            }
+        }
         Store::Controls => {
             let saved = match o.key {
                 "sensitivity" => mouse::set_sensitivity(value.parse().unwrap_or(1.0)),
@@ -1392,6 +1402,7 @@ pub(super) fn is_live(key: &str) -> bool {
                 | "wheel_invert"
                 | "lmb_melee"
                 | "mouse_linear_look"
+                | "vram_mode"
         )
         || key.starts_with("panel_")
         || key.starts_with("stats_")
@@ -1536,7 +1547,8 @@ fn restart_full(switch: Option<&str>, forget: Option<&str>, profile: Option<&str
     // window and both games open.
     crate::panels::f1::base::modules::lifecycle::wait_for_us(&mut cmd);
     match cmd.spawn() {
-        Ok(_) => {
+        Ok(child) => {
+            darner_core::vram_mode::transfer_owner(child.id());
             tracing::info!("settings       menu: restarting{}", switch.map(|s| format!(" (shaders: {s})")).unwrap_or_default());
             crate::panels::f1::base::modules::gameinput::shutdown();
             crate::panels::f1::base::gpu::flush_frame_csv_on_exit();

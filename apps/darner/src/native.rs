@@ -287,7 +287,9 @@ fn native(game: &Path, console: Option<crate::Console>, beside: &Path, folder: &
     let _ = std::fs::remove_file(folder.join(LOG_BESIDE));
     let running = run.spawn().with_context(|| format!("starting {}", program.display()))?;
     println!("native         {}", program.display());
-    watch(running, its.as_deref(), folder)?;
+    let watch_result = watch(running, its.as_deref(), folder);
+    darner_core::vram_mode::wait_if_owner_alive_then_restore();
+    watch_result?;
     if later == Some(true) {
         let mut other = job.command("native-later")?;
         around(&mut other)?;

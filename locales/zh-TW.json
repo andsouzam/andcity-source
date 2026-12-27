@@ -2527,6 +2527,8 @@
     "look.ask_restart.title": "Restart to apply?",
     "look.ask_restart.yes": "Restart now",
     "look.import_save.external_done_live": "Imported save from {0} ({1} files, {2} achievements). Return to the start screen and click Continue.",
-    "look.import_save.zip_done_live": "Imported save '{0}' ({1} synced achievements). Return to the start screen and click Continue."
+    "look.import_save.zip_done_live": "Imported save '{0}' ({1} synced achievements). Return to the start screen and click Continue.",
+    "look.start.vram_mode.about": "在遊玩期間關閉 Windows 桌面處理程序（explorer.exe、開始、搜尋、小工具），為 8 GB 顯示卡釋放 VRAM。離開時自動恢復 explorer.exe。",
+    "look.start.vram_mode.label": "視訊記憶體模式 (VRAM Mode)"
   }
 }

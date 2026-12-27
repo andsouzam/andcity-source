@@ -49,7 +49,9 @@ DICAS E CONTROLES
   aba Mapa). F3 alterna estatisticas na tela.
 - Graficos, Upscaling & Frame Gen: presets unificados Console / Qualidade
   (Xbox Series S, Series X, PS5, PS5 Pro e perfis PC) sem prender sua
-  resolucao ou aspecto Ultrawide; DLSS / FSR 3.1 / FSR 4 / Intel XeSS e
+  resolucao ou aspecto Ultrawide; Modo VRAM (Ligado/Desligado em Graficos
+  para encerrar explorer.exe e shell UI do Windows durante o jogo e
+  restaurar ao sair); DLSS / FSR 3.1 / FSR 4 / Intel XeSS e
   XeSS Frame Generation; DLSS 5 Neural Rendering (DLSSNR5 com estilo,
   passagens e escala de 15% a 100%); HDR exibido conforme disponibilidade
   do monitor; geracao de quadros 2x/3x/4x com MFG-Unlocker v1.8.2 e DLSS
@@ -84,6 +86,7 @@ projetos da comunidade:
 - Homestead v0.5.2 (seven -- com mod-sdk de jack, Home-Sweet-Home,
   Kerosene, vicehook de 0x000NULL, vicerpf, bcpack-rs, silicon-rans)
 - Vice Mapa (andsouzam/vice-mapa, CC BY 4.0)
+- Modo VRAM (OSPDavid/modo-vram, MIT -- referencia de suspensao do shell)
 - SDKs/runtimes externos: Microsoft D3D12 Agility SDK, SDL3 (3.4.22),
   NVIDIA DLSS/Streamline, MFG-Unlocker v1.8.2, AMD FSR, Intel XeSS.
 

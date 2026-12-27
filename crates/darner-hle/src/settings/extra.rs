@@ -659,6 +659,7 @@ pub(super) const STARTS: &[Start] = &[
     },
     Start { key: "bake_flush_narrow", store: Store::Menu, values: ON_OFF, first: Some("DARNER_BAKE_FLUSH_NARROW") },
     Start { key: "rain_range", store: Store::Menu, values: ON_OFF, first: Some("DARNER_RAIN_RANGE") },
+    Start { key: "vram_mode", store: Store::Menu, values: OFF_ON, first: Some("DARNER_VRAM_MODE") },
     Start { key: "record_guard", store: Store::Menu, values: ON_OFF, first: Some("DARNER_RECORD_GUARD") },
     Start { key: "skip_title_asserts", store: Store::Menu, values: OFF_ON, first: Some("DARNER_SKIP_TITLE_ASSERTS") },
 ];
@@ -1719,7 +1720,7 @@ mod tests {
             ("movie_gate", "0"), ("native_mouse", "1"), ("neutral_probe", "0"), ("pace", "0"), ("panel_color", "black"),
             ("panel_corner", "top-left"), ("panel_opacity", "50"), ("panel_scale", "100"), ("panel_small_detail", "1"),
             ("pause_bars", "1"), ("pause_entries", "1"), ("pause_idle", "0"), ("perf_overlay", "0"), ("pipeline_release", "1"),
-            ("preload_workers", ""), ("prompts", "auto"), ("rain_range", "1"), ("ram_trim", "driver-cache"),
+            ("preload_workers", ""), ("prompts", "auto"), ("rain_range", "1"), ("ram_trim", "driver-cache"), ("vram_mode", "0"),
             ("ray_reconstruction", "0"), ("ray_tracing", "hardware"), ("rebar", "1"), ("record_guard", "1"),
             ("record_side", "0"), ("recording_threads", ""), ("reflection_estimate", "0"), ("rr_preset", ""), ("rrb", "0"),
             ("screen_gradient", "0"), ("screen_overlay", "0"), ("screenshot_folder", "darner"), ("shadow_lift", "0"),

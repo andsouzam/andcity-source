@@ -195,6 +195,8 @@ pub struct Question {
     pub text: String,
     pub yes: String,
     pub no: String,
+    pub yes_key: String,
+    pub no_key: String,
 }
 
 /// The text box over the box: what it is for, the text typed, the keyboard's keys (five
@@ -2176,9 +2178,19 @@ pub(super) fn draw_modals(
             at += lh + px(2.0);
         }
         let face = font(15.0, true);
+        let badge_face = font(12.5, true);
         let mut x = x1 - 28.0;
-        for (word, filled) in [(&q.no, false), (&q.yes, true)] {
-            let bw = c.text_size(word, face).0 as f32 / k + 32.0;
+        for (word, key, filled) in [(&q.no, &q.no_key, false), (&q.yes, &q.yes_key, true)] {
+            let word_w = c.text_size(word, face).0 as f32 / k;
+            let key_clean = key.trim();
+            let has_key = !key_clean.is_empty();
+            let badge_h = 22.0;
+            let key_w = if has_key { c.text_size(key_clean, badge_face).0 as f32 / k } else { 0.0 };
+            let badge_w = if has_key { (key_w + 11.0).max(badge_h) } else { 0.0 };
+            let left_pad = if has_key { 9.0 } else { 16.0 };
+            let key_gap = if has_key { 8.0 } else { 0.0 };
+            let right_pad = 16.0;
+            let bw = left_pad + badge_w + key_gap + word_w + right_pad;
             let (bx0, by0, by1) = (x - bw, y1 - 64.0, y1 - 28.0);
             let mid = px((by0 + by1) / 2.0);
             hits.answers.push((filled, rect(bx0, by0, x, by1)));
@@ -2191,7 +2203,6 @@ pub(super) fn draw_modals(
                     1.0,
                     None,
                 );
-                c.text_mid(px(bx0 + 16.0), mid, word, face, theme::BG, false);
             } else {
                 c.round_rect(
                     (p(bx0), p(by0), p(x), p(by1)),
@@ -2201,8 +2212,31 @@ pub(super) fn draw_modals(
                     0.9,
                     Some(p(1.5)),
                 );
-                c.text_mid(px(bx0 + 16.0), mid, word, face, theme::LABEL, false);
             }
+            let text_x = if has_key {
+                let kx0 = bx0 + left_pad;
+                let ky0 = (by0 + by1 - badge_h) * 0.5;
+                let (badge_bg, key_ink) = if filled {
+                    (theme::BG, theme::TEXT)
+                } else {
+                    (theme::TEXT, theme::BG)
+                };
+                c.round_rect(
+                    (p(kx0), p(ky0), p(kx0 + badge_w), p(ky0 + badge_h)),
+                    p(badge_h * 0.5),
+                    badge_bg,
+                    badge_bg,
+                    if filled { 0.94 } else { 0.96 },
+                    None,
+                );
+                let tx = kx0 + (badge_w - key_w) * 0.5;
+                c.text_mid(px(tx), mid, key_clean, badge_face, key_ink, false);
+                kx0 + badge_w + key_gap
+            } else {
+                bx0 + 16.0
+            };
+            let label_ink = if filled { theme::BG } else { theme::LABEL };
+            c.text_mid(px(text_x), mid, word, face, label_ink, false);
             x = bx0 - 12.0;
         }
     }

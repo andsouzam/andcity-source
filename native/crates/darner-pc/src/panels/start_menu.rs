@@ -2532,6 +2532,28 @@ fn client_to_output((cx, cy): (i32, i32), (cw, ch): (i32, i32), [width, height]:
 }
 
 #[cfg(test)]
+pub(crate) fn set_docs_capture_mode(pad: bool, create_mode: bool) {
+    let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    st.pad_mode = pad;
+    st.typing = None;
+    st.delete_confirm = None;
+    st.note = None;
+    st.selected = 0;
+    if create_mode {
+        st.mode = Mode::CreateProfile(CreateDraft {
+            required: true,
+            name: String::new(),
+            avatar_key: "jason".to_owned(),
+            custom_512: None,
+            custom_256: None,
+            selected: 0,
+        });
+    } else {
+        st.mode = Mode::Main;
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

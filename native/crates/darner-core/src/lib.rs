@@ -19,6 +19,8 @@ pub mod patience;
 pub mod policy;
 pub mod switch;
 pub mod text;
+#[path = "../../../../crates/darner-core/src/vram_mode.rs"]
+pub mod vram_mode;
 
 pub use config::Config;
 pub use policy::{PolicyError, ensure_outside_repo};

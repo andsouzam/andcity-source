@@ -2528,6 +2528,8 @@
     "look.ask_restart.title": "Restart to apply?",
     "look.ask_restart.yes": "Restart now",
     "look.import_save.external_done_live": "Imported save from {0} ({1} files, {2} achievements). Return to the start screen and click Continue.",
-    "look.import_save.zip_done_live": "Imported save '{0}' ({1} synced achievements). Return to the start screen and click Continue."
+    "look.import_save.zip_done_live": "Imported save '{0}' ({1} synced achievements). Return to the start screen and click Continue.",
+    "look.start.vram_mode.about": "在游戏期间关闭 Windows 桌面进程（explorer.exe、开始菜单、搜索、小组件）以在 8 GB 显卡上释放显存。退出时自动恢复 explorer.exe。",
+    "look.start.vram_mode.label": "显存模式 (VRAM Mode)"
   }
 }

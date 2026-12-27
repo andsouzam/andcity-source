@@ -388,7 +388,7 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
         // SHARPENER, TEXTURE LOD BIAS; the base's own beside the Darner row
         // nearest them.
         &[
-            ("look.section.presets", &["+picture_preset"]),
+            ("look.section.presets", &["+picture_preset", "+vram_mode"]),
             (
                 "look.section.output",
                 &["resolution", "+aspect_ratio", "+ultrawide", "+ultrawide_scale", "+supersampling", "+stretch", "+pause_bars", "+cutscene_bars", "upscaler", "upscaler_mode", "scaling_mode", "frame_rate", "reflex", "frame_warp", "frame_warp_reach", "+adapter"],
@@ -642,7 +642,7 @@ const FULLSCREEN_LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
     (
         "look.tab.picture",
         &[
-            ("look.section.presets", &["+picture_preset"]),
+            ("look.section.presets", &["+picture_preset", "+vram_mode"]),
             (
                 "look.section.upscaler",
                 &[
@@ -1600,7 +1600,7 @@ fn tabs(s: &State) -> Vec<Tab> {
                 section.items.retain(|i|match *i {
                     Item::Opt(o)=>simple(s.opts[o].def.key)&&!unused(s,&s.opts[o]),
                     Item::Start(n)=>matches!(super::extra::STARTS[n].key,
-                        "picture_preset"|"aspect_ratio"|"ultrawide"|"ultrawide_scale"|"ray_tracing"|"ray_reconstruction"|"sharpener"|"shadow_lift"
+                        "picture_preset"|"vram_mode"|"aspect_ratio"|"ultrawide"|"ultrawide_scale"|"ray_tracing"|"ray_reconstruction"|"sharpener"|"shadow_lift"
                         // The menu's own layout: never only in Expert, or a column with its
                         // switch out of reach leaves no way back (anth_iv, 12-17).
                         |"menu_layout"|"menu_graphs")
@@ -5070,8 +5070,10 @@ fn darner_view(v: &View) -> dmenu::MenuView {
         question: v.ask_reset.then(|| dmenu::Question {
             title: v.words.reset_title.clone(),
             text: v.words.reset_text.clone(),
-            yes: format!("{}  {}", keys[3], v.words.yes),
-            no: format!("{}  {}", keys[4], v.words.no),
+            yes: v.words.yes.clone(),
+            no: v.words.no.clone(),
+            yes_key: keys[3].to_owned(),
+            no_key: keys[4].to_owned(),
         }),
         see: v.see,
         text: v.text,
@@ -5519,6 +5521,215 @@ mod memory_tests {
         assert!(!s.menu.open);
         s.menu.open = true;
         assert!(!super::prompt_restart_if_pending(&mut s));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn vram_mode_is_live_and_visible_in_graphics() {
+        let idx = super::super::extra::start("vram_mode").expect("vram_mode in STARTS");
+        assert!(!super::super::extra::needs_restart(idx), "vram_mode must apply live");
+        assert_eq!(super::super::extra::STARTS[idx].first, Some("DARNER_VRAM_MODE"));
+        assert_eq!(super::super::extra::STARTS[idx].values[0].0, "0");
+        assert_eq!(super::super::extra::STARTS[idx].values[1].0, "1");
+
+        let has_in_pic = |layout: &[(&str, &[(&str, &[&str])])] | {
+            layout
+                .iter()
+                .find(|(name, _)| *name == "look.tab.picture")
+                .is_some_and(|(_, secs)| secs.iter().any(|(_, keys)| keys.contains(&"+vram_mode")))
+        };
+        assert!(has_in_pic(super::LAYOUT), "+vram_mode must be visible in overlay Graphics");
+        assert!(has_in_pic(super::FULLSCREEN_LAYOUT), "+vram_mode must be visible in fullscreen Graphics");
+
+        super::super::base::core::i18n::set_language(Some("pt-BR"));
+        let tmp = std::env::temp_dir().join(format!("andcity-vram-row-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let mut s = super::super::State {
+            file: super::super::file::File::parse(""),
+            path: tmp.join("settings.ini"),
+            opts: super::super::SETTINGS
+                .iter()
+                .map(|def| super::super::Opt { def, wanted: None, running: None, title: None, env: None, ready: true })
+                .collect(),
+            menu: super::super::menu::Menu::default(),
+            live: true,
+        };
+        s.menu.open = true;
+        s.menu.look.fullscreen = true;
+        s.menu.look.tab = 1;
+        let dv = super::darner_view(&super::view(&mut s));
+        let vram_row = dv.rows.iter().find(|r| matches!(r, super::dmenu::MenuRow::Setting { label, .. } if label.eq_ignore_ascii_case("Modo VRAM")));
+        assert!(matches!(vram_row, Some(super::dmenu::MenuRow::Setting { dim: false, .. })), "Modo VRAM must be localized and active in Gráficos, got {:?}", vram_row);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn restart_confirmation_modal_separates_button_keycaps() {
+        let tmp = std::env::temp_dir().join(format!("andcity-modal-badge-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let mut s = super::super::State {
+            file: super::super::file::File::parse(""),
+            path: tmp.join("settings.ini"),
+            opts: super::super::SETTINGS
+                .iter()
+                .map(|def| super::super::Opt { def, wanted: None, running: None, title: None, env: None, ready: true })
+                .collect(),
+            menu: super::super::menu::Menu::default(),
+            live: true,
+        };
+        s.menu.look.fullscreen = true;
+        s.menu.look.pad = true;
+        s.menu.look.ask_restart = true;
+        let v = super::view(&mut s);
+        let dv = super::darner_view(&v);
+        let q = dv.question.as_ref().expect("question modal present");
+        assert_eq!(q.yes_key, "A");
+        assert_eq!(q.no_key, "B");
+        assert!(!q.yes.starts_with("A "), "button key must live in yes_key badge, got {:?}", q.yes);
+        assert!(!q.no.starts_with("B "), "button key must live in no_key badge, got {:?}", q.no);
+        let (pw, ph, pixels) = super::dmenu::paint(&dv, 1280, 720).expect("render modal");
+        assert_eq!((pw, ph), (1280, 720));
+        assert_eq!(pixels.len(), 1280 * 720);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[ignore]
+    #[test]
+    fn capture_readme_screenshots() {
+        fn write_png(path: &std::path::Path, w: u32, h: u32, rgba: &[[u8; 4]]) {
+            fn crc32(data: &[u8]) -> u32 {
+                let mut crc = 0xFFFF_FFFF_u32;
+                for &b in data {
+                    crc ^= u32::from(b);
+                    for _ in 0..8 {
+                        crc = if crc & 1 != 0 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 };
+                    }
+                }
+                !crc
+            }
+            fn chunk(out: &mut Vec<u8>, tag: &[u8; 4], payload: &[u8]) {
+                out.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+                out.extend_from_slice(tag);
+                out.extend_from_slice(payload);
+                let mut to_crc = Vec::with_capacity(4 + payload.len());
+                to_crc.extend_from_slice(tag);
+                to_crc.extend_from_slice(payload);
+                out.extend_from_slice(&crc32(&to_crc).to_be_bytes());
+            }
+            let row_len = 1 + (w as usize) * 4;
+            let mut raw = Vec::with_capacity(row_len * (h as usize));
+            for y in 0..(h as usize) {
+                raw.push(0);
+                let row = &rgba[y * (w as usize)..(y + 1) * (w as usize)];
+                for px in row {
+                    raw.extend_from_slice(px);
+                }
+            }
+            let mut s1 = 1u32;
+            let mut s2 = 0u32;
+            for &b in &raw {
+                s1 = (s1 + u32::from(b)) % 65521;
+                s2 = (s2 + s1) % 65521;
+            }
+            let adler = (s2 << 16) | s1;
+            let mut zlib = Vec::with_capacity(raw.len() + 64);
+            zlib.extend_from_slice(&[0x78, 0x01]);
+            for (idx, block) in raw.chunks(65535).enumerate() {
+                let last = (idx + 1) * 65535 >= raw.len();
+                zlib.push(u8::from(last));
+                let len = block.len() as u16;
+                zlib.extend_from_slice(&len.to_le_bytes());
+                zlib.extend_from_slice(&(!len).to_le_bytes());
+                zlib.extend_from_slice(block);
+            }
+            zlib.extend_from_slice(&adler.to_be_bytes());
+
+            let mut png = Vec::new();
+            png.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+            let mut ihdr = Vec::with_capacity(13);
+            ihdr.extend_from_slice(&w.to_be_bytes());
+            ihdr.extend_from_slice(&h.to_be_bytes());
+            ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
+            chunk(&mut png, b"IHDR", &ihdr);
+            chunk(&mut png, b"IDAT", &zlib);
+            chunk(&mut png, b"IEND", &[]);
+            std::fs::write(path, png).unwrap();
+        }
+
+        let Some(out_dir) = std::env::var_os("ANDCITY_CAPTURE_DOCS_DIR").filter(|v| !v.is_empty()).map(std::path::PathBuf::from) else {
+            return;
+        };
+        std::fs::create_dir_all(&out_dir).unwrap();
+        crate::panels::f1::base::core::i18n::set_language(Some("pt-BR"));
+        let tmp = std::env::temp_dir().join(format!("andcity-docs-cap-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let data = tmp.join("data");
+        let game = tmp.join("game");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::create_dir_all(&game).unwrap();
+        crate::player::begins(&data, &game);
+
+        // 1. First-use onboarding / profile creation screen.
+        crate::panels::start_menu::set_docs_capture_mode(true, true);
+        let p_create = crate::panels::start_menu::paint([1280, 720]).expect("create profile pane");
+        let rgba_create: Vec<[u8; 4]> = p_create
+            .texels
+            .iter()
+            .map(|&px| [((px >> 16) & 0xFF) as u8, ((px >> 8) & 0xFF) as u8, (px & 0xFF) as u8, ((px >> 24) & 0xFF) as u8])
+            .collect();
+        write_png(&out_dir.join("menu-inicial-primeiro-uso.png"), p_create.size[0], p_create.size[1], &rgba_create);
+
+        // 2. Main initial screen with demo profiles + Continuar.
+        let p1 = crate::player::create_profile_with_avatar("Jason", "jason", None).unwrap();
+        let p2 = crate::player::create_profile_with_avatar("Lucia", "lucia", None).unwrap();
+        for dir in [
+            data.join("saves-pending").join("saves"),
+            data.join("profiles").join(&p1.id).join("saves-pending").join("saves"),
+            data.join("profiles").join(&p2.id).join("saves-pending").join("saves"),
+        ] {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        crate::panels::start_menu::set_docs_capture_mode(true, false);
+        let p_main = crate::panels::start_menu::paint([1280, 720]).expect("main menu pane");
+        let rgba_main: Vec<[u8; 4]> = p_main
+            .texels
+            .iter()
+            .map(|&px| [((px >> 16) & 0xFF) as u8, ((px >> 8) & 0xFF) as u8, (px & 0xFF) as u8, ((px >> 24) & 0xFF) as u8])
+            .collect();
+        write_png(&out_dir.join("menu-inicial-principal.png"), p_main.size[0], p_main.size[1], &rgba_main);
+
+        // 3 & 4. Fullscreen Menu AndCity tabs (Tela and Gráficos) + Modal A/B preview.
+        let mut s = super::super::State {
+            file: super::super::file::File::parse(""),
+            path: tmp.join("settings.ini"),
+            opts: super::super::SETTINGS
+                .iter()
+                .map(|def| super::super::Opt { def, wanted: None, running: None, title: None, env: None, ready: true })
+                .collect(),
+            menu: super::super::menu::Menu::default(),
+            live: true,
+        };
+        s.menu.open = true;
+        s.menu.look.fullscreen = true;
+        s.menu.look.pad = true;
+
+        s.menu.look.tab = 0; // TELA
+        let dv_display = super::darner_view(&super::view(&mut s));
+        let (dw, dh, dpix) = super::dmenu::paint(&dv_display, 1280, 720).unwrap();
+        write_png(&out_dir.join("opcoes-tela.png"), dw, dh, &dpix);
+
+        s.menu.look.tab = 1; // GRÁFICOS
+        let dv_gfx = super::darner_view(&super::view(&mut s));
+        let (gw, gh, gpix) = super::dmenu::paint(&dv_gfx, 1280, 720).unwrap();
+        write_png(&out_dir.join("opcoes-graficos.png"), gw, gh, &gpix);
+
+        s.menu.look.ask_restart = true; // Confirm modal [A]/[B]
+        let dv_modal = super::darner_view(&super::view(&mut s));
+        let (mw, mh, mpix) = super::dmenu::paint(&dv_modal, 1280, 720).unwrap();
+        write_png(&out_dir.join("modal-reiniciar-preview.png"), mw, mh, &mpix);
+
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

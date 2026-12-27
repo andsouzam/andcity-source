@@ -175,6 +175,7 @@ fn last_things() {
     if let Some(stop) = STOPS.get() {
         stop();
     }
+    darner_core::vram_mode::restore_if_suspended();
 }
 
 /// The process ends at once. (In good order the drivers in it would clean up first: that takes seconds, is of no use to anybody, and may fail.)

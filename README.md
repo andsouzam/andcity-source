@@ -6,6 +6,16 @@
 > - **Licença & Créditos:** **GNU GPL-3.0-or-later** ([LICENSE](LICENSE)) — veja todas as atribuições completas em [NOTICE.md](NOTICE.md), [CREDITS.md](CREDITS.md) e no repositório de releases.
 > - **Sem arquivos proprietários:** Este repositório **não contém** arquivos, código ou assets originais do jogo.
 
+### Capturas de Tela (`Menu Inicial` e `Menu de Opções`)
+
+| Primeiro Uso — Criação de Perfil | Tela Inicial — Perfis & Acesso Rápido |
+| :---: | :---: |
+| ![Criação de Perfil no Primeiro Uso](./docs/images/menu-inicial-primeiro-uso.png) | ![Tela Inicial com Perfis e Continuar](./docs/images/menu-inicial-principal.png) |
+
+| Menu de Opções — Aba `Tela` | Menu de Opções — Aba `Gráficos` (`Modo VRAM` & Presets) |
+| :---: | :---: |
+| ![Menu AndCity — Aba Tela](./docs/images/opcoes-tela.png) | ![Menu AndCity — Aba Gráficos](./docs/images/opcoes-graficos.png) |
+
 ---
 
 # Darner

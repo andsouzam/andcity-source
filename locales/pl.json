@@ -2524,6 +2524,8 @@
     "look.ask_restart.title": "Restart to apply?",
     "look.ask_restart.yes": "Restart now",
     "look.import_save.external_done_live": "Imported save from {0} ({1} files, {2} achievements). Return to the start screen and click Continue.",
-    "look.import_save.zip_done_live": "Imported save '{0}' ({1} synced achievements). Return to the start screen and click Continue."
+    "look.import_save.zip_done_live": "Imported save '{0}' ({1} synced achievements). Return to the start screen and click Continue.",
+    "look.start.vram_mode.about": "Zamyka procesy powłoki Windows (explorer.exe, Start, Wyszukiwanie, Widżety) podczas gry, aby zwolnić pamięć VRAM na kartach 8 GB. Automatycznie przywraca explorer.exe po wyjściu.",
+    "look.start.vram_mode.label": "Tryb VRAM"
   }
 }

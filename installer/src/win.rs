@@ -413,6 +413,56 @@ pub fn sync_dlss_models(install_dir: &Path) {
     }
 }
 
+fn restore_vram_mode_desktop_if_dead() {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn OpenProcess(dwDesiredAccess: u32, bInheritHandle: i32, dwProcessId: u32) -> isize;
+        fn GetExitCodeProcess(hProcess: isize, lpExitCode: *mut u32) -> i32;
+        fn CloseHandle(hObject: isize) -> i32;
+    }
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    const STILL_ACTIVE: u32 = 259;
+
+    let Some(local) = std::env::var_os("LOCALAPPDATA")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("USERPROFILE")
+                .filter(|v| !v.is_empty())
+                .map(|p| PathBuf::from(p).join("AppData").join("Local"))
+        })
+    else {
+        return;
+    };
+    let lock = local.join("darner").join("vram-mode-shell.lock");
+    let Ok(raw) = std::fs::read_to_string(&lock) else {
+        return;
+    };
+    if let Some(pid) = raw
+        .lines()
+        .next()
+        .and_then(|l| l.trim().parse::<u32>().ok())
+        .filter(|&p| p != 0)
+    {
+        // SAFETY: querying whether the suspended-shell owner process is still active.
+        let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if h != 0 && h != -1 {
+            let mut code = 0u32;
+            let alive = unsafe { GetExitCodeProcess(h, &mut code) } != 0 && code == STILL_ACTIVE;
+            unsafe { CloseHandle(h) };
+            if alive {
+                return;
+            }
+        }
+    }
+    let _ = std::fs::remove_file(&lock);
+    let _ = Command::new("explorer.exe")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+}
+
 /// Ensures runtime folders exist, passes all native environment variables & explicit
 /// first-init / launch command directly to `darner.exe`, and surfaces any startup failure cleanly.
 pub fn launch_darner(
@@ -442,6 +492,7 @@ pub fn launch_darner(
     }
     let _ = std::fs::create_dir_all(install_dir.join("mods"));
 
+    // Check `install_dir` and `dlss` / `streamline` paths for launch overrides.
     let mut env_overrides: BTreeMap<&str, String> = BTreeMap::new();
     env_overrides.insert("DARNER_HOME", home_dir.to_string_lossy().into_owned());
     env_overrides.insert("DARNER_ENGINE", "native".to_owned());
@@ -496,8 +547,9 @@ pub fn launch_darner(
         .map_err(|e| format!("Erro ao iniciar {}: {e}", darner_exe.display()))?;
 
     // Wait for darner's startup & first-time native handoff (~10s after game window begins, longer on 1st pack build).
-    let status = child
-        .wait()
+    let wait_res = child.wait();
+    restore_vram_mode_desktop_if_dead();
+    let status = wait_res
         .map_err(|e| format!("Erro ao aguardar inicializacao do jogo: {e}"))?;
     if !status.success() {
         let code = status

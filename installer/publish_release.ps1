@@ -20,6 +20,9 @@ if (-not $Title) { $Title = "GTAVI (AndCity) $ReleaseTag" }
 if (-not $Notes) {
     $Notes = @"
 Atualizacao $ReleaseTag do GTAVI (AndCity):
+- **Modo VRAM (Graficos) & Ajustes de Interface:**
+  - Adicionada a opcao **Modo VRAM** (`Ligado` / `Desligado`) em **Graficos** (encerrando `explorer.exe` e shell UI do Windows durante o jogo para liberar VRAM extra em GPUs de 8 GB, com restauracao automatica ao desligar, sair, reiniciar ou encerrar).
+  - Adicionados badges circulares ao redor das teclas **`A`** e **`B`** no modal de confirmacao de reinicio (`REINICIAR AGORA` / `MAIS TARDE`) e adicionadas capturas reais das telas iniciais e opcoes ao `README.md`.
 - **Intel XeSS Frame Generation + Base Atualizada:**
   - Suporte a **Intel XeSS Frame Generation**, melhorias de **Ultrawide** (`21:9` / `32:9`), 1a pessoa nativa com FOV independente a pe e em veiculos, melhorias de Ray Tracing / Ray Reconstruction (Beer RR) e estabilidade no carregamento/teleporte.
 - **Telas Nativas, Perfis & Mapa:**
@@ -47,37 +50,43 @@ $headers = @{
     "User-Agent" = "gtavi-release-publisher"
 }
 
-function Sync-RepoDoc([string]$FileName) {
-    $localPath = Join-Path $pkgDir $FileName
+function Sync-RepoFile([string]$LocalRelPath, [string]$RemotePath = $LocalRelPath) {
+    $localPath = Join-Path $pkgDir $LocalRelPath
     if (-not (Test-Path $localPath)) { return }
     $bytes = [System.IO.File]::ReadAllBytes($localPath)
     $b64 = [Convert]::ToBase64String($bytes)
-    $apiUri = "https://api.github.com/repos/$Repo/contents/$FileName"
+    $apiUri = "https://api.github.com/repos/$Repo/contents/$RemotePath"
     $sha = $null
     try {
         $cur = Invoke-RestMethod -Uri "${apiUri}?ref=main" -Headers $headers -Method Get
         $sha = $cur.sha
         $remoteBytes = [Convert]::FromBase64String(($cur.content -replace '\s', ''))
         if ([System.Linq.Enumerable]::SequenceEqual($bytes, $remoteBytes)) {
-            Write-Host "Repo doc $FileName ja esta atualizado em main."
+            Write-Host "Repo file $RemotePath ja esta atualizado em main."
             return
         }
     } catch {
         if ($_.Exception.Response.StatusCode.value__ -ne 404) { throw }
     }
     $payload = @{
-        message = "Update $FileName for $ReleaseTag"
+        message = "Update $RemotePath for $ReleaseTag"
         content = $b64
         branch  = "main"
     }
     if ($sha) { $payload.sha = $sha }
     $json = $payload | ConvertTo-Json
     Invoke-RestMethod -Uri $apiUri -Headers $headers -Method Put -Body ([Text.Encoding]::UTF8.GetBytes($json)) -ContentType "application/json; charset=utf-8" | Out-Null
-    Write-Host "Atualizado $FileName em $Repo (main)."
+    Write-Host "Atualizado $RemotePath em $Repo (main)."
 }
 
-Sync-RepoDoc "README.md"
-Sync-RepoDoc "CREDITS.md"
+Sync-RepoFile "README.md"
+Sync-RepoFile "CREDITS.md"
+$docsImgDir = Join-Path $pkgDir "docs\images"
+if (Test-Path $docsImgDir) {
+    Get-ChildItem $docsImgDir -Filter "*.png" | Sort-Object Name | ForEach-Object {
+        Sync-RepoFile ("docs\images\" + $_.Name) ("docs/images/" + $_.Name)
+    }
+}
 
 $release = $null
 try {

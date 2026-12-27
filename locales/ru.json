@@ -2527,6 +2527,8 @@
     "look.ask_restart.title": "Restart to apply?",
     "look.ask_restart.yes": "Restart now",
     "look.import_save.external_done_live": "Imported save from {0} ({1} files, {2} achievements). Return to the start screen and click Continue.",
-    "look.import_save.zip_done_live": "Imported save '{0}' ({1} synced achievements). Return to the start screen and click Continue."
+    "look.import_save.zip_done_live": "Imported save '{0}' ({1} synced achievements). Return to the start screen and click Continue.",
+    "look.start.vram_mode.about": "Закрывает процессы оболочки Windows (explorer.exe, Пуск, Поиск, Виджеты) во время игры для освобождения видеопамяти на картах 8 ГБ. Автоматически восстанавливает explorer.exe при выходе.",
+    "look.start.vram_mode.label": "Режим VRAM"
   }
 }
