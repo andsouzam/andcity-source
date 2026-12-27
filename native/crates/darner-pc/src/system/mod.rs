@@ -33,8 +33,8 @@ mod user;
 pub(crate) mod window;
 
 use std::ffi::{CStr, c_char};
-use std::path::PathBuf;
-use std::sync::OnceLock;
+use std::path::{Path, PathBuf};
+use std::sync::{OnceLock, RwLock};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
 
 use windows::Win32::Foundation::{E_INVALIDARG, S_OK};
@@ -47,7 +47,7 @@ pub(crate) use imports::Ours;
 pub(crate) use memory::{Allocate, Free, allocator};
 pub use movies::libraries;
 pub(crate) use darner_core::patience::Patience;
-pub(crate) use saves::{roomy, settle as saves_settle};
+pub(crate) use saves::{has_opened as saves_opened, roomy, settle as saves_settle};
 pub(crate) use skip::{intro_playing, skip_films};
 pub(crate) use threads::{hold_render_threads, somebody_waits};
 pub use window::Messages;
@@ -85,6 +85,45 @@ pub struct Game {
 }
 
 static GAME: OnceLock<Game> = OnceLock::new();
+/// Active profile `(saves, storage)` folders; updatable in-process before saves are mounted.
+static ACTIVE_DIRS: RwLock<Option<(PathBuf, PathBuf)>> = RwLock::new(None);
+
+/// Active saves directory for the current profile.
+pub(crate) fn active_saves() -> PathBuf {
+    ACTIVE_DIRS
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .map_or_else(|| game().saves.clone(), |d| d.0.clone())
+}
+
+/// Active persistent storage directory for the current profile.
+pub(crate) fn active_storage() -> PathBuf {
+    ACTIVE_DIRS
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .map_or_else(|| game().storage.clone(), |d| d.1.clone())
+}
+
+/// Switches `(saves, storage, temp)` directories to `own` in-process before saves mount.
+pub(crate) fn set_profile_dirs(own: &Path) -> Result<(), String> {
+    let saves = own.join("saves");
+    let storage = own.join("storage");
+    let temp = own.join("temp");
+    for dir in [&saves, &storage, &temp] {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    *ACTIVE_DIRS.write().unwrap_or_else(|e| e.into_inner()) = Some((saves, storage));
+    files::set_temporary(&temp);
+    tracing::info!("profile: switched system dirs in-process to {}", own.display());
+    Ok(())
+}
+
+#[cfg(test)]
+pub(crate) fn clear_profile_dirs_for_test() {
+    *ACTIVE_DIRS.write().unwrap_or_else(|e| e.into_inner()) = None;
+}
 
 /// The machine the game takes this one for (nothing before there is a game).
 pub(crate) fn model() -> &'static str {
@@ -184,6 +223,7 @@ pub unsafe fn install(hash: &str, base: usize, game: Game) -> Result<(), String>
     // SAFETY: the build all of these are for, by its hash.
     unsafe {
         window::watched(base);
+        *ACTIVE_DIRS.write().unwrap_or_else(|e| e.into_inner()) = Some((game.saves.clone(), game.storage.clone()));
         files::install(base, &game.folder, &game.temporary)?;
         streams::install(base)?;
         services::install(base, game)?;

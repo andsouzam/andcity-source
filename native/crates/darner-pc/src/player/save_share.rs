@@ -17,7 +17,7 @@
 use super::zip;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::RwLock;
 
 /// The folders of `<data>\<title id>` that make a save.
 pub const PARTS: [&str; 2] = ["saves", "storage"];
@@ -128,16 +128,44 @@ pub(crate) fn folder_has_game_save(data: &Path) -> bool {
 }
 
 /// The folders [`start`] found: `<data>\<title id>` and `Saves` in the game's folder.
-static FOLDERS: OnceLock<(PathBuf, PathBuf)> = OnceLock::new();
+static FOLDERS: RwLock<Option<(PathBuf, PathBuf)>> = RwLock::new(None);
 
 /// `<data>\<title id>` (a profile's folder in it): where the running title's saves are (set by [`start`]).
 pub fn data() -> Option<PathBuf> {
-    FOLDERS.get().map(|f| f.0.clone())
+    FOLDERS.read().unwrap_or_else(|e| e.into_inner()).as_ref().map(|f| f.0.clone())
 }
 
 /// `Saves` beside the game's executable (set by [`start`]).
 pub fn share() -> Option<PathBuf> {
-    FOLDERS.get().map(|f| f.1.clone())
+    FOLDERS.read().unwrap_or_else(|e| e.into_inner()).as_ref().map(|f| f.1.clone())
+}
+
+/// Updates the active profile's save/share data folder in-process and applies any pending import.
+pub(crate) fn switch_active(own: &Path) -> Option<String> {
+    let share_dir = {
+        let mut guard = FOLDERS.write().unwrap_or_else(|e| e.into_inner());
+        let Some((_, share_dir)) = guard.as_ref() else {
+            return None;
+        };
+        let share_dir = share_dir.clone();
+        *guard = Some((own.to_path_buf(), share_dir.clone()));
+        share_dir
+    };
+    apply_pending(own, &share_dir)
+}
+
+fn apply_pending(data: &Path, share: &Path) -> Option<String> {
+    match apply(data, share, &stamp()) {
+        Ok(None) => None,
+        Ok(Some(backup)) => {
+            tracing::info!(backup = %backup.display(), "save import: put in place; the save it replaced was zipped first");
+            Some(format!("save imported (the save it replaced was zipped to {})", backup.display()))
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "save import could not be applied");
+            Some(format!("the save import failed ({e})"))
+        }
+    }
 }
 
 /// A folder of our own for work in progress, deleted when dropped unless kept
@@ -504,18 +532,8 @@ pub fn apply(data: &Path, share: &Path, stamp: &str) -> io::Result<Option<PathBu
 /// staged import put in place. A line for the console, if one was.
 pub fn start(data: &Path, game: &Path) -> Option<String> {
     let share = game.join("Saves");
-    let _ = FOLDERS.set((data.to_path_buf(), share.clone()));
-    match apply(data, &share, &stamp()) {
-        Ok(None) => None,
-        Ok(Some(backup)) => {
-            tracing::info!(backup = %backup.display(), "save import: put in place; the save it replaced was zipped first");
-            Some(format!("save imported (the save it replaced was zipped to {})", backup.display()))
-        }
-        Err(e) => {
-            tracing::warn!(error = %e, "save import could not be applied");
-            Some(format!("the save import failed ({e})"))
-        }
-    }
+    *FOLDERS.write().unwrap_or_else(|e| e.into_inner()) = Some((data.to_path_buf(), share.clone()));
+    apply_pending(data, &share)
 }
 
 #[cfg(test)]

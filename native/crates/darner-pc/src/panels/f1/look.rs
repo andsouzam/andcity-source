@@ -470,7 +470,7 @@ const FULLSCREEN_LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
     (
         "look.tab.picture",
         &[
-            ("look.section.presets", &["+picture_preset"]),
+            ("look.section.presets", &["+picture_preset", "*console"]),
             (
                 "look.section.upscaler",
                 &[
@@ -549,7 +549,7 @@ const FULLSCREEN_LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
     (
         "look.tab.game",
         &[
-            ("look.section.language", &["language", "*console", "+skip_intro", "+skip_start", "*auto_detect"]),
+            ("look.section.language", &["language", "+skip_intro", "+skip_start", "*auto_detect"]),
             ("look.section.game_exit", &["*reset_all", "*restart", "*save_quit"]),
         ],
     ),
@@ -4767,9 +4767,16 @@ mod memory_tests {
             .iter()
             .flat_map(|(_, secs)| secs.iter().flat_map(|(_, keys)| keys.iter().copied()))
             .collect();
-        for required in ["*import_save", "*export_save", "*add_player", "*switch_player", "+picture_preset", "*neural_enabled", "frame_generation", "+ray_reconstruction", "+rr_raw", "+ray_tracing", "resolution", "+aspect_ratio"] {
+        for required in ["*import_save", "*export_save", "*add_player", "*switch_player", "+picture_preset", "*console", "*neural_enabled", "frame_generation", "+ray_reconstruction", "+rr_raw", "+ray_tracing", "resolution", "+aspect_ratio"] {
             assert!(all_keys.contains(&required), "missing {required} in FULLSCREEN_LAYOUT");
         }
+        let picture_keys: Vec<&str> = FULLSCREEN_LAYOUT
+            .iter()
+            .find(|(name, _)| *name == "look.tab.picture")
+            .map(|(_, secs)| secs.iter().flat_map(|(_, keys)| keys.iter().copied()).collect())
+            .unwrap_or_default();
+        assert!(picture_keys.contains(&"*console"), "*console must live in Graphics tab");
+        assert!(picture_keys.contains(&"+picture_preset"), "+picture_preset must live in Graphics tab");
         assert!(!all_keys.contains(&"*homestead"));
         assert_eq!(tools_item("*import_save"), Some(Item::ImportSave));
         let tab_names: Vec<&str> = FULLSCREEN_LAYOUT.iter().map(|(name, _)| *name).collect();
@@ -4779,6 +4786,48 @@ mod memory_tests {
         for omitted in ["look.tab.map", "look.tab.shadows", "look.tab.stats", "look.tab.advanced"] {
             assert!(!tab_names.contains(&omitted));
         }
+        let game_keys: Vec<&str> = FULLSCREEN_LAYOUT
+            .iter()
+            .find(|(name, _)| *name == "look.tab.game")
+            .map(|(_, secs)| secs.iter().flat_map(|(_, keys)| keys.iter().copied()).collect())
+            .unwrap_or_default();
+        assert!(!game_keys.contains(&"*console"), "*console must not stay under Game tab");
+    }
+
+    #[test]
+    fn fullscreen_view_surfaces_console_and_ps5_presets_under_graphics() {
+        let mut s = super::super::State {
+            file: super::super::file::File::parse(""),
+            path: std::path::PathBuf::from("settings.ini"),
+            opts: super::super::SETTINGS
+                .iter()
+                .map(|def| super::super::Opt { def, wanted: None, running: None, title: None, env: None, ready: true })
+                .collect(),
+            menu: super::super::menu::Menu::default(),
+            live: true,
+        };
+        s.menu.look.fullscreen = true;
+        s.menu.look.tab = 0;
+        let v = super::view(&s);
+        let rows: Vec<(&str, &[String])> = v
+            .lines
+            .iter()
+            .filter_map(|l| match l {
+                super::Line::Row { label, values, .. } => Some((label.as_str(), values.as_slice())),
+                _ => None,
+            })
+            .collect();
+        let preset_values = rows
+            .iter()
+            .find(|(_, vals)| vals.iter().any(|v| v == "PlayStation 5 Pro"))
+            .map(|(_, vals)| *vals)
+            .expect("PS5 / PS5 Pro preset row visible in Graphics tab");
+        assert!(preset_values.iter().any(|v| v == "PlayStation 5"));
+        assert!(preset_values.iter().any(|v| v == "PlayStation 5 Pro"));
+        assert!(preset_values.iter().any(|v| v == "Xbox Series S"));
+        assert!(preset_values.iter().any(|v| v == "Xbox Series X"));
+        let dv = super::darner_view(&v);
+        assert!(dv.rows.iter().any(|r| matches!(r, dmenu::MenuRow::Setting { label, .. } if label.contains("Console"))));
     }
 
     #[test]

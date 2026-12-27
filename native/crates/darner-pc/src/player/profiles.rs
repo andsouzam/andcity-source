@@ -188,6 +188,27 @@ pub fn set_active(data: &Path, profile: Profile) {
     *ACTIVE.lock().unwrap_or_else(|e| e.into_inner()) = Some((data.to_path_buf(), profile));
 }
 
+/// Where the last chosen profile id is persisted across launches (overridden by `DARNER_PROFILE`).
+const ACTIVE_PROFILE_FILE: &str = "active-profile.txt";
+
+/// Persists the selected profile id for the next start.
+pub fn remember(data: &Path, id: &str) -> std::io::Result<()> {
+    if !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid profile id"));
+    }
+    let path = data.join(ACTIVE_PROFILE_FILE);
+    let tmp = data.join(format!("{ACTIVE_PROFILE_FILE}.part"));
+    std::fs::write(&tmp, format!("{id}\n"))?;
+    std::fs::rename(&tmp, &path).inspect_err(|_| drop(std::fs::remove_file(&tmp)))
+}
+
+/// Returns the remembered profile id if saved and valid.
+pub fn remembered(data: &Path) -> Option<String> {
+    let raw = std::fs::read_to_string(data.join(ACTIVE_PROFILE_FILE)).ok()?;
+    let id = raw.trim();
+    (!id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')).then(|| id.to_owned())
+}
+
 /// The profile playing, once the start has said it.
 pub fn active() -> Option<Profile> {
     ACTIVE.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|a| a.1.clone())

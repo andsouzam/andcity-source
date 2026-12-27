@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{CString, c_char, c_void};
 use std::io::{Error, ErrorKind, Read as _, Result as Io, Write as _};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
@@ -561,10 +562,18 @@ fn slot_name(name: *const c_char) -> Result<String, HRESULT> {
     if good { Ok(name) } else { Err(BAD_NAME) }
 }
 
+static OPENED: AtomicBool = AtomicBool::new(false);
+
+/// Whether the game engine has opened any save store in this process yet.
+pub(crate) fn has_opened() -> bool {
+    OPENED.load(Ordering::Acquire)
+}
+
 pub(super) extern "system" fn open_async(_user: usize, configuration: *const c_char, _on_demand: bool, block: *mut Block) -> HRESULT {
+    OPENED.store(true, Ordering::Release);
     let open = || {
         let configuration = text(configuration).filter(|name| !name.is_empty()).unwrap_or_else(|| "default".into());
-        let root = game().saves.join(format!("{:016X}", user::ID)).join(safe(&configuration));
+        let root = super::active_saves().join(format!("{:016X}", user::ID)).join(safe(&configuration));
         let patience = Patience::of(PATIENCE);
         patience.with(|| std::fs::create_dir_all(&root)).map_err(|e| failed(&configuration, &e))?;
         let _turn = turn();

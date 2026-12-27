@@ -295,10 +295,15 @@ pub(crate) fn next() -> Keys {
     }
     let answered = is_answered(RUNS_ITSELF.load(Relaxed), ANSWERS_START.load(Relaxed), out);
     let mut ours = 0;
-    let manual_confirm = CONFIRM_START_SCREEN.load(Acquire) && !world && !out;
+    let manual_confirm = CONFIRM_START_SCREEN.load(Acquire) && !world;
     let manual_pulse = manual_confirm && {
         let elapsed = clock().saturating_sub(CONFIRM_START_SINCE.load(Relaxed));
-        elapsed >= 90 && (elapsed - 90) % 750 < 180
+        if elapsed >= 1400 {
+            CONFIRM_START_SCREEN.store(false, Release);
+            false
+        } else {
+            elapsed >= 40 && elapsed % 600 < 220
+        }
     };
     if manual_pulse || answers(answered, reader.began.elapsed(), world) {
         ours |= A;

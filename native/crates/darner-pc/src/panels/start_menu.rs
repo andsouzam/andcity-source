@@ -3,8 +3,8 @@
 //! direct profile switching when multiple profiles exist, new-profile creation shortcut,
 //! Fullscreen Menu AndCity (`Opções`), and clean exit (`Sair`).
 
-use std::sync::atomic::{AtomicBool, Ordering::*};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::*};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{POINT, RECT};
@@ -24,16 +24,33 @@ use darner_input::pad;
 
 /// Minimum rendered swapchain frames before initial menu rises over the boot screen.
 const MIN_BOOT_FRAMES: u64 = 16;
+/// Hide delay after pressing Continue / Start Game so GTA VI's confirmation screen never flashes.
+const PLAY_CURTAIN_MS: u64 = 500;
 
 /// Once the user launches gameplay, stays true so loading screens never re-show the start menu.
 static LAUNCHED: AtomicBool = AtomicBool::new(false);
 static OPEN: AtomicBool = AtomicBool::new(false);
+static CLOSING: AtomicBool = AtomicBool::new(false);
+static CLOSING_UNTIL_MS: AtomicU64 = AtomicU64::new(0);
+static START_CLOCK: OnceLock<Instant> = OnceLock::new();
 static STATE: Mutex<StartState> = Mutex::new(StartState::new());
+
+fn clock_ms() -> u64 {
+    START_CLOCK.get_or_init(Instant::now).elapsed().as_millis() as u64
+}
+
+fn finish_closing_if_due() {
+    if CLOSING.load(Acquire) && (crate::render::frames::world_drawn() || clock_ms() >= CLOSING_UNTIL_MS.load(Relaxed)) {
+        CLOSING.store(false, Release);
+        LAUNCHED.store(true, Release);
+        OPEN.store(false, Release);
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum RowKind {
-    Play { has_save: bool, switch_to: Option<Profile> },
-    Profile { idx: usize, total: usize, active: bool, profile: Profile },
+    Play { has_save: bool },
+    Profile { idx: usize, total: usize, profile: Profile },
     Options,
     Quit,
 }
@@ -85,8 +102,12 @@ impl StartState {
 
 /// Whether the native initial start menu should own screen + input right now.
 pub(crate) fn should_show() -> bool {
+    finish_closing_if_due();
     if cfg!(test) || LAUNCHED.load(Relaxed) {
         return false;
+    }
+    if CLOSING.load(Acquire) {
+        return true;
     }
     if crate::render::frames::world_drawn() {
         LAUNCHED.store(true, Relaxed);
@@ -109,7 +130,8 @@ pub(crate) fn is_open() -> bool {
 
 /// Synchronizes `OPEN` with child screens (F1/map/awards pause `start_menu`).
 pub(crate) fn sync_visibility(f1_or_child_open: bool) -> bool {
-    let active = !f1_or_child_open && should_show();
+    finish_closing_if_due();
+    let active = CLOSING.load(Acquire) || (!f1_or_child_open && should_show());
     let was = OPEN.swap(active, Release);
     if active && !was {
         let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
@@ -136,28 +158,20 @@ fn loaded_profiles() -> (Vec<Profile>, Option<String>) {
 fn build_rows(st: &mut StartState) -> Vec<RowKind> {
     let (all, active_id) = loaded_profiles();
     let total = all.len();
-    if !st.profile_init {
-        st.profile_idx = active_id
-            .as_deref()
-            .and_then(|id| all.iter().position(|p| p.id == id))
-            .unwrap_or(0);
+    if let Some(pos) = active_id.as_deref().and_then(|id| all.iter().position(|p| p.id == id)) {
+        st.profile_idx = pos;
+        st.profile_init = true;
+    } else if !st.profile_init || st.profile_idx >= total {
+        st.profile_idx = 0;
         st.profile_init = true;
     }
-    if st.profile_idx >= total {
-        st.profile_idx = 0;
-    }
     let chosen = &all[st.profile_idx];
-    let is_active = active_id.as_deref() == Some(chosen.id.as_str());
     let has_save = crate::player::has_game_save(&chosen.id);
-    let mut rows = vec![RowKind::Play {
-        has_save,
-        switch_to: (!is_active).then(|| chosen.clone()),
-    }];
+    let mut rows = vec![RowKind::Play { has_save }];
     if total > 1 {
         rows.push(RowKind::Profile {
             idx: st.profile_idx,
             total,
-            active: is_active,
             profile: chosen.clone(),
         });
     }
@@ -171,11 +185,17 @@ fn build_rows(st: &mut StartState) -> Vec<RowKind> {
 
 /// Key/pad/mouse poll while `is_open()` is true. Returns `true` if a redraw is needed.
 pub(crate) fn poll(keys: &[u8], pad_state: &pad::PadState, picture: [u32; 2], now: Instant) -> bool {
+    finish_closing_if_due();
+    if CLOSING.load(Acquire) {
+        mouse::clear_menu_clicks();
+        return !OPEN.load(Relaxed);
+    }
     if picture[0] == 0 || picture[1] == 0 {
         return false;
     }
     enum PendingAction {
         Activate(RowKind),
+        StepProfile(isize),
         NewProfile,
     }
     let mut pending: Option<PendingAction> = None;
@@ -249,12 +269,7 @@ pub(crate) fn poll(keys: &[u8], pad_state: &pad::PadState, picture: [u32; 2], no
             st.note = None;
             redraw = true;
         } else if (left || right) && matches!(rows.get(st.selected), Some(RowKind::Profile { total, .. }) if *total > 1) {
-            if let Some(RowKind::Profile { total, .. }) = rows.get(st.selected) {
-                let n = *total;
-                st.profile_idx = if left { (st.profile_idx + n - 1) % n } else { (st.profile_idx + 1) % n };
-                st.note = None;
-                redraw = true;
-            }
+            pending = Some(PendingAction::StepProfile(if left { -1 } else { 1 }));
         } else if back {
             if st.selected + 1 != len {
                 st.selected = len - 1;
@@ -287,13 +302,8 @@ pub(crate) fn poll(keys: &[u8], pad_state: &pad::PadState, picture: [u32; 2], no
                         let hit = st.row_hits[idx].clone();
                         match hit.kind {
                             RowKind::Profile { total, .. } if total > 1 => {
-                                if hit.back_span.is_some_and(|(l, r)| pt.0 >= l && pt.0 < r) {
-                                    st.profile_idx = (st.profile_idx + total - 1) % total;
-                                    redraw = true;
-                                } else {
-                                    // Clicking main area right of arrows activates/switches or cycles forward.
-                                    pending = Some(PendingAction::Activate(hit.kind));
-                                }
+                                let step = if hit.back_span.is_some_and(|(l, r)| pt.0 >= l && pt.0 < r) { -1 } else { 1 };
+                                pending = Some(PendingAction::StepProfile(step));
                             }
                             other => {
                                 pending = Some(PendingAction::Activate(other));
@@ -320,6 +330,10 @@ pub(crate) fn poll(keys: &[u8], pad_state: &pad::PadState, picture: [u32; 2], no
             execute(kind);
             redraw = true;
         }
+        Some(PendingAction::StepProfile(delta)) => {
+            step_and_activate_profile(delta);
+            redraw = true;
+        }
         Some(PendingAction::NewProfile) => {
             create_profile_here();
             redraw = true;
@@ -329,27 +343,68 @@ pub(crate) fn poll(keys: &[u8], pad_state: &pad::PadState, picture: [u32; 2], no
     redraw
 }
 
+fn switch_to_profile(target: &Profile) {
+    let pt = !i18n::language().starts_with("en");
+    match crate::player::switch_profile_live(&target.id) {
+        Ok(true) => {
+            let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
+            let (all, _) = loaded_profiles();
+            if let Some(idx) = all.iter().position(|p| p.id == target.id) {
+                st.profile_idx = idx;
+                st.profile_init = true;
+            }
+            st.note = Some(if pt {
+                format!("Perfil ativo: {}", target.name)
+            } else {
+                format!("Active profile: {}", target.name)
+            });
+        }
+        Ok(false) => {}
+        Err(e) => {
+            let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
+            st.note = Some(e);
+        }
+    }
+}
+
+fn step_and_activate_profile(delta: isize) {
+    let (all, active_id) = loaded_profiles();
+    let total = all.len();
+    if total <= 1 {
+        return;
+    }
+    let cur = active_id
+        .as_deref()
+        .and_then(|id| all.iter().position(|p| p.id == id))
+        .unwrap_or_else(|| STATE.lock().unwrap_or_else(|e| e.into_inner()).profile_idx.min(total - 1));
+    let next = ((cur as isize + delta).rem_euclid(total as isize)) as usize;
+    switch_to_profile(&all[next]);
+}
+
 fn create_profile_here() {
     let pt = !i18n::language().starts_with("en");
     let res = crate::player::add_profile();
-    let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
     match res {
         Ok(Some(profile)) => {
+            let _ = crate::player::switch_profile_live(&profile.id);
+            let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
             let (all, _) = loaded_profiles();
             if let Some(idx) = all.iter().position(|p| p.id == profile.id) {
                 st.profile_idx = idx;
+                st.profile_init = true;
             }
             if all.len() > 1 {
-                st.selected = 1; // Jump directly to the Perfil selector row.
+                st.selected = 1; // Focus the Perfil selector row right away.
             }
             st.note = Some(if pt {
-                format!("Perfil criado: {} — pressione Enter para ativá-lo.", profile.name)
+                format!("Perfil criado e ativado: {}", profile.name)
             } else {
-                format!("Profile created: {} — press Enter to switch.", profile.name)
+                format!("Profile created & active: {}", profile.name)
             });
-            tracing::info!("start_menu: created profile {} ({})", profile.name, profile.id);
+            tracing::info!("start_menu: created & activated profile {} ({})", profile.name, profile.id);
         }
         Ok(None) => {
+            let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
             st.note = Some(if pt {
                 "Limite máximo de perfis atingido.".to_owned()
             } else {
@@ -357,6 +412,7 @@ fn create_profile_here() {
             });
         }
         Err(e) => {
+            let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
             st.note = Some(format!("Erro ao criar perfil: {e}"));
         }
     }
@@ -364,21 +420,19 @@ fn create_profile_here() {
 
 fn execute(kind: RowKind) {
     match kind {
-        RowKind::Play { switch_to: Some(target), .. } | RowKind::Profile { active: false, profile: target, .. } => {
-            tracing::info!("start_menu: switching profile -> {} ({})", target.name, target.id);
-            let _ = crate::player::switch_profile(&target.id);
-        }
-        RowKind::Profile { active: true, total, .. } => {
-            if total > 1 {
-                let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
-                st.profile_idx = (st.profile_idx + 1) % total;
+        RowKind::Profile { .. } => step_and_activate_profile(1),
+        RowKind::Play { .. } => {
+            if !CLOSING.load(Acquire) {
+                let pt = !i18n::language().starts_with("en");
+                CLOSING_UNTIL_MS.store(clock_ms().saturating_add(PLAY_CURTAIN_MS), Release);
+                CLOSING.store(true, Release);
+                {
+                    let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
+                    st.note = Some(if pt { "Carregando...".to_owned() } else { "Loading...".to_owned() });
+                }
+                darner_input::trigger_start_confirm();
+                tracing::info!("start_menu: Launching game -> keeping opaque screen for {}ms", PLAY_CURTAIN_MS);
             }
-        }
-        RowKind::Play { switch_to: None, .. } => {
-            LAUNCHED.store(true, Release);
-            OPEN.store(false, Release);
-            darner_input::trigger_start_confirm();
-            tracing::info!("start_menu: Launching game -> dismissing boot screen");
         }
         RowKind::Options => {
             OPEN.store(false, Release);
@@ -445,10 +499,8 @@ pub(crate) fn paint(picture: [u32; 2]) -> Option<Pane> {
         let mut back_span = None;
 
         match kind {
-            RowKind::Play { has_save, switch_to } => {
-                let label = if let Some(target) = switch_to {
-                    if pt { format!("Entrar ({})", target.name) } else { format!("Switch ({})", target.name) }
-                } else if *has_save {
+            RowKind::Play { has_save } => {
+                let label = if *has_save {
                     if pt { "Continuar".to_owned() } else { "Continue".to_owned() }
                 } else if pt {
                     "Iniciar Game".to_owned()
@@ -457,7 +509,7 @@ pub(crate) fn paint(picture: [u32; 2]) -> Option<Pane> {
                 };
                 c.text_mid((left + 20.0 * k) as i32, mid_y, &label, lface, label_ink, false);
             }
-            RowKind::Profile { idx: pidx, total, active, profile } => {
+            RowKind::Profile { idx: pidx, total, profile } => {
                 let label = if pt { "Perfil" } else { "Profile" };
                 c.text_mid((left + 20.0 * k) as i32, mid_y, label, lface, label_ink, false);
                 let right_pad = left + list_w - 16.0 * k;
@@ -467,14 +519,7 @@ pub(crate) fn paint(picture: [u32; 2]) -> Option<Pane> {
                 back_span = Some(((arrow_l - aw - 12.0 * k).max(0.0) as u32, (arrow_l + 4.0 * k) as u32));
                 let cnt = format!("{}  /  {}", pidx + 1, total);
                 let cw = c.text_mid((arrow_l - aw - 14.0 * k) as i32, mid_y, &cnt, cnt_face, sub_ink, true) as f32;
-                let tag = if *active {
-                    profile.name.clone()
-                } else if pt {
-                    format!("{} (Trocar)", profile.name)
-                } else {
-                    format!("{} (Switch)", profile.name)
-                };
-                c.text_mid((arrow_l - aw - 14.0 * k - cw - 14.0 * k) as i32, mid_y, &tag, vface, label_ink, true);
+                c.text_mid((arrow_l - aw - 14.0 * k - cw - 14.0 * k) as i32, mid_y, &profile.name, vface, label_ink, true);
             }
             RowKind::Options => {
                 c.text_mid((left + 20.0 * k) as i32, mid_y, if pt { "Opções" } else { "Options" }, lface, label_ink, false);
@@ -545,20 +590,8 @@ pub(crate) fn paint(picture: [u32; 2]) -> Option<Pane> {
 
 fn help_for(kind: &RowKind, pt: bool) -> (String, String) {
     match kind {
-        RowKind::Play { has_save, switch_to } => {
-            if let Some(target) = switch_to {
-                if pt {
-                    (
-                        format!("TROCAR PARA {}", target.name.to_uppercase()),
-                        format!("O perfil {} será ativado para esta sessão (reinicia brevemente para carregar os saves e o progresso exclusivos desse perfil).", target.name),
-                    )
-                } else {
-                    (
-                        format!("SWITCH TO {}", target.name.to_uppercase()),
-                        format!("Activates profile {} for this session by reloading into its own isolated saves and storage.", target.name),
-                    )
-                }
-            } else if *has_save {
+        RowKind::Play { has_save } => {
+            if *has_save {
                 if pt {
                     ("CONTINUAR".to_owned(), "Carrega o save existente deste perfil diretamente em Leonida.".to_owned())
                 } else {
@@ -570,24 +603,16 @@ fn help_for(kind: &RowKind, pt: bool) -> (String, String) {
                 ("START GAME".to_owned(), "Starts a new game straight into Leonida without the default boot screen.".to_owned())
             }
         }
-        RowKind::Profile { profile, active, .. } => {
+        RowKind::Profile { profile, .. } => {
             if pt {
                 (
                     "PERFIL".to_owned(),
-                    if *active {
-                        format!("Perfil em uso: {}. Use Esquerda / Direita para escolher outro perfil.", profile.name)
-                    } else {
-                        format!("Perfil selecionado: {}. Pressione Enter ou clique para reiniciar neste perfil.", profile.name)
-                    },
+                    format!("Perfil ativo: {}. Use Esquerda / Direita para alternar de perfil instantaneamente sem reiniciar.", profile.name),
                 )
             } else {
                 (
                     "PROFILE".to_owned(),
-                    if *active {
-                        format!("Active profile: {}. Use Left / Right to pick another profile.", profile.name)
-                    } else {
-                        format!("Selected profile: {}. Press Enter or click to restart under this profile.", profile.name)
-                    },
+                    format!("Active profile: {}. Use Left / Right to switch profiles instantaneously without restarting.", profile.name),
                 )
             }
         }
@@ -669,10 +694,11 @@ mod tests {
 
     #[test]
     fn start_menu_rows_adapt_to_save_and_multiple_profiles() {
+        assert_eq!(PLAY_CURTAIN_MS, 500);
         let mut st = StartState::new();
         let single = build_rows(&mut st);
         assert_eq!(single.len(), 3);
-        assert!(matches!(single[0], RowKind::Play { has_save: false, .. }));
+        assert!(matches!(single[0], RowKind::Play { has_save: false }));
         assert_eq!(single[1], RowKind::Options);
         assert_eq!(single[2], RowKind::Quit);
     }

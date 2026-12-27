@@ -35,9 +35,10 @@ pub(crate) fn begins(data: &Path, game: &Path) -> PathBuf {
     let mut all = profiles::load(data);
     let listed = all.len();
     all.push(profiles::benchmark());
-    let wanted = std::env::var(PROFILE).ok().map(|id| id.trim().to_owned()).filter(|id| !id.is_empty());
+    let wanted_env = std::env::var(PROFILE).ok().map(|id| id.trim().to_owned()).filter(|id| !id.is_empty());
+    let wanted = wanted_env.clone().or_else(|| profiles::remembered(data));
     let found = wanted.as_ref().and_then(|id| all.iter().find(|p| p.id == *id));
-    if let (Some(id), None) = (&wanted, found) {
+    if let (Some(id), None) = (&wanted_env, found) {
         tracing::warn!("{PROFILE}={id}: there is no such profile; the first one plays");
     }
     let plays = found.unwrap_or(&all[0]).clone();
@@ -77,8 +78,32 @@ pub fn switch_profile(id: &str) -> Result<(), String> {
     if !all_profiles().iter().any(|p| p.id == id) {
         return Err(format!("there is no profile {id}"));
     }
+    if let Ok(data) = shared() {
+        let _ = profiles::remember(data, id);
+    }
     system::again(vec![(PROFILE, id.to_owned())], Vec::new());
     Ok(())
+}
+
+/// Switches to `id` instantaneously in-process before saves mount (returning `Ok(true)`),
+/// falling back to a process restart (`Ok(false)`) only if gameplay/saves have already loaded.
+pub fn switch_profile_live(id: &str) -> Result<bool, String> {
+    let all = all_profiles();
+    let target = all.iter().find(|p| p.id == id).cloned().ok_or_else(|| format!("there is no profile {id}"))?;
+    let data = shared().map_err(|e| e.to_string())?;
+    let _ = profiles::remember(data, &target.id);
+    if system::saves_opened() || crate::render::frames::world_drawn() {
+        system::again(vec![(PROFILE, target.id)], Vec::new());
+        return Ok(false);
+    }
+    let own = profiles::folder(data, &target.id);
+    system::set_profile_dirs(&own)?;
+    profiles::set_active(data, target.clone());
+    if let Some(said) = save_share::switch_active(&own) {
+        tracing::info!("{said}");
+    }
+    tracing::info!("profile: switched live in-process to {} ({})", target.name, target.id);
+    Ok(true)
 }
 
 fn shared() -> std::io::Result<&'static Path> {
@@ -208,6 +233,31 @@ mod tests {
         assert_eq!(import(&data, &share, "theirs", true).unwrap(), Done::Yes);
         assert!(save_share::staged(&data) && std::fs::read_to_string(data.join("saves/a/0")).unwrap() == "mine");
         assert!(import(&data, &share, r"..\data", true).is_err());
+        std::fs::remove_dir_all(&at).unwrap();
+    }
+
+    #[test]
+    fn live_profile_switch_updates_dirs_and_persists_choice() {
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                system::clear_profile_dirs_for_test();
+            }
+        }
+        let _reset = Reset;
+        let at = std::env::temp_dir().join(format!("larp-live-prof-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&at);
+        std::fs::create_dir_all(&at).unwrap();
+        let p2 = profiles::add(&at).unwrap().unwrap();
+        profiles::remember(&at, &p2.id).unwrap();
+        assert_eq!(profiles::remembered(&at).as_deref(), Some(p2.id.as_str()));
+
+        let own_p2 = profiles::folder(&at, &p2.id);
+        system::set_profile_dirs(&own_p2).unwrap();
+        assert_eq!(system::active_saves(), own_p2.join("saves"));
+        assert_eq!(system::active_storage(), own_p2.join("storage"));
+        assert!(own_p2.join("temp").is_dir());
+        drop(_reset);
         std::fs::remove_dir_all(&at).unwrap();
     }
 }

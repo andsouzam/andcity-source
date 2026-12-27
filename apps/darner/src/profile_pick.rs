@@ -25,6 +25,11 @@ use std::path::PathBuf;
 /// itself. `false`: the player closed the choice and does not want to play.
 #[cfg(windows)]
 pub(crate) fn before_play(data: &std::path::Path) -> bool {
+    // Profile creation and instant in-process switching now happen directly in the in-game start menu;
+    // keep the standalone external picker opt-in via DARNER_PROFILE_PICK=1 or `darner profiles`.
+    if !std::env::var_os("DARNER_PROFILE_PICK").is_some_and(|v| v == "1") {
+        return true;
+    }
     let all = profiles::load(data);
     if !asks(&all, std::env::var("DARNER_PROFILE").ok().as_deref()) {
         return true;

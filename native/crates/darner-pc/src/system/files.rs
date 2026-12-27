@@ -8,7 +8,7 @@ use std::ffi::{CStr, c_char};
 use std::io;
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Mutex, OnceLock, RwLock};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::Duration;
 
@@ -40,7 +40,7 @@ impl Drive {
 }
 
 /// The game's own (`g`), and the one for what it needs only for a while (`t`).
-static DRIVES: OnceLock<[Drive; 2]> = OnceLock::new();
+static DRIVES: RwLock<Option<[Drive; 2]>> = RwLock::new(None);
 
 /// How many words the engine has room for in a path, with its end.
 const ROOM: usize = 256;
@@ -68,8 +68,17 @@ fn real(drives: &[Drive], spelled: &str) -> Vec<u16> {
     }
 }
 
-fn drives() -> &'static [Drive] {
-    DRIVES.get().map_or(&[], |drives| drives)
+fn resolve(spelled: &str) -> Vec<u16> {
+    let guard = DRIVES.read().unwrap_or_else(|e| e.into_inner());
+    real(guard.as_ref().map_or(&[][..], |d| d.as_slice()), spelled)
+}
+
+/// Switches the temporary drive (`t:`) folder when changing profiles before gameplay opens files.
+pub(super) fn set_temporary(temporary: &Path) {
+    let mut guard = DRIVES.write().unwrap_or_else(|e| e.into_inner());
+    if let Some(drives) = guard.as_mut() {
+        drives[1] = Drive::new(b't', temporary);
+    }
 }
 
 /// A file that is open for reading at any place, by any number of threads at once.
@@ -396,7 +405,7 @@ unsafe fn path_of(path: *const c_char) -> Option<String> {
 /// The engine wants a path as Windows has it, into its room of [`ROOM`] words.
 extern "system" fn path(out: *mut u16, path: *const c_char) -> *mut u16 {
     // SAFETY: the engine's text.
-    let mut there = unsafe { path_of(path) }.map(|path| real(drives(), &path)).unwrap_or_default();
+    let mut there = unsafe { path_of(path) }.map(|path| resolve(&path)).unwrap_or_default();
     if there.len() >= ROOM {
         said(format_args!("a path is too long for the engine: {}", String::from_utf16_lossy(&there)));
         there.clear();
@@ -438,7 +447,7 @@ macro_rules! of_c {
 
 /// Where a file with this name is, with an end.
 fn there(name: &str) -> Vec<u16> {
-    let there = real(drives(), &spelled(name));
+    let there = resolve(&spelled(name));
     listed(format_args!("{name}, past the engine: {}", String::from_utf16_lossy(&there)));
     there.into_iter().chain([0]).collect()
 }
@@ -478,7 +487,7 @@ extern "C" fn open_stream(name: *const c_char, how: *const c_char) -> Stream {
 extern "system" fn attributes(path: *const c_char) -> u32 {
     // SAFETY: the engine's text.
     let Some(path) = (unsafe { path_of(path) }) else { return INVALID_FILE_ATTRIBUTES };
-    let there: Vec<u16> = real(drives(), &path).into_iter().chain([0]).collect();
+    let there: Vec<u16> = resolve(&path).into_iter().chain([0]).collect();
     // SAFETY: a path with its end.
     unsafe { GetFileAttributesW(there.as_ptr()) }
 }
@@ -487,7 +496,7 @@ extern "system" fn attributes(path: *const c_char) -> u32 {
 fn opened(path: *const c_char) -> *const GameFile {
     // SAFETY: the engine's text.
     let Some(path) = (unsafe { path_of(path) }) else { return std::ptr::null() };
-    let there: Vec<u16> = real(drives(), &path).into_iter().chain([0]).collect();
+    let there: Vec<u16> = resolve(&path).into_iter().chain([0]).collect();
     let file = match File::open(&there, &path) {
         Ok(file) => file,
         // (It asks for many that are not there, by names a part of the game may have.)
@@ -575,8 +584,12 @@ extern "system" fn end() {}
 /// # Safety
 /// `base` is where the game's program is mapped, of the build this is for, and nothing of it runs yet.
 pub(super) unsafe fn install(base: usize, folder: &Path, temporary: &Path) -> Result<(), String> {
-    if DRIVES.set([Drive::new(b'g', folder), Drive::new(b't', temporary)]).is_err() {
-        return Err("the game's files are installed already".into());
+    {
+        let mut guard = DRIVES.write().unwrap_or_else(|e| e.into_inner());
+        if guard.is_some() {
+            return Err("the game's files are installed already".into());
+        }
+        *guard = Some([Drive::new(b'g', folder), Drive::new(b't', temporary)]);
     }
     let replace = |what: &str, rva: usize, entry: &[u8], ours: usize| {
         // SAFETY: a function of the build's, compared with how it begins, and ours takes what it takes.

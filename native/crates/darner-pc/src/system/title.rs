@@ -148,7 +148,7 @@ pub(super) fn imports() -> Vec<Ours> {
 
 /// The folder for what the game keeps besides its saves, with a separator at its end.
 pub(super) extern "system" fn folder(size: usize, buffer: *mut u8, used: *mut usize) -> HRESULT {
-    let folder = game().storage.to_string_lossy().replace('/', "\\");
+    let folder = super::active_storage().to_string_lossy().replace('/', "\\");
     put_text(&format!("{}\\", folder.trim_end_matches('\\')), size, buffer, used)
 }
 
@@ -172,7 +172,8 @@ fn bytes_in(folder: &Path) -> u64 {
 }
 
 pub(super) extern "system" fn room(out: *mut Room) -> HRESULT {
-    let (folder, all) = (&game().storage, game().storage_bytes);
+    let storage = super::active_storage();
+    let (folder, all) = (&storage, game().storage_bytes);
     let used = bytes_in(folder);
     let free = all.saturating_sub(used);
     put(out, Room { free_on_disk: free.min(free_on_disk(folder)), free, used, all })
