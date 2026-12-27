@@ -11,9 +11,10 @@ use std::time::{Duration, Instant};
 use super::online::Field;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Target {
+pub(in crate::panels) enum Target {
     Online(Field),
     MapSearch,
+    StartMenu,
 }
 
 /// The keys drawn: five lines of ten, then a line of [`SPECIAL`].
@@ -23,7 +24,7 @@ pub(super) const SPECIAL: [Special; 5] = [Special::Caps, Special::Space, Special
 const COLS: usize = 10;
 const LETTERS: usize = CHARS.len() * COLS;
 /// Every key: the letters, then the specials.
-pub(super) const KEYS: usize = LETTERS + SPECIAL.len();
+pub(in crate::panels) const KEYS: usize = LETTERS + SPECIAL.len();
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Special {
@@ -37,7 +38,7 @@ pub(super) enum Special {
 /// The box open: what it is for, the text, the most letters it takes, whether the text is
 /// shown as dots (a password), the key the pad is on, Caps, and a held direction's repeat.
 #[derive(Clone, Debug, PartialEq)]
-pub(super) struct TextBox {
+pub(in crate::panels) struct TextBox {
     pub field: Target,
     pub text: String,
     pub max: usize,
@@ -49,7 +50,7 @@ pub(super) struct TextBox {
 
 /// What a key or button did.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum Outcome {
+pub(in crate::panels) enum Outcome {
     /// Still typing (whether anything changed).
     Typing(bool),
     /// Done: the text.
@@ -58,35 +59,35 @@ pub(super) enum Outcome {
 }
 
 /// Directions as the menu's bits (`menu::UP` ...).
-const UP: u32 = super::menu::UP;
-const DOWN: u32 = super::menu::DOWN;
-const LEFT: u32 = super::menu::LEFT;
-const RIGHT: u32 = super::menu::RIGHT;
+pub(in crate::panels) const UP: u32 = super::menu::UP;
+pub(in crate::panels) const DOWN: u32 = super::menu::DOWN;
+pub(in crate::panels) const LEFT: u32 = super::menu::LEFT;
+pub(in crate::panels) const RIGHT: u32 = super::menu::RIGHT;
 const REPEAT_AFTER: Duration = Duration::from_millis(350);
 const REPEAT_EVERY: Duration = Duration::from_millis(90);
 
 /// Pad buttons (`modules::gameinput`).
-pub(super) const PAD_MENU: u32 = 0x1;
-pub(super) const PAD_A: u32 = 0x4;
-pub(super) const PAD_B: u32 = 0x8;
-pub(super) const PAD_X: u32 = 0x10;
-pub(super) const PAD_Y: u32 = 0x20;
-pub(super) const PAD_LB: u32 = 0x400;
-pub(super) const PAD_RB: u32 = 0x800;
+pub(in crate::panels) const PAD_MENU: u32 = 0x1;
+pub(in crate::panels) const PAD_A: u32 = 0x4;
+pub(in crate::panels) const PAD_B: u32 = 0x8;
+pub(in crate::panels) const PAD_X: u32 = 0x10;
+pub(in crate::panels) const PAD_Y: u32 = 0x20;
+pub(in crate::panels) const PAD_LB: u32 = 0x400;
+pub(in crate::panels) const PAD_RB: u32 = 0x800;
 
 impl TextBox {
-    pub(super) fn new(field: Target, text: String, max: usize, masked: bool) -> Self {
+    pub(in crate::panels) fn new(field: Target, text: String, max: usize, masked: bool) -> Self {
         let text = text.chars().take(max).collect();
         // The cursor starts on q.
         Self { field, text, max, masked, at: COLS, caps: false, repeat: None }
     }
 
     /// A key's face.
-    pub(super) fn label(&self, key: usize) -> String {
+    pub(in crate::panels) fn label(&self, key: usize) -> String {
         self.label_for(key, darner_core::i18n::language().starts_with("pt"))
     }
 
-    pub(super) fn label_for(&self, key: usize, pt: bool) -> String {
+    pub(in crate::panels) fn label_for(&self, key: usize, pt: bool) -> String {
         match key {
             k if k < LETTERS => {
                 let c = CHARS[k / COLS].as_bytes()[k % COLS] as char;
@@ -103,11 +104,11 @@ impl TextBox {
     }
 
     /// The text as shown: dots for a password.
-    pub(super) fn shown(&self) -> String {
+    pub(in crate::panels) fn shown(&self) -> String {
         if self.masked { "•".repeat(self.text.chars().count()) } else { self.text.clone() }
     }
 
-    pub(super) fn push(&mut self, c: char) -> bool {
+    pub(in crate::panels) fn push(&mut self, c: char) -> bool {
         if c.is_control() || self.text.chars().count() >= self.max {
             return false;
         }
@@ -125,7 +126,7 @@ impl TextBox {
     }
 
     /// A key taken (A on it, or a click): what it did. `clipboard` gives the Paste key's text.
-    pub(super) fn press(&mut self, key: usize, clipboard: impl FnOnce() -> Option<String>) -> Outcome {
+    pub(in crate::panels) fn press(&mut self, key: usize, clipboard: impl FnOnce() -> Option<String>) -> Outcome {
         if key < LETTERS {
             let c = self.label(key).chars().next().unwrap_or(' ');
             return Outcome::Typing(self.push(c));
@@ -160,7 +161,7 @@ impl TextBox {
 
     /// One poll of the pad: `held` the menu's direction bits held, `pad` the buttons down
     /// now and `before` at the last poll. Directions repeat while held.
-    pub(super) fn pad(&mut self, held: u32, pad: u32, before: u32, now: Instant, clipboard: impl FnOnce() -> Option<String>) -> Outcome {
+    pub(in crate::panels) fn pad(&mut self, held: u32, pad: u32, before: u32, now: Instant, clipboard: impl FnOnce() -> Option<String>) -> Outcome {
         let fresh = pad & !before;
         if fresh & PAD_B != 0 {
             return Outcome::Cancel;
@@ -207,7 +208,7 @@ impl TextBox {
 
     /// One poll of the keyboard: the keys pressed this poll (virtual-key codes) and their
     /// letters in the keyboard's layout (`typed`), `ctrl` held.
-    pub(super) fn keys(&mut self, fresh: &[u8], ctrl: bool, typed: impl Fn(u8) -> Option<char>, clipboard: impl FnOnce() -> Option<String>) -> Outcome {
+    pub(in crate::panels) fn keys(&mut self, fresh: &[u8], ctrl: bool, typed: impl Fn(u8) -> Option<char>, clipboard: impl FnOnce() -> Option<String>) -> Outcome {
         let mut changed = false;
         let mut clipboard = Some(clipboard);
         for &vk in fresh {
@@ -240,7 +241,7 @@ pub(super) fn typing_key(vk: u8) -> bool {
 }
 
 /// A key's letter in the keyboard's layout, with Shift, Caps Lock and AltGr as held now.
-pub(super) fn typed(vk: u8) -> Option<char> {
+pub(in crate::panels) fn typed(vk: u8) -> Option<char> {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, GetKeyState, GetKeyboardLayout, MapVirtualKeyW, ToUnicodeEx};
     let mut state = [0u8; 256];
     // SAFETY: plain Win32 reads of the keyboard; the buffers are ours and sized as passed.

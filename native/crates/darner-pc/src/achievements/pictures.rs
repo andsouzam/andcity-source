@@ -46,6 +46,65 @@ enum Source<'a> {
     File(&'a Path),
 }
 
+/// Decodes an in-memory PNG/JPEG/BMP image into `(width, height, straight_alpha_bgra)`.
+pub(crate) fn decode_bytes(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    decode_sized(Source::Bytes(bytes), None).ok()
+}
+
+/// Decodes a disk image file and center-crops/scales it cleanly to `side x side` straight-alpha BGRA.
+pub(crate) fn decode_file_square(path: &Path, side: u32) -> Option<Vec<u8>> {
+    use windows::Win32::Foundation::GENERIC_READ;
+    use windows::Win32::Graphics::Imaging::{
+        CLSID_WICImagingFactory, GUID_WICPixelFormat32bppBGRA, GUID_WICPixelFormat32bppPBGRA, IWICBitmapSource,
+        IWICImagingFactory, IWICPalette, WICBitmapDitherTypeNone, WICBitmapInterpolationModeFant,
+        WICBitmapPaletteTypeCustom, WICDecodeMetadataCacheOnDemand,
+    };
+    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
+    use windows::core::{Interface, PCWSTR};
+    use std::os::windows::ffi::OsStrExt;
+    if side == 0 || side > 4096 {
+        return None;
+    }
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    // SAFETY: local WIC COM objects created and released on this thread.
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let factory: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
+        let decoder = factory
+            .CreateDecoderFromFilename(PCWSTR(wide.as_ptr()), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand)
+            .ok()?;
+        let frame = decoder.GetFrame(0).ok()?;
+        let to_pre = factory.CreateFormatConverter().ok()?;
+        to_pre
+            .Initialize(&frame, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None::<&IWICPalette>, 0.0, WICBitmapPaletteTypeCustom)
+            .ok()?;
+        let (mut w, mut h) = (0u32, 0u32);
+        frame.GetSize(&mut w, &mut h).ok()?;
+        let crop_side = w.min(h);
+        if crop_side == 0 || w > 8192 || h > 8192 {
+            return None;
+        }
+        let clipper = factory.CreateBitmapClipper().ok()?;
+        let rect = windows::Win32::Graphics::Imaging::WICRect {
+            X: ((w - crop_side) / 2) as i32,
+            Y: ((h - crop_side) / 2) as i32,
+            Width: crop_side as i32,
+            Height: crop_side as i32,
+        };
+        clipper.Initialize(&to_pre, &rect).ok()?;
+        let scaler = factory.CreateBitmapScaler().ok()?;
+        scaler.Initialize(&clipper, side, side, WICBitmapInterpolationModeFant).ok()?;
+        let to_straight = factory.CreateFormatConverter().ok()?;
+        to_straight
+            .Initialize(&scaler, &GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone, None::<&IWICPalette>, 0.0, WICBitmapPaletteTypeCustom)
+            .ok()?;
+        let source: IWICBitmapSource = to_straight.cast().ok()?;
+        let mut pixels = vec![0u8; (side * side * 4) as usize];
+        source.CopyPixels(std::ptr::null(), side * 4, &mut pixels).ok()?;
+        Some(pixels)
+    }
+}
+
 fn decode(source: Source<'_>) -> Result<Vec<u8>, windows::core::Error> {
     decode_sized(source, Some(SIZE)).map(|(_, _, px)| px)
 }

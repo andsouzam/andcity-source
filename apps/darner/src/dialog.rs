@@ -157,10 +157,11 @@ mod win {
             SetBkMode(dc, 1);
 
             let right = st.layout.width - DialogLayout::MARGIN;
+            crate::ui_theme::draw_app_icon(dc, scaled(DialogLayout::MARGIN), scaled(DialogLayout::HEADER_TOP), scaled(24));
             text(
                 dc,
                 &st.heading.to_uppercase(),
-                [DialogLayout::MARGIN, DialogLayout::HEADER_TOP, right, 48],
+                [DialogLayout::MARGIN + 32, DialogLayout::HEADER_TOP, right, 48],
                 19,
                 true,
                 if st.is_error { t.amber } else { t.text },

@@ -4835,6 +4835,7 @@ fn close_text_box(s: &mut State, outcome: textbox::Outcome) {
                 s.menu.look.row[tab] = 0;
                 s.menu.look.top = None;
             }
+            textbox::Target::StartMenu => {}
         }
     }
 }
@@ -4888,6 +4889,7 @@ fn text_box_view(s: &State) -> Option<dmenu::TextBox> {
     let title = match tb.field {
         textbox::Target::Online(field) => t(online::field_title(field)).to_owned(),
         textbox::Target::MapSearch => t("map.search.title").to_owned(),
+        textbox::Target::StartMenu => String::new(),
     };
     Some(dmenu::TextBox {
         title,

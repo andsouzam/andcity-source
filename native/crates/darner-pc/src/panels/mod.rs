@@ -584,7 +584,13 @@ impl Panels {
                 self.key_again = None;
             }
             Some(Event::Char(ch)) => crate::map::page::on_char(ch),
-            Some(Event::Text(text)) => f1::typed(&text),
+            Some(Event::Text(text)) => {
+                if start_menu::is_open() {
+                    start_menu::typed(&text);
+                } else {
+                    f1::typed(&text);
+                }
+            }
             _ => {}
         }
         let limits = rows::limits();
@@ -619,6 +625,10 @@ impl Panels {
             }
             start_menu::sync_visibility(map_open || awards_page::is_open() || OPEN.load(Relaxed))
         };
+        let typing = f1::takes_text() || start_menu::takes_text();
+        if std::mem::replace(&mut self.typing, typing) != typing {
+            crate::system::window::takes_text(typing);
+        }
         let was_start = std::mem::replace(&mut self.was_start_menu, start_open);
         let start_toggled = start_open != was_start;
         let start_changed = if start_open {
@@ -736,10 +746,6 @@ impl Panels {
             f1::from_pad(self.keys.is_empty());
         }
         OPEN.store(f1::input_with_state(held, pads.buttons, &self.keys), Relaxed);
-        let typing = f1::takes_text();
-        if std::mem::replace(&mut self.typing, typing) != typing {
-            crate::system::window::takes_text(typing);
-        }
     }
 
     /// The keys and pads on the achievements' page. `key`: one that went down, and whether it was down already.

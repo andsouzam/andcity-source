@@ -41,9 +41,15 @@ pub(crate) fn begins(data: &Path, game: &Path) -> PathBuf {
     if let (Some(id), None) = (&wanted_env, found) {
         tracing::warn!("{PROFILE}={id}: there is no such profile; the first one plays");
     }
-    let plays = found.unwrap_or(&all[0]).clone();
+    let plays = found.cloned().unwrap_or_else(|| Profile {
+        id: profiles::MAIN.to_owned(),
+        colour: 0,
+        name: "Player 1".to_owned(),
+    });
     let own = profiles::folder(data, &plays.id);
-    if listed > 1 || plays.id != profiles::MAIN {
+    if listed == 0 {
+        tracing::info!("profile: no existing profile found on disk -> prompting creator on start menu");
+    } else if listed > 1 || plays.id != profiles::MAIN {
         tracing::info!("profile {} of {} plays ({}), with its saves in {}", plays.id, listed, plays.name, own.display());
     }
     profiles::set_active(data, plays);
@@ -63,6 +69,98 @@ pub fn all_profiles() -> Vec<Profile> {
 /// One more, with saves of its own; `None`: there are as many as there can be. It plays once it is switched to.
 pub fn add_profile() -> std::io::Result<Option<Profile>> {
     profiles::add(shared()?)
+}
+
+pub fn profile_meta(id: &str) -> profiles::ProfileMeta {
+    let Some(data) = profiles::data_folder().or_else(|| SHARED.get().cloned()) else {
+        return profiles::ProfileMeta::default();
+    };
+    profiles::meta_of(&data, id)
+}
+
+pub fn resolved_profile_avatar(id: &str) -> String {
+    let Some(data) = profiles::data_folder().or_else(|| SHARED.get().cloned()) else {
+        return profiles::default_preset_key(id).to_owned();
+    };
+    profiles::resolved_avatar_key(&data, id)
+}
+
+pub fn avatar_pixels_256(id: &str) -> Option<Vec<u8>> {
+    let data = profiles::data_folder().or_else(|| SHARED.get().cloned())?;
+    profiles::avatar_pixels_256(&data, id)
+}
+
+pub fn rename_profile(id: &str, name: &str) -> std::io::Result<bool> {
+    profiles::rename(shared()?, id, name)
+}
+
+pub fn verify_profile_password(id: &str, attempt: &str) -> bool {
+    let Some(data) = profiles::data_folder().or_else(|| SHARED.get().cloned()) else {
+        return false;
+    };
+    profiles::verify_password(&data, id, attempt)
+}
+
+pub fn set_profile_password(id: &str, current: Option<&str>, new_pw: &str) -> Result<(), profiles::ProfileError> {
+    let data = shared().map_err(|_| profiles::ProfileError::Io)?;
+    profiles::set_password(data, id, current, new_pw)
+}
+
+pub fn set_profile_protected(id: &str, on: bool, password: Option<&str>) -> Result<(), profiles::ProfileError> {
+    let data = shared().map_err(|_| profiles::ProfileError::Io)?;
+    profiles::set_protected(data, id, on, password)
+}
+
+pub fn delete_profile_checked(id: &str, password: Option<&str>) -> Result<(), profiles::ProfileError> {
+    let data = shared().map_err(|_| profiles::ProfileError::Io)?;
+    let was_active = profiles::active().is_some_and(|p| p.id == id);
+    profiles::remove_checked(data, id, password)?;
+    let remaining = profiles::load(data);
+    if let Some(first) = remaining.first() {
+        if was_active {
+            let _ = try_switch_profile_in_process(&first.id);
+        }
+    } else {
+        profiles::clear_active();
+        let _ = system::set_profile_dirs(data);
+    }
+    Ok(())
+}
+
+pub fn create_profile_with_avatar(name: &str, avatar_key: &str, custom_bgra_512: Option<&[u8]>) -> Result<Profile, String> {
+    let data = shared().map_err(|e| e.to_string())?;
+    let key_arg = if avatar_key == "custom" { None } else { Some(avatar_key) };
+    let profile = profiles::create_profile(data, name, key_arg)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "Limite máximo de perfis atingido.".to_owned())?;
+    if avatar_key == "custom"
+        && let Some(bytes) = custom_bgra_512
+    {
+        profiles::write_custom_avatar_512(data, &profile.id, bytes)?;
+    }
+    let _ = try_switch_profile_in_process(&profile.id);
+    Ok(profile)
+}
+
+pub fn pick_custom_avatar_preview() -> Result<Option<(Vec<u8>, Vec<u8>)>, String> {
+    let Some(bytes_512) = profiles::pick_and_decode_custom_avatar()? else {
+        return Ok(None);
+    };
+    let preview_256 = profiles::downsample_512_to_256(&bytes_512);
+    Ok(Some((bytes_512, preview_256)))
+}
+
+pub fn preset_avatar_pixels_256(key: &str) -> Option<Vec<u8>> {
+    profiles::preset_pixels_256(key)
+}
+
+pub fn set_profile_avatar(id: &str, key: &str) -> std::io::Result<()> {
+    profiles::set_avatar(shared()?, id, key)
+}
+
+pub fn choose_custom_profile_avatar(id: &str) -> Result<bool, String> {
+    let data = shared().map_err(|e| e.to_string())?;
+    profiles::choose_custom_avatar(data, id)
 }
 
 /// Whether `profile_id` currently has a saved game on disk (excluding standalone settings containers).

@@ -48,6 +48,24 @@ pub(super) fn render(v: &MenuView, out_w: u32, out_h: u32) -> Option<(Canvas, Hi
     let title_y = 54.0 * k;
     let header_w = c.text_mid(list_x0 as i32, title_y as i32, header_title, title_face, palette::TEXT_WHITE, false) as f32;
 
+    if v.search.is_none()
+        && let Some((lw, lh, px_bgra)) = vice_theme::logo_vi_white()
+    {
+        let logo_h = 46.0 * k;
+        let logo_w = logo_h * (*lw as f32 / (*lh).max(1) as f32);
+        vice_theme::draw_bitmap(
+            &mut c,
+            right_edge - logo_w,
+            title_y - logo_h * 0.52,
+            logo_w,
+            logo_h,
+            *lw,
+            *lh,
+            px_bgra,
+            0.9,
+        );
+    }
+
     // Optional interactive Search box (only visible when user activates '/' search).
     if let Some(words) = &v.search {
         let sx1 = right_edge;

@@ -184,11 +184,50 @@ mod imp {
     }
 
     pub(super) fn icons(game: &Path, sizes: [u32; 2]) -> Result<[isize; 2], String> {
+        if let Ok(built) = embedded_icons(sizes) {
+            return Ok(built);
+        }
         let sources = game_logos(game);
         if sources.is_empty() {
-            return Err("the game's folder names no picture for one".into());
+            return Err("no icon sources available".to_owned());
         }
         Ok([png_icon(&sources, sizes[0])?, png_icon(&sources, sizes[1])?])
+    }
+
+    fn embedded_icons(sizes: [u32; 2]) -> Result<[isize; 2], String> {
+        const LOGO_256: &[u8] = include_bytes!("../panels/assets/logo_icon_256.png");
+        let (sw, sh, src) = crate::achievements::pictures::decode_bytes(LOGO_256)
+            .ok_or_else(|| "built-in logo decode failed".to_owned())?;
+        Ok([scaled_icon(&src, sw, sh, sizes[0])?, scaled_icon(&src, sw, sh, sizes[1])?])
+    }
+
+    fn scaled_icon(src: &[u8], sw: u32, sh: u32, size: u32) -> Result<isize, String> {
+        if sw == size && sh == size {
+            return make_icon(src, size);
+        }
+        let mut out = vec![0u8; (size * size * 4) as usize];
+        for y in 0..size {
+            let fy = ((y as f32 + 0.5) / size as f32 * sh as f32 - 0.5).clamp(0.0, sh.saturating_sub(1) as f32);
+            let y0 = fy.floor() as u32;
+            let y1 = (y0 + 1).min(sh - 1);
+            let ty = fy - y0 as f32;
+            for x in 0..size {
+                let fx = ((x as f32 + 0.5) / size as f32 * sw as f32 - 0.5).clamp(0.0, sw.saturating_sub(1) as f32);
+                let x0 = fx.floor() as u32;
+                let x1 = (x0 + 1).min(sw - 1);
+                let tx = fx - x0 as f32;
+                let sample = |xx: u32, yy: u32, c: usize| -> f32 {
+                    f32::from(src[((yy * sw + xx) as usize) * 4 + c])
+                };
+                let dst = ((y * size + x) as usize) * 4;
+                for c in 0..4 {
+                    let top = sample(x0, y0, c) * (1.0 - tx) + sample(x1, y0, c) * tx;
+                    let bot = sample(x0, y1, c) * (1.0 - tx) + sample(x1, y1, c) * tx;
+                    out[dst + c] = (top * (1.0 - ty) + bot * ty).round().clamp(0.0, 255.0) as u8;
+                }
+            }
+        }
+        make_icon(&out, size)
     }
 
     fn png_icon(sources: &[(u32, PathBuf)], size: u32) -> Result<isize, String> {

@@ -236,3 +236,157 @@ pub(in crate::panels) fn draw_footer_prompts(
     }
     rects
 }
+
+/// Decoded full-color official Grand Theft Auto VI logo (`width, height, straight_alpha_bgra`).
+pub(in crate::panels) fn logo_color() -> Option<&'static (u32, u32, Vec<u8>)> {
+    static CACHE: std::sync::OnceLock<Option<(u32, u32, Vec<u8>)>> = std::sync::OnceLock::new();
+    CACHE
+        .get_or_init(|| crate::achievements::pictures::decode_bytes(include_bytes!("../../assets/logo_color.png")))
+        .as_ref()
+}
+
+/// Decoded white VI palm silhouette mark (`width, height, straight_alpha_bgra`).
+pub(in crate::panels) fn logo_vi_white() -> Option<&'static (u32, u32, Vec<u8>)> {
+    static CACHE: std::sync::OnceLock<Option<(u32, u32, Vec<u8>)>> = std::sync::OnceLock::new();
+    CACHE
+        .get_or_init(|| crate::achievements::pictures::decode_bytes(include_bytes!("../../assets/logo_vi_white.png")))
+        .as_ref()
+}
+
+fn sample_bgra(src: &[u8], sw: u32, sh: u32, u: f32, v: f32) -> (f32, f32, f32, f32) {
+    let fx = (u * sw as f32 - 0.5).clamp(0.0, (sw.saturating_sub(1)) as f32);
+    let fy = (v * sh as f32 - 0.5).clamp(0.0, (sh.saturating_sub(1)) as f32);
+    let x0 = fx.floor() as u32;
+    let y0 = fy.floor() as u32;
+    let x1 = (x0 + 1).min(sw - 1);
+    let y1 = (y0 + 1).min(sh - 1);
+    let tx = fx - x0 as f32;
+    let ty = fy - y0 as f32;
+    let px = |x: u32, y: u32| -> [f32; 4] {
+        let at = (y * sw + x) as usize * 4;
+        [
+            f32::from(src[at]),
+            f32::from(src[at + 1]),
+            f32::from(src[at + 2]),
+            f32::from(src[at + 3]),
+        ]
+    };
+    let p00 = px(x0, y0);
+    let p10 = px(x1, y0);
+    let p01 = px(x0, y1);
+    let p11 = px(x1, y1);
+    let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
+    let b = lerp(lerp(p00[0], p10[0], tx), lerp(p01[0], p11[0], tx), ty);
+    let g = lerp(lerp(p00[1], p10[1], tx), lerp(p01[1], p11[1], tx), ty);
+    let r = lerp(lerp(p00[2], p10[2], tx), lerp(p01[2], p11[2], tx), ty);
+    let a = lerp(lerp(p00[3], p10[3], tx), lerp(p01[3], p11[3], tx), ty) / 255.0;
+    (b, g, r, a)
+}
+
+/// Composites a straight-alpha BGRA image onto `c` with bilinear filtering.
+#[allow(clippy::too_many_arguments)]
+pub(in crate::panels) fn draw_bitmap(
+    c: &mut Canvas,
+    dst_x: f32,
+    dst_y: f32,
+    dst_w: f32,
+    dst_h: f32,
+    src_w: u32,
+    src_h: u32,
+    src_bgra: &[u8],
+    alpha: f32,
+) {
+    if dst_w <= 0.5 || dst_h <= 0.5 || src_w == 0 || src_h == 0 || alpha <= 0.0 {
+        return;
+    }
+    let expected = (src_w as usize) * (src_h as usize) * 4;
+    if src_bgra.len() < expected {
+        return;
+    }
+    let (cw, ch, buf) = c.pixels_bgra_mut();
+    let x0 = (dst_x.floor() as i32).max(0);
+    let y0 = (dst_y.floor() as i32).max(0);
+    let x1 = ((dst_x + dst_w).ceil() as i32).min(cw as i32);
+    let y1 = ((dst_y + dst_h).ceil() as i32).min(ch as i32);
+    let alpha = alpha.clamp(0.0, 1.0);
+    for py in y0..y1 {
+        let v = ((py as f32 + 0.5 - dst_y) / dst_h).clamp(0.0, 1.0);
+        for px in x0..x1 {
+            let u = ((px as f32 + 0.5 - dst_x) / dst_w).clamp(0.0, 1.0);
+            let (sb, sg, sr, sa) = sample_bgra(src_bgra, src_w, src_h, u, v);
+            let a = (sa * alpha).clamp(0.0, 1.0);
+            if a <= 0.002 {
+                continue;
+            }
+            let at = (py as usize * cw as usize + px as usize) * 4;
+            let inv = 1.0 - a;
+            buf[at] = (f32::from(buf[at]) * inv + sb * a).round().clamp(0.0, 255.0) as u8;
+            buf[at + 1] = (f32::from(buf[at + 1]) * inv + sg * a).round().clamp(0.0, 255.0) as u8;
+            buf[at + 2] = (f32::from(buf[at + 2]) * inv + sr * a).round().clamp(0.0, 255.0) as u8;
+            buf[at + 3] = 0xFF;
+        }
+    }
+}
+
+/// Draws a square straight-alpha BGRA portrait inside a smooth rounded box with an optional rim.
+#[allow(clippy::too_many_arguments)]
+pub(in crate::panels) fn draw_rounded_portrait(
+    c: &mut Canvas,
+    dst_x: f32,
+    dst_y: f32,
+    side: f32,
+    radius: f32,
+    src_w: u32,
+    src_h: u32,
+    src_bgra: &[u8],
+    border_col: Option<Rgb>,
+    border_px: f32,
+) {
+    if side <= 2.0 || src_w == 0 || src_h == 0 || src_bgra.len() < (src_w as usize * src_h as usize * 4) {
+        return;
+    }
+    let (cw, ch, buf) = c.pixels_bgra_mut();
+    let r = radius.min(side * 0.5).max(0.0);
+    let cx = dst_x + side * 0.5;
+    let cy = dst_y + side * 0.5;
+    let half = side * 0.5 - r;
+    let x0 = ((dst_x - border_px - 1.0).floor() as i32).max(0);
+    let y0 = ((dst_y - border_px - 1.0).floor() as i32).max(0);
+    let x1 = ((dst_x + side + border_px + 1.0).ceil() as i32).min(cw as i32);
+    let y1 = ((dst_y + side + border_px + 1.0).ceil() as i32).min(ch as i32);
+    for py in y0..y1 {
+        let fy = py as f32 + 0.5;
+        let v = ((fy - dst_y) / side).clamp(0.0, 1.0);
+        for px in x0..x1 {
+            let fx = px as f32 + 0.5;
+            let qx = (fx - cx).abs() - half;
+            let qy = (fy - cy).abs() - half;
+            let outside = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt() + qx.max(qy).min(0.0) - r;
+            let inside = (0.5 - outside).clamp(0.0, 1.0);
+            if inside <= 0.002 {
+                continue;
+            }
+            let at = (py as usize * cw as usize + px as usize) * 4;
+            if border_px > 0.0
+                && let Some(bcol) = border_col
+                && outside > -border_px
+            {
+                let rim = ((outside + border_px + 0.5).clamp(0.0, 1.0) * inside).clamp(0.0, 1.0);
+                let inv = 1.0 - rim;
+                buf[at] = (f32::from(buf[at]) * inv + f32::from(bcol.2) * rim).round().clamp(0.0, 255.0) as u8;
+                buf[at + 1] = (f32::from(buf[at + 1]) * inv + f32::from(bcol.1) * rim).round().clamp(0.0, 255.0) as u8;
+                buf[at + 2] = (f32::from(buf[at + 2]) * inv + f32::from(bcol.0) * rim).round().clamp(0.0, 255.0) as u8;
+                buf[at + 3] = 0xFF;
+                continue;
+            }
+            let u = ((fx - dst_x) / side).clamp(0.0, 1.0);
+            let (sb, sg, sr, sa) = sample_bgra(src_bgra, src_w, src_h, u, v);
+            let a = (sa * inside).clamp(0.0, 1.0);
+            let inv = 1.0 - a;
+            buf[at] = (f32::from(buf[at]) * inv + sb * a).round().clamp(0.0, 255.0) as u8;
+            buf[at + 1] = (f32::from(buf[at + 1]) * inv + sg * a).round().clamp(0.0, 255.0) as u8;
+            buf[at + 2] = (f32::from(buf[at + 2]) * inv + sr * a).round().clamp(0.0, 255.0) as u8;
+            buf[at + 3] = 0xFF;
+        }
+    }
+}

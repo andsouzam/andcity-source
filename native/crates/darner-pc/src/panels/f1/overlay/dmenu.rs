@@ -1058,20 +1058,21 @@ fn render_in(v: &MenuView, height: u32, out_w: u32, out_h: u32, publish_map: boo
     c.stroke_border(border(pct), box_h, theme::BORDER);
     c.shade((0.0, 0.0, p(w), p(4.0)), theme::PINK, theme::CYAN, 1.0, 1.0);
 
-    // Draw the four tapered wings in menu units so the logo scales with the text.
-    for (side, ink) in [(-1.0, theme::PINK), (1.0, theme::CYAN)] {
-        for i in 0..22 {
-            let d = i as f32;
-            let x = 48.0 + side * (3.0 + d);
-            let half = (d / 22.0 * std::f32::consts::PI).sin() * 3.5;
-            for y in [40.0 - d * 0.46, 42.0 + d * 0.21] {
-                c.shade((p(x), p(y - half), p(x + 1.2), p(y + half + 0.5)), ink, ink, 1.0, 1.0);
-            }
-        }
-    }
-    for i in 0..6 {
-        let y = 36.0 + i as f32 * 4.8;
-        c.round_rect((p(46.5), p(y), p(50.5), p(y + 4.0)), p(1.5), theme::PINK, theme::CYAN, 1.0, None);
+    // Official GTA VI logo emblem beside the header title.
+    if let Some((lw, lh, px_bgra)) = super::vice_theme::logo_color() {
+        let logo_h = p(36.0);
+        let logo_w = logo_h * (*lw as f32 / (*lh).max(1) as f32);
+        super::vice_theme::draw_bitmap(
+            &mut c,
+            p(22.0),
+            p(44.0) - logo_h * 0.5,
+            logo_w,
+            logo_h,
+            *lw,
+            *lh,
+            px_bgra,
+            1.0,
+        );
     }
     c.text_mid(
         px(84.0),
@@ -2209,46 +2210,74 @@ pub(super) fn draw_modals(
     // The text box: a field, then the keyboard, over the middle of the box.
     if let Some(tb) = &v.text_box {
         hits.typing = true;
-        let half = (w / 2.0 - 16.0).min(330.0);
-        let (x0, y0, x1, y1) = (w / 2.0 - half, h / 2.0 - 200.0, w / 2.0 + half, h / 2.0 + 200.0);
-        c.round_rect((p(x0), p(y0), p(x1), p(y1)), p(12.0), theme::BG, theme::ROW_HI, 1.0, None);
-        c.round_rect((p(x0), p(y0), p(x1), p(y1)), p(12.0), theme::PINK, theme::CYAN, 1.0, Some(p(2.0)));
-        c.text_mid(px(x0 + 24.0), px(y0 + 32.0), &tb.title, font(21.0, true), theme::TEXT, false);
-        // The field, with a caret.
-        let (fx0, fy0, fx1, fy1) = (x0 + 24.0, y0 + 56.0, x1 - 24.0, y0 + 96.0);
-        c.round_rect((p(fx0), p(fy0), p(fx1), p(fy1)), p(8.0), theme::LABEL, theme::LABEL, 0.9, Some(p(1.5)));
-        let face = font(17.0, false);
-        let mut shown = format!("{}|", tb.text);
-        let room = px(fx1 - fx0 - 24.0);
-        while shown.chars().count() > 1 && c.text_size(&shown, face).0 > room {
-            shown.remove(0);
-        }
-        c.text_mid(px(fx0 + 12.0), px((fy0 + fy1) / 2.0), &shown, face, theme::TEXT, false);
-        // The keys: ten a line, the last line's five two wide.
-        let (kx0, ky0) = (x0 + 24.0, fy1 + 16.0);
-        let kw = (x1 - x0 - 48.0) / 10.0;
-        let kh = 38.0;
-        let key_face = font(15.0, true);
-        for (i, label) in tb.keys.iter().enumerate() {
-            let (row, col, span) = if i < 50 { (i / 10, i % 10, 1.0) } else { (5, (i - 50) * 2, 2.0) };
-            let bx0 = kx0 + col as f32 * kw + 2.0;
-            let by0 = ky0 + row as f32 * (kh + 4.0);
-            let (bx1, by1) = (bx0 + kw * span - 4.0, by0 + kh);
-            hits.keys.push((i, rect(bx0, by0, bx1, by1)));
-            let on = i == tb.at;
-            if on {
-                c.round_rect((p(bx0), p(by0), p(bx1), p(by1)), p(6.0), theme::PINK, theme::CYAN, 1.0, None);
-            } else {
-                c.round_rect((p(bx0), p(by0), p(bx1), p(by1)), p(6.0), theme::ROW_HI, theme::ROW_HI, 1.0, None);
-            }
-            let tw = c.text_size(label, key_face).0 as f32 / k;
-            c.text_mid(px((bx0 + bx1) / 2.0 - tw / 2.0), px((by0 + by1) / 2.0), label, key_face, if on { theme::BG } else { theme::TEXT }, false);
-        }
-        let hy = ky0 + 6.0 * (kh + 4.0) + 14.0;
-        for (n, line) in wrapped(c, &tb.hint, body, px(x1 - x0 - 48.0)).into_iter().enumerate() {
-            c.text_mid(px(x0 + 24.0), px(hy) + n as i32 * px(18.0), &line, body, theme::LABEL, false);
-        }
+        hits.keys.extend(draw_text_box_card(c, &tb.title, &tb.text, &tb.keys, tb.at, &tb.hint, w, h, k));
     }
+}
+
+/// Renders a centered interactive virtual-keyboard modal card and returns clickable `[x0, y0, x1, y1]` key hitboxes.
+#[allow(clippy::too_many_arguments)]
+pub(in crate::panels) fn draw_text_box_card(
+    c: &mut Canvas,
+    title: &str,
+    text: &str,
+    keys: &[String],
+    at: usize,
+    hint: &str,
+    w: f32,
+    h: f32,
+    k: f32,
+) -> Vec<(usize, [u32; 4])> {
+    let p = |x: f32| x * k;
+    let px = |x: f32| (x * k).round() as i32;
+    let font = |size: f32, bold: bool| Face::ui((size * k).round().max(10.0) as u32, bold);
+    let rect = |x0: f32, y0: f32, x1: f32, y1: f32| {
+        [
+            (x0 * k).round().max(0.0) as u32,
+            (y0 * k).round().max(0.0) as u32,
+            (x1 * k).round() as u32,
+            (y1 * k).round() as u32,
+        ]
+    };
+    let mut key_hits = Vec::with_capacity(keys.len());
+    let body = font(17.0, false);
+    let half = (w / 2.0 - 16.0).min(330.0);
+    let (x0, y0, x1, y1) = (w / 2.0 - half, h / 2.0 - 200.0, w / 2.0 + half, h / 2.0 + 200.0);
+    c.round_rect((p(x0), p(y0), p(x1), p(y1)), p(12.0), theme::BG, theme::ROW_HI, 1.0, None);
+    c.round_rect((p(x0), p(y0), p(x1), p(y1)), p(12.0), theme::PINK, theme::CYAN, 1.0, Some(p(2.0)));
+    c.text_mid(px(x0 + 24.0), px(y0 + 32.0), title, font(21.0, true), theme::TEXT, false);
+    let (fx0, fy0, fx1, fy1) = (x0 + 24.0, y0 + 56.0, x1 - 24.0, y0 + 96.0);
+    c.round_rect((p(fx0), p(fy0), p(fx1), p(fy1)), p(8.0), theme::LABEL, theme::LABEL, 0.9, Some(p(1.5)));
+    let face = font(17.0, false);
+    let mut shown = format!("{text}|");
+    let room = px(fx1 - fx0 - 24.0);
+    while shown.chars().count() > 1 && c.text_size(&shown, face).0 > room {
+        shown.remove(0);
+    }
+    c.text_mid(px(fx0 + 12.0), px((fy0 + fy1) / 2.0), &shown, face, theme::TEXT, false);
+    let (kx0, ky0) = (x0 + 24.0, fy1 + 16.0);
+    let kw = (x1 - x0 - 48.0) / 10.0;
+    let kh = 38.0;
+    let key_face = font(15.0, true);
+    for (i, label) in keys.iter().enumerate() {
+        let (row, col, span) = if i < 50 { (i / 10, i % 10, 1.0) } else { (5, (i - 50) * 2, 2.0) };
+        let bx0 = kx0 + col as f32 * kw + 2.0;
+        let by0 = ky0 + row as f32 * (kh + 4.0);
+        let (bx1, by1) = (bx0 + kw * span - 4.0, by0 + kh);
+        key_hits.push((i, rect(bx0, by0, bx1, by1)));
+        let on = i == at;
+        if on {
+            c.round_rect((p(bx0), p(by0), p(bx1), p(by1)), p(6.0), theme::PINK, theme::CYAN, 1.0, None);
+        } else {
+            c.round_rect((p(bx0), p(by0), p(bx1), p(by1)), p(6.0), theme::ROW_HI, theme::ROW_HI, 1.0, None);
+        }
+        let tw = c.text_size(label, key_face).0 as f32 / k;
+        c.text_mid(px((bx0 + bx1) / 2.0 - tw / 2.0), px((by0 + by1) / 2.0), label, key_face, if on { theme::BG } else { theme::TEXT }, false);
+    }
+    let hy = ky0 + 6.0 * (kh + 4.0) + 14.0;
+    for (n, line) in wrapped(c, hint, body, px(x1 - x0 - 48.0)).into_iter().enumerate() {
+        c.text_mid(px(x0 + 24.0), px(hy) + n as i32 * px(18.0), &line, body, theme::LABEL, false);
+    }
+    key_hits
 }
 
 /// Whether a pixel is the box's ground (its dark gradient), which the game may show through.

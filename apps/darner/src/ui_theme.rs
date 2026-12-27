@@ -298,3 +298,21 @@ pub(crate) unsafe fn pill(
         }
     }
 }
+
+/// Draws the executable's embedded GTA VI application icon at `(x, y)` sized `size x size`.
+///
+/// # Safety
+/// `dc` must be a valid GDI device context.
+#[cfg(windows)]
+pub(crate) unsafe fn draw_app_icon(dc: windows_sys::Win32::Graphics::Gdi::HDC, x: i32, y: i32, size: i32) {
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{DI_NORMAL, DrawIconEx, IMAGE_ICON, LR_SHARED, LoadImageW};
+    // SAFETY: reads read-only icon resource ID 1 from current executable module and draws cleanly into `dc`.
+    unsafe {
+        let inst = GetModuleHandleW(std::ptr::null());
+        let icon = LoadImageW(inst, 1usize as *const u16, IMAGE_ICON, size, size, LR_SHARED);
+        if !icon.is_null() {
+            DrawIconEx(dc, x, y, icon, size, size, 0, std::ptr::null_mut(), DI_NORMAL);
+        }
+    }
+}

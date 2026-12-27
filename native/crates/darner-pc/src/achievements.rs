@@ -18,8 +18,8 @@ use crate::panels;
 
 pub(crate) mod page;
 pub(crate) mod pause;
+pub(crate) mod pictures;
 mod sync;
-mod pictures;
 /// (The classic version's own file: one place for the numbers.)
 #[path = "../../../../crates/darner-hle/src/achievements/rarity.rs"]
 mod rarity;

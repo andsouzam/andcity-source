@@ -21,7 +21,7 @@ mod online;
 pub(crate) mod overlay;
 mod picture;
 mod share;
-mod textbox;
+pub(in crate::panels) mod textbox;
 mod tools;
 mod trainer;
 
@@ -37,6 +37,8 @@ pub use extra::{by_menu, set_by_menu};
 pub(crate) use extra::set_by_rows;
 pub(crate) use bench_run::goes_on as benchmark_goes_on;
 pub(crate) use menu::{BACK, CONFIRM, DOWN, LEFT, NEXT_PAGE, PREV_PAGE, RESET, RESET_ALL, RIGHT, TOGGLE, UP, from_pad, input_with_state, takes_text, typed};
+pub(in crate::panels) fn clipboard_text() -> Option<String> { online::clipboard() }
+pub(in crate::panels) use textbox as f1_textbox;
 
 /// An option's value: one of its choices, or none, which is what it is by itself.
 type Pick = Option<usize>;

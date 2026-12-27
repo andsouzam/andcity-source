@@ -584,8 +584,9 @@ mod window {
             gradient(dc, &RECT { left: 0, top: 0, right: client.right, bottom: scaled(4) }, theme().pink, theme().cyan);
             SetBkMode(dc, 1);
             let right = SIZE.0 - MARGIN;
-            // The header, small caps style: capitals, spaced.
-            text(dc, &super::tr(look().title).to_uppercase(), [MARGIN, 18, right, 50], 21, true, theme().text, DT_LEFT | DT_VCENTER, 2);
+            // The header, small caps style: capitals, spaced, with application logo.
+            crate::ui_theme::draw_app_icon(dc, scaled(MARGIN), scaled(20), scaled(24));
+            text(dc, &super::tr(look().title).to_uppercase(), [MARGIN + 32, 18, right, 50], 21, true, theme().text, DT_LEFT | DT_VCENTER, 2);
             text(dc, crate::header::build_name(), [MARGIN, 30, right, 50], 13, false, theme().muted, DT_RIGHT, 0);
             gradient(dc, &rect([MARGIN, 54, right, 55]), theme().pink, theme().cyan);
             let step_colour = if p.finished { theme().mint } else { theme().label };
