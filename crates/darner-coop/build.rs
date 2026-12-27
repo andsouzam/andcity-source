@@ -508,7 +508,7 @@ fn emit_preview_version_res(out_dir: &PathBuf) {
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
-    println!("cargo:rerun-if-changed=rvas-1.0.2.1.json");
+    println!("cargo:rerun-if-changed=rvas-b99f876b.json");
     let out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR set by cargo"));
     // No names catalogue: the multiplayer reads names only for Menyoo's menu.
     fs::write(out_dir.join("embedded_names.json"), b"").expect("write embedded_names.json");
@@ -517,8 +517,8 @@ fn main() {
         "pub const HAS_EMBEDDED_NAMES: bool = false;\npub const EMBEDDED_NAMES_JSON: &str = \"\";\n",
     )
     .expect("write embedded_names_gen.rs");
-    // The addresses for build 1.0.2.1, from Menyoo DX12 v4.3.2's release.
+    // The addresses for build b99f876b, from Menyoo DX12 v4.3.2's release.
     let manifest = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
-    let text = fs::read_to_string(manifest.join("rvas-1.0.2.1.json")).expect("read rvas-1.0.2.1.json");
+    let text = fs::read_to_string(manifest.join("rvas-b99f876b.json")).expect("read rvas-b99f876b.json");
     fs::write(out_dir.join("embedded_rvas_gen.rs"), generate_packed_rs(&text)).expect("write embedded_rvas_gen.rs");
 }

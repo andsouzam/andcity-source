@@ -155,6 +155,8 @@ struct Reader {
     xbox: [Option<PadState>; PADS],
     /// What they and those beside them read, by our places.
     pads: [Option<PadState>; PADS],
+    /// Which places are Nintendo's Switch Pro or paired Joy-Con.
+    nintendo: [bool; PADS],
     /// What the PlayStation pads read, by their numbers.
     reports: Vec<(u64, PadState)>,
     /// The pads whose motors turn.
@@ -186,6 +188,7 @@ impl Reader {
             auto: AutoHid::default(),
             xbox: [None; PADS],
             pads: [None; PADS],
+            nintendo: [false; PADS],
             reports: Vec::new(),
             motors: Vec::new(),
             pad_used: false,
@@ -222,7 +225,8 @@ impl Reader {
             over(&mut pads);
         }
         let hid = self.reports.first().map(|&(_, pad)| pad);
-        let used = select_host_pads(mode, &mut pads, active, hid);
+        let nintendo = self.nintendo;
+        let used = select_host_pads(mode, &mut pads, active, hid, &nintendo);
         Pads { all: joined_input(mode, &pads, hid), used }
     }
 
@@ -272,7 +276,8 @@ pub(crate) fn next() -> Keys {
     if let Some(script) = &mut reader.script {
         script.advance(Instant::now(), made, world);
     }
-    reader.pads = pads::read(&mut reader.xbox);
+    reader.pads = pads::read(&mut reader.xbox, &mut reader.nintendo);
+    crate::truekeys::pad::set_nintendo_pad(reader.nintendo.iter().any(|&nintendo| nintendo));
     crate::pad::note_other_pad(reader.pads.iter().any(Option::is_some));
     let now = reader.began.elapsed().as_micros() as u64;
     let Pads { all, used } = reader.pads(playstation::mode(), !pads::left_out(), now, playstation::pads_into);
@@ -287,6 +292,7 @@ pub(crate) fn next() -> Keys {
         reader.pad_used = true;
     }
     let mut pad = flight::pad(reader.game_pad(out, all));
+    crate::sdl::gyro::allow(focused && !out);
     if let Some(told) = crate::aim::told() {
         (told.stick)(pad.right_x, pad.right_y, crate::vehicle::seat() != crate::vehicle::Seat::None);
     }
@@ -337,7 +343,7 @@ pub(crate) fn next() -> Keys {
     let mut typed = match typed {
         Some(typed) => typed.pad,
         // (TrueKeys has the keys from the engine's table.)
-        None if reader.pad_used || crate::truekeys::on() => PadState::REST,
+        None if reader.pad_used || crate::truekeys::on() || crate::library::controls_are_a_mods() => PadState::REST,
         None => fallback(keyboard),
     };
     let confirm_key = crate::truekeys::on() && !down.is_empty() && (down.has(0x01) || down.has(0x0D) || down.has(0x20));
@@ -364,9 +370,14 @@ pub(crate) fn next() -> Keys {
     if !pad.pressed() && (!keyboard.is_empty() || typed.pressed()) {
         note_input(LastInput::KeyboardMouse);
     }
+    let mut pad = with_keys(pad, &typed);
+    // (Mods that sit in the console's controller library have their say, but not while a panel of ours is open.)
+    if let Some(theirs) = crate::library::through(pad, keyboard).filter(|_| !out) {
+        (pad, keyboard) = theirs;
+    }
     {
         let mut shown = lock(&SHOWN);
-        shown.next(with_keys(pad, &typed));
+        shown.next(pad);
         shown.ours = ours;
     }
     drop(guard);

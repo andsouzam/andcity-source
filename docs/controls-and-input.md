@@ -8,9 +8,11 @@ Turn on **Mouse & keyboard** in **F1 → Controls** or use a KBM launcher. Fresh
 
 ### Native: TrueKeys
 
-Started as Native (the default), the keyboard and mouse are played with **TrueKeys** by FiveNine: each key does the game's own action for what you are doing, prompts show your keys, and the mouse turns the camera directly. The keys and options are in `%LOCALAPPDATA%\darner\truekeys.ini`; a saved change counts within a second, only lines under `[native]` need a new start. A file made by a version up to v2026.12.24.04 gets one line at the next start, without which its nitro key did nothing. A `truekeys.ini` beside the game is taken over the first time. Mouse sensitivity, up and down swapped and the camera in vehicles are also in **F1 → Controls**.
+Started as Native (the default), the keyboard and mouse are played with **TrueKeys** by FiveNine: each key does the game's own action for what you are doing, prompts show your keys, and the mouse turns the camera directly. The keys and options are in `%LOCALAPPDATA%\darner\truekeys.ini`; a saved change counts within a second, only lines under `[native]` need a new start. A file made by a version up to v2026.12.24.04 gets one line at the next start, without which its nitro key did nothing, and one made up to v2026.12.25.01 gets I J K L as the pad's right stick in stores and on screens, if those keys are free. A `truekeys.ini` beside the game is taken over the first time. Mouse sensitivity, up and down swapped and the camera in vehicles are also in **F1 → Controls**.
 
 **F1 → Controls → Keyboard and mouse controls** set to **Darner** brings back Darner's own controls with the key bindings page, from the next start. What follows is about those, and about Classic.
+
+**A mod that brings its own keyboard and mouse** (in the `mods` folder) has them instead: once it has taken the game's camera and input, TrueKeys and Darner's own controls stay off, and the button pictures are the mod's. Nothing has to be set for it. Controllers go through the mod too, and Frame Warp has no camera to turn. Keys the mod has for its own menu may be Darner's as well (F2 opens Darner's limits): change one of the two. The log says `a mod brings its own keyboard and mouse`. Mods that only read the controller, for a menu of theirs, get the pad and the keyboard from Darner's stand-in for the console's controller library.
 
 ### Capturing & Releasing the Mouse
 - In `auto`, an active physical controller takes priority. Keyboard/mouse mapping returns after the last active pad has been idle for 300 ms, or immediately when it disconnects. `mnk` keeps the configured bindings available regardless of past controller input.
@@ -77,12 +79,12 @@ walk = none
 
 - **Horn / radio / headlights** (Classic PC binds `G`, `Q` and `H`). With keyboard driving enabled, these keys sound the horn, open the radio / vehicle menu, and toggle headlights.
 
-- **Keys work actions, not pad buttons** (Classic PC and Custom, build 1.0.2.1; in the Darner layout keys press their pad buttons). A row named after a pad button works that button's action for where you are (on foot, in a vehicle, flying) and its menu actions; Confirm and Cancel only work menus. On foot, Jump (A), Crouch (B), Enter vehicle (Y), Cover (RB), Interact and D-pad Right, D-pad Up, Look behind (RS), and the Jump / Crouch / Take cover (on foot) rows press the pad button itself, so the game's prompts that read those buttons answer; at the wheel the handbrake key presses A, Cancel leaves the Crouch / Back (B) key to B and D-pad Up presses D-pad Up. The sticks, triggers, weapon wheel, radio wheel, melee, D-pad Down / Left, and every key under the game's menus, the map, the weapon wheel and the phone stay on the pad button. On the phone, left click selects and right click goes back. Details in [controls-actions.md](controls-actions.md).
-- **One key per game action** (build 1.0.2.1). Where one pad button does several things, Key bindings has a key for each: Horn, Nitrous, Headlights, Headlights: next mode, Duck, Auto drive, Cinematic camera, indicators, radio stations and radio on / off, Exit vehicle, Holster / draw weapon, Sprint / Jump / Crouch / Take cover / Phone / Switch character / Character wheel / Special ability on foot, Map and Skip cutscene. These keys work the game's own action through the script hook, not a pad button, and only in their context (a vehicle key keeps its on-foot binding on foot). All are unbound by default except Classic PC's horn (`G`) and headlights (`H`). Without the script hook, Horn, Nitrous and Headlights press LS, LS with full throttle, and X at the wheel as before; the others do nothing. The full list is in [controls-actions.md](controls-actions.md).
+- **Keys work actions, not pad buttons** (Classic PC and Custom, build b99f876b; in the Darner layout keys press their pad buttons). A row named after a pad button works that button's action for where you are (on foot, in a vehicle, flying) and its menu actions; Confirm and Cancel only work menus. On foot, Jump (A), Crouch (B), Enter vehicle (Y), Cover (RB), Interact and D-pad Right, D-pad Up, Look behind (RS), and the Jump / Crouch / Take cover (on foot) rows press the pad button itself, so the game's prompts that read those buttons answer; at the wheel the handbrake key presses A, Cancel leaves the Crouch / Back (B) key to B and D-pad Up presses D-pad Up. The sticks, triggers, weapon wheel, radio wheel, melee, D-pad Down / Left, and every key under the game's menus, the map, the weapon wheel and the phone stay on the pad button. On the phone, left click selects and right click goes back. Details in [controls-actions.md](controls-actions.md).
+- **One key per game action** (build b99f876b). Where one pad button does several things, Key bindings has a key for each: Horn, Nitrous, Headlights, Headlights: next mode, Duck, Auto drive, Cinematic camera, indicators, radio stations and radio on / off, Exit vehicle, Holster / draw weapon, Sprint / Jump / Crouch / Take cover / Phone / Switch character / Character wheel / Special ability on foot, Map and Skip cutscene. These keys work the game's own action through the script hook, not a pad button, and only in their context (a vehicle key keeps its on-foot binding on foot). All are unbound by default except Classic PC's horn (`G`) and headlights (`H`). Without the script hook, Horn, Nitrous and Headlights press LS, LS with full throttle, and X at the wheel as before; the others do nothing. The full list is in [controls-actions.md](controls-actions.md).
 
 - **Pilot-seat flight keys** (Classic PC, configurable with the flight bindings in `controls.ini`). Hold `W` to accelerate or climb in a helicopter and `S` to brake or descend. `A` / `D` work the rudder. To take off in a plane, build speed with `W` and keep it held while pulling the nose up with `Num5` or `K`. `Num8` / `I` lower the nose. `Num4` / `J` and `Num6` / `L` roll left and right. `Num+` / `Num-` are alternate throttle keys and `Num7` / `Num9` are alternate rudder keys. `Space` / `Num0` fire and `G` toggles the landing gear. Turn NumLock on to use the numpad. Mouse buttons keep their trigger inputs unless a flight binding claims them. Set `flight_mouse = 1` (or `DARNER_FLIGHT_MOUSE=1`) to control pitch and roll with the mouse in the pilot seat.
 
-These need build 1.0.2.1 (checked at start) and change nothing when left off.
+These need build b99f876b (checked at start) and change nothing when left off.
 
 ### Classic PC puzzle drag
 When a puzzle shows the **R** stick icon, hold **R** or **Mouse5** and move the mouse in the indicated direction. You can keep the mouse still to hold the angle, or trace a circle to turn the stick. Release the button to center it.
@@ -114,10 +116,10 @@ With mouse and keyboard and Darner's own controls, Native does this by itself: a
 ### Vibration (`F1 → Controls → Vibration`)
 Every row applies at once and is kept in `controls.ini`; the defaults (100%, all on) leave vibration as before.
 
-- **Vibration strength** (0% to 100% in 1% steps): how strongly the grips vibrate — the game's rumble on any controller (Xbox, DualShock 4, DualSense) and a DualSense's USB / Bluetooth haptics. 0% turns the grips off.
+- **Vibration strength** (0% to 100% in 1% steps): how strongly the grips vibrate — the game's rumble on any controller (Xbox, DualShock 4, DualSense) and the haptics of a DualSense (USB / Bluetooth) and a Steam Controller of 2026. 0% turns the grips off.
 - **Trigger vibration strength** (0% to 100%): the trigger motors — an Xbox One / Series controller's impulse triggers (the game's trigger rumble and the vehicle feedback) and the trigger rumble a DualSense gets from the game. The triggers have their own row because they are felt under the fingers, apart from the grips. DualSense trigger resistance (adaptive triggers) is not vibration and keeps **DualSense trigger intensity**.
 - **Game rumble** (on / off): everything the game itself asks for, grips and triggers, and a DualSense's haptics. Off leaves only the vehicle feedback.
-- **Vehicle feedback** switches, one per case Darner's impulse triggers tell apart (Xbox One / Series controllers, build 1.0.2.1; see `DARNER_IMPULSE_TRIGGERS`):
+- **Vehicle feedback** switches, one per case Darner's impulse triggers tell apart (Xbox One / Series controllers, build b99f876b; see `DARNER_IMPULSE_TRIGGERS`):
   - **Braking**: the left trigger's light hum while braking and its ABS pulses under hard braking.
   - **Wheel spin and drifts**: the right trigger's rumble when the wheels spin at launch and while sliding sideways.
   - **Gear shifts**: a short right-trigger pulse at each upshift (guessed from the speed).
@@ -142,7 +144,7 @@ vibration_landings = 1
 ```
 
 ### Showing PC Key-Cap Button Prompts In-Game
-With `DARNER_PROMPTS=auto` (the default) and `DARNER_CONTROLS=auto`, prompts follow the last device you used: key caps after a key, a mouse click or a deliberate mouse movement; PlayStation symbols after a DualSense/DS4; Xbox prompts after another pad. Prompts already on screen (doors, vehicle and quick-time prompts) switch as soon as you change device. A controller picked in F1 > Controls always shows its own prompts, whatever is connected: Mouse and keyboard (`mnk`) key caps, Gamepad (`pad`) Xbox prompts, DualSense (`dualsense`) PlayStation symbols. To force key caps always, set in `Darner\bin\launch.ps1`:
+With `DARNER_PROMPTS=auto` (the default) and `DARNER_CONTROLS=auto`, prompts follow the last device you used: key caps after a key, a mouse click or a deliberate mouse movement; PlayStation symbols after a DualSense/DS4; Nintendo labels after a Switch Pro Controller or a paired Joy-Con; Xbox prompts after another pad. Prompts already on screen (doors, vehicle and quick-time prompts) switch as soon as you change device. A controller picked in F1 > Controls always shows its own prompts, whatever is connected: Mouse and keyboard (`mnk`) key caps, Gamepad (`pad`) Xbox prompts, DualSense (`dualsense`) PlayStation symbols. To force key caps always, set in `Darner\bin\launch.ps1`:
 ```powershell
 $env:DARNER_PROMPTS = 'keys'
 ```
@@ -158,13 +160,13 @@ Enhanced `darner.exe` includes **native HID support** over **both USB and Blueto
 1. **Close DS4Windows and Steam completely** before launching! Both tools intercept or create virtual Xbox controllers that conflict with native HID polling.
 2. Connect your DualSense or DualShock 4 via USB or Bluetooth and launch `series-s.cmd` or `series-x.cmd`.
 3. **PlayStation Prompts** (`Cross`, `Circle`, `Square`, `Triangle`, `L1`–`R2`, `Touchpad`) activate **automatically** when `DARNER_PROMPTS=auto` detects a PlayStation controller.
-4. **Full PS5 DualSense Features** activate **automatically** whenever a PlayStation pad is connected — including pads woken from sleep or plugged in **after** `darner` starts (build `1.0.2.1`; Xbox controllers keep stock Xbox rumble and trigger behavior while no PlayStation pad is connected, and with `DARNER_CONTROLS=auto`, `DARNER_PROMPTS=auto` switches to PlayStation prompts once the pad is used):
+4. **Full PS5 DualSense Features** activate **automatically** whenever a PlayStation pad is connected — including pads woken from sleep or plugged in **after** `darner` starts (build `b99f876b`; Xbox controllers keep stock Xbox rumble and trigger behavior while no PlayStation pad is connected, and with `DARNER_CONTROLS=auto`, `DARNER_PROMPTS=auto` switches to PlayStation prompts once the pad is used):
    - **Adaptive Triggers** (`DARNER_DS_TRIGGERS=1`, default auto): byte-accurate PS5 trigger effects (`Weapon`, `Feedback`, `MultiFeedback`, `Slope`, `Vibration`, `MultiVibration`) on L2 & R2 over USB and Bluetooth. Active triggers are automatically released (`0x05`) and rumble motors stopped when the game exits so triggers do not stay stiff.
    - **R2 Vehicle Throttle Notch** & **PS5 Rumble Curve**: authentic PS5 70% R2 car throttle bump and PS5 dual-motor rumble split.
    - **Dynamic Light Bar**: follows the title's live PS5 light bar effects (e.g. flashing red/blue police lights) unless overridden via `DARNER_DS_LIGHTBAR`.
    - **USB Audio Haptics (`PadHaptics`)** (`DARNER_DS_HAPTICS=1`, default auto): streams the title's `PadHaptics` submix to channels 3–4 (the actuators) of the 4-channel USB DualSense audio endpoint when connected over USB. Channels 1–2 are zeroed, so the **DualSense built-in speaker stays silent**.
    - **In the native version** the haptics play over USB and Bluetooth, and the phone, calls, the GPS and the police radio come from the controller's own speaker, as on a PlayStation 5.
-   - **Capacitive Touchpad** (`DARNER_DS_TOUCHPAD`, default `auto`/`on`, USB and Bluetooth): on the world map (build `1.0.2.1`), **1-finger drag** pans the map and **2-finger pinch** zooms smoothly around the center reticle; during gameplay, deliberate **4-direction 1-finger swipes** emit D-pad taps (up/down/left/right) with deadzone and duration filtering to ignore accidental thumb brushes. Set `DARNER_DS_TOUCHPAD=map` for map pan/pinch only, `split` to also split right-half clicks to `Menu` (left half stays `View`), or `0`/`off` to disable capacitive gestures (physical click stays `View`).
+   - **Capacitive Touchpad** (`DARNER_DS_TOUCHPAD`, default `auto`/`on`, USB and Bluetooth): on the world map (build `b99f876b`), **1-finger drag** pans the map and **2-finger pinch** zooms smoothly around the center reticle; during gameplay, deliberate **4-direction 1-finger swipes** emit D-pad taps (up/down/left/right) with deadzone and duration filtering to ignore accidental thumb brushes. Set `DARNER_DS_TOUCHPAD=map` for map pan/pinch only, `split` to also split right-half clicks to `Menu` (left half stays `View`), or `0`/`off` to disable capacitive gestures (physical click stays `View`).
    - **With `SDL3.dll`** beside `darner.exe` (section 3): Darner's own reader still reads the DualSense and DualShock 4, with their trigger effects, light bar and haptics; SDL leaves them out (`host pads: 054C:... left out (read by Darner's own PlayStation reader)` in `play.log`) and reads the other pads. With `DARNER_DUALSENSE=0` SDL reads them too, without those.
 5. **Optional Customization** (live in **`F1 → Controls → Controller`**, or by setting the variable in PowerShell before launching `darner.exe`; with a FULL.zip install, set it in `Darner\bin\launch.ps1`):
    - **DualSense trigger intensity** (`DARNER_DS_TRIGGER_STRENGTH`): scale adaptive trigger strength live between `Strong` (default), `Medium`, `Weak`, or `Off`
@@ -201,7 +203,7 @@ PlayStation pads (DualSense, DualShock 4) stay with Darner's own reader, trigger
 
 `darner.exe` can read those through **SDL3**'s gamepad API. It loads `SDL3.dll` at startup if the file is there; releases are `darner.exe` alone, so you add it yourself.
 
-1. Download the official Windows build from the [SDL releases](https://github.com/libsdl-org/SDL/releases): `SDL3-<version>-win32-x64.zip` (darner is built against SDL 3.4's headers; take a 3.4.x or newer release).
+1. Download the official Windows build from the [SDL releases](https://github.com/libsdl-org/SDL/releases): `SDL3-<version>-win32-x64.zip` (darner is built against SDL 3.4's headers; take a 3.4.x or newer release; only some wired Switch Pro controllers that speak a protocol of their own need SDL 3.5.0 or newer).
 2. Extract **`SDL3.dll`** only into the same folder as `darner.exe`. To keep it somewhere else, set `$env:DARNER_SDL_PATH` to that folder in PowerShell before launching (or in `Darner\bin\launch.ps1` for FULL.zip installs).
 3. Start the game as usual. `Darner\logs\play.log` says which reader is in use:
    - without the DLL: `host pads: from XInput, which sees no DualShock 4 or DualSense: SDL3.dll not loaded from …`
@@ -209,13 +211,22 @@ PlayStation pads (DualSense, DualShock 4) stay with Darner's own reader, trigger
 4. As with the DualSense, close Steam (Steam Input) and remappers such as DS4Windows / BetterJoy, so the pad isn't seen twice.
 
 Notes:
-- **Button prompts follow the last device used** with `DARNER_CONTROLS=auto`. A pad read through SDL cannot say it is a PlayStation pad, so it gets Xbox prompts unless a PlayStation pad was seen over HID at start; force the style you want in `launch.ps1`: `$env:DARNER_PROMPTS = 'playstation'`. With `DARNER_CONTROLS=mnk`, `pad` or `dualsense`, prompts stay those of the chosen device (key caps, Xbox, PlayStation).
+- **Button prompts follow the last device used** with `DARNER_CONTROLS=auto`. SDL identifies a **Nintendo Switch Pro Controller** and a **combined pair of Joy-Con**, and these get Nintendo labels (`B`/`A`/`Y`/`X`, `L`/`R`, `ZL`/`ZR`, `+`/`−`) in the title's own button frames. Individual Joy-Cons, GameCube and generic pads keep Xbox prompts. A PlayStation pad read through SDL gets Xbox prompts unless a PlayStation pad was seen over HID at start; force any style with `$env:DARNER_PROMPTS = 'xbox'`, `'playstation'`, `'nintendo'` (also `switch` or `switch-pro`), or `'keys'` (for controllers whose receiver hides their identity; keys works with Darner's own controls). With `DARNER_CONTROLS=mnk`, `pad` or `dualsense`, prompts stay those of the chosen device (key caps, Xbox, PlayStation).
 - **Input starts once pipeline compilation reaches 100 %**, the same as for any pad.
 - **A DualSense read by SDL gets no adaptive triggers or light bar effects** (see section 2). Leave `SDL3.dll` out if you only play with a PlayStation pad.
 
+### Steam Controller (2026)
+
+On its wireless dongle, read through `SDL3.dll`, with Steam closed. F1 > Controls > Controller, both at once and without an effect on any other pad:
+
+- **Steam Controller haptics** (`sc_haptics`, on): the grips play what a DualSense's actuators would, the two motors of ordinary rumble included, and the touchpads play the vibration of the adaptive triggers (their resistance is nothing a touchpad can do; **Adaptive triggers** off ends it as well). Off: SDL's ordinary rumble. **Vibration strength** and **Game rumble** count here too. (With **DualSense haptics** off at the start, `DARNER_DS_HAPTICS=0`, the engine's haptics are not taken for any pad.) While a DualSense beside it is the controller used last, the grips do not play the engine's haptics.
+- **Gyro aiming** (`sc_gyro`, 100 %): on foot or as a passenger, while the left trigger is held, the camera turns as far as the controller does, sideways and up and down. 25 to 300 %, or off, which also switches the controller's sensors off. The sticks and the mouse work beside it.
+
+By cable or over Bluetooth it is a pad like any other through SDL: neither has been tried there. The log names it (`grips: the Steam Controller's grips play the engine's haptics`, and once a minute how the stream went).
+
 ### Nintendo Layout: Buttons by Printed Letter Instead of Position
 
-SDL reports face buttons **by position**: the bottom button is Xbox **A**, which on a Nintendo pad is printed **B**. So when the game shows "A", you press the button labelled B (and X/Y are swapped the same way). The shoulders, triggers, `+`/`−` and stick clicks already line up (L/R = LB/RB, ZL/ZR = LT/RT, `+` = Menu, `−` = View).
+SDL reports face buttons **by position**: the bottom button is Xbox **A**, which on a Nintendo pad is printed **B**. So when the game shows "A", you press the button labelled B (and X/Y are swapped the same way). The shoulders, triggers, `+`/`−` and stick clicks already line up (L/R = LB/RB, ZL/ZR = LT/RT, `+` = Menu, `−` = View). With the Nintendo prompt style the pictures are labelled by the Nintendo pad's printed buttons in those same positions: the bottom icon reads **B**, the right **A**, the left **Y** and the top **X**; the shoulders read **L**/**R**, the triggers **ZL**/**ZR**, and Menu/View **+**/**−**. The input itself is unchanged.
 
 To have the printed letters match the on-screen Xbox letters instead, give SDL a mapping with A↔B and X↔Y swapped. SDL reads `SDL_GAMECONTROLLERCONFIG` from the environment when it starts, and `launch.ps1` only clears `DARNER_*` variables, so add this line to `Darner\bin\launch.ps1` next to the other `$env:` lines. It covers the **Nintendo Switch Pro Controller** over Bluetooth (`0500…`) and USB (`0300…`):
 
@@ -232,13 +243,17 @@ $env:SDL_GAMECONTROLLERCONFIG = "0500b7e67e0500000920000000006803,Nintendo Switc
 
 ## 4. Native `mods\` Loader & Trainers
 
-Enhanced `darner.exe` loads `.dll` and `.asi` mods natively at startup — no `xinput1_4.dll` proxy needed:
+In Native mode, `Darner\darner.exe` is the launcher. It starts a separate game process, `Darner\native\darner.exe`. The game loads ordinary `.dll` and `.asi` plugins from the mods folders at startup. They need no proxy DLL.
 
 1. Create a **`mods`** folder inside your `Darner\` folder (`Darner\mods\`).
 2. Drop your trainer `.dll` or `.asi` (e.g., `trainer.dll`) into `Darner\mods\`.
    - **ViceHook plugins:** a mods folder with `ViceHook.dll` in it is a ViceHook plugin folder. ViceHook loads **every** `.asi` beside it itself (its plugins), from a copy in `%TEMP%` so that Insert can reload them. ViceHook hooks `GetModuleFileName` so that each copy still reports its path in the mods folder, and a plugin finds the files beside its `.asi` there. If that hook cannot be enabled, ViceHook loads the plugins in place instead. So once ViceHook has loaded, darner leaves those `.asi` files to it instead of loading them a second time. If `ViceHook.dll` fails to load, darner loads them itself, as without ViceHook. To have a standalone `.asi` trainer loaded by darner alone, put it in another mods folder, such as `%LOCALAPPDATA%\darner\mods`.
 3. **Z-ROX Controller Hold (`DARNER_TRAINER=1`):** When `DARNER_TRAINER=1` is set, `darner.exe` maps the shared Z-ROX memory page (`0x5A52_4F58_0000`) so navigating the Z-ROX menu on a gamepad pauses D-Pad / A / B / LB / RB inputs in-game automatically.
-4. Set `$env:DARNER_NO_MODS = '1'` if you want to temporarily boot with all mods disabled.
+4. Set `$env:DARNER_NO_MODS = '1'` to skip the mods folders.
+
+**Proxy DLLs** depend on which process loads them. `winmm.dll` and `xinput1_4.dll` beside the launcher are loaded into the game by their full path, before the mods and also with `DARNER_NO_MODS=1`; one beside the game (in `native\`) takes their place.
+
+`dxgi.dll` (ReShade) and `version.dll` are not loaded from beside the launcher: their place is the folder `native\`, beside the game. At startup the log names those that lie beside the launcher only. That a file is in `native\` does not prove that it loaded or that it works with the game.
 
 ---
 
@@ -360,7 +375,7 @@ Darner reads controllers one of two ways, and `play.log` says which (`host pads:
 | **F4** | Shows or hides the FPS line at the top (FPS and, with frame generation, FG), until the next start; F1 > Display and info > FPS at the top sets whether it shows at start. |
 | **F5** | With mouse and keyboard: keys act as on foot at the wheel, until pressed again (section 1). |
 | **F6** | With mouse and keyboard: captures or releases the mouse. |
-| **F7** | First / third person (also Create + touchpad click). Game build 1.0.2.1 only. |
+| **F7** | First / third person (also Create + touchpad click). Game build b99f876b only. |
 | **F8** | With mouse and keyboard: vehicle camera auto-center on or off. |
 | **F9** | Cycles the performance panel: small, medium, off. In the Darner layout with mouse and keyboard on, F9 captures or releases the mouse instead. |
 

@@ -72,7 +72,7 @@ const PROPERTY_CODE: &str = concat!(
     "00 41 89 00 ",
 );
 
-/// The stock icon dictionary's 46 keys, in order (build 1.0.2.1).
+/// The stock icon dictionary's 46 keys, in order (build b99f876b).
 const STOCK_KEYS: [u32; 46] = [
     0x001A_BBC6, 0x03BF_F049, 0x053D_E168, 0x0BC8_0642, 0x10C0_033A, 0x117A_36C3, 0x11C2_5A2E,
     0x2216_0851, 0x2C8E_10B9, 0x3B40_CE78, 0x3C68_7A77, 0x41C0_387A, 0x45DD_8379, 0x48B4_077D,
@@ -288,7 +288,7 @@ fn view_ok(view_base: usize, p: usize) -> bool {
     view_base >= 0x10000 && p >= view_base && (p - view_base) % 32 == 0 && word(p, 0) == Some(crate::render::records::TAG)
 }
 
-/// The stock dictionary as 1.0.2.1 has it: its 46 keys in order, its textures,
+/// The stock dictionary as b99f876b has it: its 46 keys in order, its textures,
 /// and the 12 pause icons 64 x 64 with views of their own.
 #[derive(PartialEq, Eq)]
 struct Stock {

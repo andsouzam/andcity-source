@@ -57,7 +57,7 @@ Darner's code in its own files: `darner-gpu` `world.rs` (when the world is first
 | Tearing (no vsync) | `DARNER_TEARING` | ported: `0` as the base's `DARNER_NO_TEARING` | on |
 | Frame pacing | `DARNER_PACE` | ported into the base's present (Darner had it only behind its present-aside path) | off |
 | Keep screen on | `DARNER_KEEP_AWAKE` | ported | on |
-| Idle power saver | `DARNER_PAUSE_IDLE_SECS`, `DARNER_PAUSE_IDLE_FPS` | ported; the pause flags read on build 1.0.2.1 only | off (5 fps when on) |
+| Idle power saver | `DARNER_PAUSE_IDLE_SECS`, `DARNER_PAUSE_IDLE_FPS` | ported; the pause flags read on build b99f876b only | off (5 fps when on) |
 | Skip intro videos | `DARNER_SKIP_BINK` | the base's own; now never once the world is shown, as in Darner | off |
 | Skip start screen | `DARNER_SKIP_START` | ported | off |
 | Dark title bar | `DARNER_DARK_TITLE` | the base's own | auto |

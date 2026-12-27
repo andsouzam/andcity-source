@@ -118,6 +118,54 @@ fn parse_ini_key(text: &str, keys: &[&str]) -> Option<String> {
     None
 }
 
+fn parse_lmb_toml_data_dir(text: &str) -> Option<String> {
+    let mut in_overrides = false;
+    let mut top_level = true;
+    for raw in text.lines() {
+        let line = raw.trim().trim_start_matches('\u{feff}');
+        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+            continue;
+        }
+        if let Some(sec) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+            let s = sec.trim().to_ascii_lowercase();
+            top_level = false;
+            in_overrides = s == "overrides" || s == "meta";
+            continue;
+        }
+        if !(in_overrides || top_level) {
+            continue;
+        }
+        let Some((k, v)) = line.split_once('=') else { continue };
+        let k = k.trim();
+        if !k.eq_ignore_ascii_case("LARP_DATA_DIR") && !k.eq_ignore_ascii_case("data_dir") {
+            continue;
+        }
+        let v = v.trim();
+        let clean = if let Some(s) = v.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')) {
+            s.to_owned()
+        } else if let Some(s) = v.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+            s.replace("\\\\", "\\")
+        } else {
+            v.to_owned()
+        };
+        if !clean.trim().is_empty() {
+            return Some(clean);
+        }
+    }
+    None
+}
+
+fn has_lmb_marker(dir: &Path) -> bool {
+    dir.join("lmb.toml").is_file() || dir.join("larp.exe").is_file() || dir.join("larp-manifest.json").is_file()
+}
+
+fn probe_lmb_toml(out: &mut Vec<(String, PathBuf)>, dir: &Path) {
+    let Ok(text) = fs::read_to_string(dir.join("lmb.toml")) else { return };
+    if let Some(dir_val) = parse_lmb_toml_data_dir(&text) {
+        push_candidate_root(out, "larp-more-better", PathBuf::from(dir_val));
+    }
+}
+
 fn push_candidate_root(out: &mut Vec<(String, PathBuf)>, label: &str, root: PathBuf) {
     let candidate = if root.join("saves").is_dir() {
         root
@@ -151,6 +199,11 @@ pub fn discover_save_sources(exclude_data_root: Option<&Path>) -> Vec<SaveSource
             push_candidate_root(&mut raw, "VODKA", PathBuf::from(dir));
         }
         push_candidate_root(&mut raw, "VODKA", roaming.join("app.skuza.vodka").join("data"));
+        for sub in ["larp", "larp-more-better", "LarpMoreBetter", "larp-epoch3-frontier"] {
+            let sub_dir = roaming.join(sub);
+            probe_lmb_toml(&mut raw, &sub_dir);
+            push_candidate_root(&mut raw, "larp-more-better", sub_dir);
+        }
     }
 
     if let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()).map(PathBuf::from) {
@@ -161,15 +214,20 @@ pub fn discover_save_sources(exclude_data_root: Option<&Path>) -> Vec<SaveSource
             push_candidate_root(&mut raw, "larp-more-better", PathBuf::from(dir));
         }
         for sub in ["larp", "larp-more-better", "LarpMoreBetter", "larp-epoch3-frontier"] {
-            push_candidate_root(&mut raw, "larp-more-better", local.join(sub).join("data"));
+            let sub_dir = local.join(sub);
+            probe_lmb_toml(&mut raw, &sub_dir);
+            push_candidate_root(&mut raw, "larp-more-better", sub_dir.clone());
+            push_candidate_root(&mut raw, "larp-more-better", sub_dir.join("data"));
         }
         if let Ok(rd) = fs::read_dir(&local) {
             for ent in rd.flatten() {
+                let p = ent.path();
                 let nm = ent.file_name().to_string_lossy().to_ascii_lowercase();
-                if nm.contains("larp") {
-                    push_candidate_root(&mut raw, "larp-more-better", ent.path());
+                if nm.contains("larp") || has_lmb_marker(&p) {
+                    probe_lmb_toml(&mut raw, &p);
+                    push_candidate_root(&mut raw, "larp-more-better", p);
                 } else if nm.contains("vodka") {
-                    push_candidate_root(&mut raw, "VODKA", ent.path());
+                    push_candidate_root(&mut raw, "VODKA", p);
                 }
             }
         }
@@ -211,7 +269,8 @@ pub fn discover_save_sources(exclude_data_root: Option<&Path>) -> Vec<SaveSource
                 let nm = ent.file_name().to_string_lossy().to_ascii_lowercase();
                 if nm.contains("vodka") {
                     push_candidate_root(&mut raw, "VODKA", p);
-                } else if nm.contains("larp") {
+                } else if nm.contains("larp") || has_lmb_marker(&p) {
+                    probe_lmb_toml(&mut raw, &p);
                     push_candidate_root(&mut raw, "larp-more-better", p);
                 } else if nm.contains("darner") {
                     push_candidate_root(&mut raw, "Darner", p);

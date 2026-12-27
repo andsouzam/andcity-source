@@ -36,7 +36,7 @@ pub struct Player {
     pub health_pct: u8,
 }
 
-/// Gives the engine the title's image base and its address table (build 1.0.2.1, from Menyoo
+/// Gives the engine the title's image base and its address table (build b99f876b, from Menyoo
 /// DX12's release), and a folder for its files (`online\` beside `settings.ini`). Once.
 pub fn attach(settings: &Path) -> Result<(), String> {
     if ATTACHED.load(Ordering::Acquire) {

@@ -1,6 +1,6 @@
 //! Options that call the title's own code directly, where no script function
 //! does the job: the story wallet and the title's cheat vehicles. Every place
-//! is the one 1.0.2.1 has, and is used only once its code bytes match
+//! is the one b99f876b has, and is used only once its code bytes match
 //! ([`check`]); a place that doesn't match leaves its options doing nothing.
 //! Pointers read out of the title's memory go through `ReadProcessMemory`, so
 //! a bad one only fails.
@@ -152,7 +152,7 @@ fn check() {
 }
 
 /// The spawn function the vehicle cheats all call (`None` unless at least two handlers
-/// agree on it and its code is as 1.0.2.1 has it), and the functions it calls.
+/// agree on it and its code is as b99f876b has it), and the functions it calls.
 fn spawner() -> Option<Spawner> {
     let b = base();
     let disp = b + CHEAT_DISPATCH;
@@ -239,7 +239,7 @@ fn closest_to(at: [u64; 2], reach: f32) -> Option<[u64; 2]> {
     (r[0] != 0).then_some([r[0], r[1]])
 }
 
-/// A read in GET_CLOSEST_VEHICLE's per-vehicle filter (1.0.2.1) of a
+/// A read in GET_CLOSEST_VEHICLE's per-vehicle filter (b99f876b) of a
 /// vehicle's model info, looked up by its id with no null check. A vehicle
 /// whose id no longer resolves (one being taken away) faulted there, and
 /// with it the game, as the trainer looked for the vehicle nearest the
@@ -279,7 +279,7 @@ const UNCHECKED: [Unchecked; 2] = [
         info: |c| c.R14,
     },
 ];
-/// Which of [`UNCHECKED`] this image has, as 1.0.2.1 has them (a bit each).
+/// Which of [`UNCHECKED`] this image has, as b99f876b has them (a bit each).
 static UNCHECKED_OK: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 /// Where a fault at `rva` resumes, if it is one of [`UNCHECKED`] that `ok`
@@ -587,7 +587,7 @@ mod tests {
         // The lookup gave something: another fault, left alone.
         assert_eq!(at(3, 0x4be_bb60, &ctx(9, 0)), None);
         assert_eq!(at(3, 0x4aa_d563, &ctx(0, 9)), None);
-        // Code that isn't 1.0.2.1's, or another place.
+        // Code that isn't b99f876b's, or another place.
         assert_eq!(at(1, 0x4aa_d563, &ctx(9, 0)), None);
         assert_eq!(at(2, 0x4be_bb60, &ctx(0, 9)), None);
         assert_eq!(at(3, 0x4aa_d567, &ctx(0, 0)), None);

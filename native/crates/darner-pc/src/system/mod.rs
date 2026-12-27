@@ -4,6 +4,7 @@ mod aim;
 mod alone;
 pub mod census;
 pub(crate) mod comfort;
+pub(crate) mod cores;
 pub(crate) mod ending;
 mod files;
 mod heap_check;
@@ -114,8 +115,8 @@ pub(crate) fn set_profile_dirs(own: &Path) -> Result<(), String> {
     for dir in [&saves, &storage, &temp] {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
-    *ACTIVE_DIRS.write().unwrap_or_else(|e| e.into_inner()) = Some((saves, storage));
-    files::set_temporary(&temp);
+    *ACTIVE_DIRS.write().unwrap_or_else(|e| e.into_inner()) = Some((saves, storage.clone()));
+    files::set_temporary(&temp, &storage);
     tracing::info!("profile: switched system dirs in-process to {}", own.display());
     Ok(())
 }
@@ -171,6 +172,20 @@ fn game() -> &'static Game {
     })
 }
 
+/// Ours in the place of a function of the game's. Another program's hook that was there first (a mod's, an overlay's) goes, for ours needs nothing of
+/// what was there; the log says so. `what`: for the log and for an error.
+///
+/// # Safety
+/// As for [`darner_loader::take`].
+unsafe fn take(what: &str, base: usize, rva: usize, entry: &[u8], ours: usize) -> Result<(), String> {
+    // SAFETY: by this function's contract.
+    let was = unsafe { darner_loader::take(base + rva, entry, ours) }.map_err(|e| format!("{what} at +{rva:x}: {e}"))?;
+    if let Some(was) = was {
+        tracing::warn!("{what} at +{rva:x}: another program's hook was there first (it began {was:02x?}); ours is in its place, and what a mod did there does not work");
+    }
+    Ok(())
+}
+
 /// What the program asks others for and gets from us.
 fn ours(base: usize) -> Vec<Ours> {
     let lists = [
@@ -224,7 +239,7 @@ pub unsafe fn install(hash: &str, base: usize, game: Game) -> Result<(), String>
     unsafe {
         window::watched(base);
         *ACTIVE_DIRS.write().unwrap_or_else(|e| e.into_inner()) = Some((game.saves.clone(), game.storage.clone()));
-        files::install(base, &game.folder, &game.temporary)?;
+        files::install(base, &game.folder, &game.temporary, &game.storage)?;
         streams::install(base)?;
         services::install(base, game)?;
         memory::install(base)?;

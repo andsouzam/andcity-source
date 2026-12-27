@@ -1,4 +1,4 @@
-//! The mouse on the title's world map (build 1.0.2.1; RVAs from the
+//! The mouse on the title's world map (build b99f876b; RVAs from the
 //! preferred base `0x140000000`), with mouse and keyboard on (not
 //! `DARNER_CONTROLS=pad`; `DARNER_MAP_MOUSE=0` turns this part off).
 //!
@@ -1085,7 +1085,7 @@ pub(crate) fn pad() -> MapPad {
     pad
 }
 
-/// Places the map hooks when the image is build 1.0.2.1.
+/// Places the map hooks when the image is build b99f876b.
 ///
 /// # Safety
 /// `base` is the mapped title image and no title thread runs yet. Every
@@ -1101,7 +1101,7 @@ pub unsafe fn install(base: usize) {
         || !bytes_match(base, MAP_BIND_INPUT, &MAP_BIND_PROLOGUE)
         || !bytes_match(base, MAP_DTOR_ENTRY, &MAP_DTOR_PROLOGUE)
     {
-        tracing::info!("mouse and keyboard: not build 1.0.2.1's map: no mouse on the map");
+        tracing::info!("mouse and keyboard: not build b99f876b's map: no mouse on the map");
         return;
     }
     if darner_gpu::hud_layout::virtual_hud() && darner_core::NATIVE_OUTPUT.get().is_some() {

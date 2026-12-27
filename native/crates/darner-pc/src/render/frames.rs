@@ -116,6 +116,12 @@ pub(super) fn ends(draws: u64) {
     }
 }
 
+#[cfg(test)]
+pub(crate) fn clear_world_drawn_for_test() {
+    IN_THE_WORLD.store(false, Relaxed);
+    DRAWN.store(0, Relaxed);
+}
+
 /// How many the window has shown.
 pub(crate) fn so_far() -> u64 {
     SHOWN.all.load(Relaxed)
@@ -447,6 +453,7 @@ mod tests {
         assert_eq!((most(), screen_holds()), (Some(40), false));
         keep_under_screen(false);
         limit(None);
+        clear_world_drawn_for_test();
     }
 
     #[test]

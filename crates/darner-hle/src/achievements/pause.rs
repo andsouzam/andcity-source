@@ -2,7 +2,7 @@
 //! **Achievements** (opens the achievements page; left out when they are off
 //! in F1, [`super::enabled`]) and **Darner menu** (opens F1).
 //!
-//! Build 1.0.2.1 only. Each entry is a copy the title's own widget code makes
+//! Build b99f876b only. Each entry is a copy the title's own widget code makes
 //! of the stock Settings row (its clone, init and insert functions), with the
 //! copy's own allocations separated from the stock row's and its text key
 //! changed to one of ours; a detour on the title's text lookup answers our two
@@ -14,7 +14,7 @@
 //! F1 instead.
 //!
 //! Every function, pointer slot, table and destructor used is checked against
-//! the bytes 1.0.2.1 has before anything is changed ([`layout_ok`]); any
+//! the bytes b99f876b has before anything is changed ([`layout_ok`]); any
 //! difference, or any surprise while copying (a field shared with the stock
 //! row that is not known to be safe to clear, a widget or behaviour class not
 //! audited), leaves the menu as it is for the rest of the run. Pointers read
@@ -36,7 +36,7 @@ use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
 const O: Ordering = Ordering::SeqCst;
 
-/// The image size of 1.0.2.1.
+/// The image size of b99f876b.
 const SIZE: usize = 0xB06_D000;
 /// The pause landing page's id (at +0x188 of the page object).
 const LANDING: u32 = 0xEC21_20BE;
@@ -293,7 +293,7 @@ fn helpers_ok(base: usize) -> bool {
         && executable(base + DESCRIPTOR)
 }
 
-/// Every place this module uses has the bytes 1.0.2.1 has.
+/// Every place this module uses has the bytes b99f876b has.
 fn layout_ok(base: usize, size: usize) -> bool {
     size == SIZE
         && code(base + TEXT, TEXT_CODE)
@@ -320,7 +320,7 @@ fn swap_slot(at: usize, old: usize, new: usize) -> bool {
     }
 }
 
-/// Puts the wrappers in place. Build 1.0.2.1 only; anything else changes nothing.
+/// Puts the wrappers in place. Build b99f876b only; anything else changes nothing.
 ///
 /// # Safety
 /// `base` is the mapped title image and no title thread runs yet.
@@ -329,15 +329,15 @@ pub unsafe fn install(blake3_hex: &str, base: usize) {
         tracing::info!("pause menu entries: not added (DARNER_PAUSE_ENTRIES=0, F1 Pause menu entries)");
         return;
     }
-    if !blake3_hex.to_ascii_lowercase().starts_with(crate::scripthook::BUILD_1_0_2_1) {
-        tracing::info!("pause menu entries: not added (known for build 1.0.2.1)");
+    if !blake3_hex.to_ascii_lowercase().starts_with(crate::scripthook::BUILD_B99F876B) {
+        tracing::info!("pause menu entries: not added (known for build b99f876b)");
         return;
     }
     let size = crate::runtime::image_size(base);
     if !layout_ok(base, size) {
         CHANGED.store(true, O);
         tracing::warn!(
-            "pause menu entries: not added (the title's code differs from 1.0.2.1; its file does not, so a mod loaded \
+            "pause menu entries: not added (the title's code differs from b99f876b; its file does not, so a mod loaded \
              before most likely changed it)"
         );
         return;
@@ -884,7 +884,7 @@ unsafe fn add_entry(base: usize, scene: &Scene, label: u32) -> Result<(), String
     }
     let stock = scene.rows.iter().find(|r| r.label == SETTINGS_LABEL).ok_or("no Settings row")?;
     if !row_is_live(base, scene, stock) || word(stock.node, 0x134) != Some(SETTINGS_ID) {
-        return Err("Settings row not as 1.0.2.1 has it".into());
+        return Err("Settings row not as b99f876b has it".into());
     }
     // SAFETY: forwarded (UI thread).
     let before = unsafe { kids(base, scene.panel) }.ok_or("sidebar unreadable")?;

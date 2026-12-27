@@ -1248,7 +1248,7 @@ pub struct Speech {
 ///
 /// Seen on one PC on its first runs, with the default playback device's
 /// spatial sound never set; after it was set once (Windows Sonic for
-/// Headphones, then Off again) the setup succeeded every time. On 1.0.2.1,
+/// Headphones, then Off again) the setup succeeded every time. On b99f876b,
 /// `aud_engine_init_devices_q` (`title+0x43A_EA20`) delegates device setup to
 /// `SpatialAudioInit::init` (`title+0x1E7_F580`), which runs the COM chain
 /// `IMMDevice::Activate(IID_ISpatialAudioClient)` ->
@@ -1291,7 +1291,7 @@ impl AudioMixUnlock {
 }
 
 /// The title's spatial audio endpoint initializer (`title+0x1E7_F580` on
-/// 1.0.2.1), called from `aud_engine_init_devices_q` (`title+0x43A_EA20`)
+/// b99f876b), called from `aud_engine_init_devices_q` (`title+0x43A_EA20`)
 /// with the selected `IMMDevice*`.
 ///
 /// Inside `0x1E7_F580`, the title runs:
@@ -2514,7 +2514,7 @@ mod tests {
     fn record_room_layout_and_pool_sites_hang_together() {
         let room = hooks("b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93")
             .and_then(|h| h.record_room)
-            .expect("1.0.2.1 record room entry");
+            .expect("b99f876b record room entry");
         let [op, rel @ ..] = room.laid_out.bytes;
         assert_eq!(op, 0xE8);
         assert_eq!((room.laid_out.rva + 5).checked_add_signed(i32::from_le_bytes(rel) as isize), Some(0xCC_8170));
@@ -2612,7 +2612,7 @@ mod tests {
         }
         let s = hooks("b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93")
             .and_then(|h| h.spatial_audio_init)
-            .expect("1.0.2.1 spatial_audio_init entry");
+            .expect("b99f876b spatial_audio_init entry");
         assert_eq!(s.init.rva, 0x1E7_F580);
         assert_eq!(
             s.init.entry,
@@ -2633,7 +2633,7 @@ mod tests {
         }
         let l = hooks("b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93")
             .and_then(|h| h.turn_limit)
-            .expect("1.0.2.1 turn_limit entry");
+            .expect("b99f876b turn_limit entry");
         assert_eq!(l.rva, 0x87_52D4);
         assert_eq!(l.old, [0x0F, 0x87, 0x26, 0x03, 0x00, 0x00]);
     }

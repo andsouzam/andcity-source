@@ -1,5 +1,5 @@
 //! No stick acceleration for mouse (F1 > Controls, `mouse_linear_look`,
-//! `DARNER_MOUSE_LINEAR_LOOK`; on by default), for build 1.0.2.1 (RVAs from the preferred
+//! `DARNER_MOUSE_LINEAR_LOOK`; on by default), for build b99f876b (RVAs from the preferred
 //! base `0x140000000`).
 //!
 //! The look block's turn node (`LookInputBlock + 0x340`, updated only from `look_pull`)
@@ -136,7 +136,7 @@ unsafe extern "C" fn scale_returned(_rax: u64, slot: *mut u64) {
     });
 }
 
-/// Redirects the turn scales' call when the code around it is build 1.0.2.1's. The switch
+/// Redirects the turn scales' call when the code around it is build b99f876b's. The switch
 /// itself is read at each call, so the F1 row works at once.
 ///
 /// # Safety

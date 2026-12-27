@@ -1,563 +1,562 @@
-//! Intel XeSS super resolution in place of the engine's FidelityFX upscaler, ported from VODKA's `xess.rs`.
+//! Intel's frame generation, the third generator of [`super::generate`]: `libxess_fg.dll` and `libxell.dll`, which the player has.
 //!
-//! Loaded dynamically from `libxess.dll` (XeSS SDK) in `DARNER_XESS_PATH` (`LARP_XESS_PATH`),
-//! `xess\` beside the executable or beside `darner.exe`, or those folders directly.
-
-use std::ffi::c_void;
+//! Unlike the other two it is a swap chain: Intel's stands in place of the window's own ([`Proxy::new`]), makes the pictures at the present and sees to their
+//! times itself. So nothing of `screen_generated.rs` is used, and the window's buffers are made anew when it is chosen or left. It cannot do without Intel's
+//! own library for low latency beside it, whose marks carry each frame's number; NVIDIA's Reflex rests as long ([`super::reflex::rests`]), or both would wait.
+//!
+//! What a frame is made of is told on the list that draws it into the window's buffer ([`Proxy::tells`]): its depth and movements, the picture without the
+//! interface and the panels, and its camera. The library copies them there and then. On cards that are not Intel's it makes one picture to a frame.
+//!
+//! From VODKA's `larp-gpu/src/xefg.rs`, which has it from MrEikka's jaxe, `jaxe-gpu/src/xefg.rs` (both GPL-3.0). The structures are those of Intel's
+//! `xefg_swapchain.h`, `xefg_swapchain_d3d12.h` and `xell.h`, SDK 3.0.
+use std::cell::RefCell;
+use std::ffi::{CStr, c_char, c_void};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::ptr::{null, null_mut};
+use std::sync::{Arc, OnceLock};
+use std::sync::atomic::{AtomicU32, Ordering::*};
 
+use windows::Win32::Foundation::{HMODULE, HWND};
 use windows::Win32::Graphics::Direct3D12::*;
-use windows::core::Interface;
+use windows::Win32::Graphics::Dxgi::*;
+use windows::Win32::System::LibraryLoader::{GetProcAddress, LOAD_WITH_ALTERED_SEARCH_PATH, LoadLibraryExW};
+use windows::core::{GUID, HSTRING, Interface, PCSTR};
 
-use super::passes::{Is, turn};
-use super::textures::Tex;
+use super::canvas::Canvas;
+use super::fsr::files;
+use super::generate::{self, Generator, Inputs, single};
 
-/// `xess_context_handle_t`.
+pub(super) const PART: &str = "libxess_fg.dll";
+pub(super) const LATENCY: &str = "libxell.dll";
+/// The most to a frame that it makes on any card. (What it says of this one counts once its swap chain is there.)
+pub(super) const MOST: u32 = 3;
+/// So many frames one after the other that should have had pictures and got none: it is left alone.
+const ENOUGH: u32 = 60;
+
 type Handle = *mut c_void;
 
-/// `xess_version_t`.
-#[repr(C)]
-#[derive(Default, Clone, Copy)]
-struct Version {
-    major: u16,
-    minor: u16,
-    patch: u16,
-    reserved: u16,
-}
+// What a swap chain is made for.
+const DEPTH_INVERTED: u32 = 1 << 0;
+const VECTORS_AT_OUTPUT: u32 = 1 << 2;
+const VECTORS_JITTERED: u32 = 1 << 4;
+/// The interface is what the window's buffer has and the picture without it does not.
+const INTERFACE_IS_THE_DIFFERENCE: u32 = 4;
+// What is told of a frame.
+const WITHOUT_INTERFACE: u32 = 0;
+const DEPTH: u32 = 1;
+const VECTORS: u32 = 2;
+/// The window's buffer itself: only where the picture lies in it is taken.
+const BUFFER: u32 = 4;
+/// It is good on this list, at this place, and not longer.
+const ONLY_NOW: u32 = 1;
+const WARNINGS: u32 = 2;
+/// Our textures between lists: `D3D12_RESOURCE_STATE_COMMON` ([`generate::Lie::Home`]).
+const HOME: i32 = 0;
 
-/// `xess_d3d12_init_params_t`.
 #[repr(C)]
-struct InitParams {
-    output: [u32; 2],
-    quality: i32,
+struct Init {
+    swap_chain: *mut c_void,
     flags: u32,
-    creation_node_mask: u32,
-    visible_node_mask: u32,
-    temp_buffer_heap: *mut c_void,
-    buffer_heap_offset: u64,
-    temp_texture_heap: *mut c_void,
-    texture_heap_offset: u64,
-    pipeline_library: *mut c_void,
+    most: u32,
+    nodes: [u32; 2],
+    /// Memory of the caller's for its buffers and textures: none, it takes its own.
+    buffers: *mut c_void,
+    buffers_at: u64,
+    textures: *mut c_void,
+    textures_at: u64,
+    pipelines: *mut c_void,
+    interface: u32,
 }
 
-/// `xess_d3d12_execute_params_t`.
 #[repr(C)]
-struct ExecuteParams {
-    color: *mut c_void,
-    velocity: *mut c_void,
-    depth: *mut c_void,
-    exposure_scale: *mut c_void,
-    responsive_mask: *mut c_void,
-    output: *mut c_void,
-    jitter: [f32; 2],
-    exposure: f32,
-    reset_history: u32,
-    input: [u32; 2],
-    color_base: [u32; 2],
-    velocity_base: [u32; 2],
-    depth_base: [u32; 2],
-    responsive_mask_base: [u32; 2],
-    reserved0: [u32; 2],
-    output_base: [u32; 2],
-    descriptor_heap: *mut c_void,
-    descriptor_heap_offset: u32,
+struct Told {
+    kind: u32,
+    good_for: u32,
+    at: [u32; 2],
+    size: [u32; 2],
+    resource: *mut c_void,
+    state: i32,
 }
 
-const _: () = {
-    assert!(size_of::<InitParams>() == 64);
-    assert!(std::mem::offset_of!(InitParams, temp_buffer_heap) == 24);
-    assert!(std::mem::offset_of!(ExecuteParams, jitter) == 48);
-    assert!(std::mem::offset_of!(ExecuteParams, input) == 64);
-    assert!(std::mem::offset_of!(ExecuteParams, descriptor_heap) == 120);
-    assert!(size_of::<ExecuteParams>() == 136);
-};
+#[repr(C)]
+struct Constants {
+    view: [[f32; 4]; 4],
+    projection: [[f32; 4]; 4],
+    jitter: [f32; 2],
+    vectors_scale: [f32; 2],
+    reset: u32,
+    milliseconds: f32,
+}
 
-const SUCCESS: i32 = 0;
+#[repr(C)]
+#[derive(Default, Clone, Copy, Debug)]
+struct Shown {
+    pictures: u32,
+    answer: i32,
+    on: u32,
+}
 
-/// `xess_init_flags_t`.
-const HIGH_RES_MV: u32 = 1 << 0;
-const INVERTED_DEPTH: u32 = 1 << 1;
-const EXPOSURE_SCALE_TEXTURE: u32 = 1 << 2;
-const LDR_INPUT_COLOR: u32 = 1 << 6;
-const JITTERED_MV: u32 = 1 << 7;
-const ENABLE_AUTOEXPOSURE: u32 = 1 << 8;
+#[repr(C)]
+#[derive(Default)]
+struct Properties {
+    descriptors: u32,
+    buffers: u64,
+    textures: u64,
+    constants: u64,
+    most: u32,
+}
 
-/// `FFX_UPSCALE_ENABLE_*` create flags of the engine's description.
-const FFX_HDR: u32 = 1 << 0;
-const FFX_DISPLAY_RESOLUTION_MV: u32 = 1 << 1;
-const FFX_MV_JITTERED: u32 = 1 << 2;
-const FFX_DEPTH_INVERTED: u32 = 1 << 3;
-const FFX_AUTO_EXPOSURE: u32 = 1 << 5;
+#[repr(C)]
+#[derive(Default)]
+struct Version([u16; 4]);
 
-type GetVersion = unsafe extern "C" fn(*mut Version) -> i32;
-type CreateContext = unsafe extern "C" fn(device: *mut c_void, context: *mut Handle) -> i32;
-type BuildPipelines = unsafe extern "C" fn(Handle, library: *mut c_void, blocking: bool, flags: u32) -> i32;
-type Init = unsafe extern "C" fn(Handle, *const InitParams) -> i32;
-type Execute = unsafe extern "C" fn(Handle, list: *mut c_void, *const ExecuteParams) -> i32;
-type DestroyContext = unsafe extern "C" fn(Handle) -> i32;
-type SetPair = unsafe extern "C" fn(Handle, f32, f32) -> i32;
-type SetOne = unsafe extern "C" fn(Handle, f32) -> i32;
-type LogCallback = unsafe extern "C" fn(message: *const std::ffi::c_char, level: i32);
-type SetLogging = unsafe extern "C" fn(Handle, level: i32, Option<LogCallback>) -> i32;
+#[repr(C)]
+struct SleepMode {
+    least_us: u32,
+    /// Bit 0: low latency.
+    bits: u32,
+}
+
+const _: () = assert!(size_of::<Init>() == 72 && size_of::<Told>() == 40 && size_of::<Constants>() == 152 && size_of::<Properties>() == 40);
+
+type Say = unsafe extern "C" fn(*const c_char, u32, *mut c_void);
 
 struct Api {
-    create: CreateContext,
-    build: BuildPipelines,
-    init: Init,
-    execute: Execute,
-    destroy: DestroyContext,
-    velocity_scale: SetPair,
-    exposure_multiplier: SetOne,
-    logging: SetLogging,
+    destroy: unsafe extern "C" fn(Handle) -> i32,
+    create: unsafe extern "C" fn(*mut c_void, *mut Handle) -> i32,
+    says: unsafe extern "C" fn(Handle, u32, Say, *mut c_void) -> i32,
+    latency: unsafe extern "C" fn(Handle, Handle) -> i32,
+    init: unsafe extern "C" fn(Handle, HWND, *const DXGI_SWAP_CHAIN_DESC1, *const c_void, *mut c_void, *mut c_void, *const Init) -> i32,
+    swap_chain: unsafe extern "C" fn(Handle, *const GUID, *mut *mut c_void) -> i32,
+    properties: unsafe extern "C" fn(Handle, *mut Properties) -> i32,
+    set_count: unsafe extern "C" fn(Handle, u32) -> i32,
+    set_enabled: unsafe extern "C" fn(Handle, u32) -> i32,
+    tell: unsafe extern "C" fn(Handle, *mut c_void, u32, *const Told) -> i32,
+    tell_constants: unsafe extern "C" fn(Handle, u32, *const Constants) -> i32,
+    present_is: unsafe extern "C" fn(Handle, u32) -> i32,
+    shown: unsafe extern "C" fn(Handle, *mut Shown) -> i32,
+    xell_create: unsafe extern "C" fn(*mut c_void, *mut Handle) -> i32,
+    xell_destroy: unsafe extern "C" fn(Handle) -> i32,
+    xell_mode: unsafe extern "C" fn(Handle, *const SleepMode) -> i32,
+    xell_sleep: unsafe extern "C" fn(Handle, u32) -> i32,
+    xell_mark: unsafe extern "C" fn(Handle, u32, u32) -> i32,
 }
 
-static API: OnceLock<Api> = OnceLock::new();
-static VERSION: OnceLock<String> = OnceLock::new();
-static CREATED: AtomicU64 = AtomicU64::new(0);
-static FAILED: AtomicU64 = AtomicU64::new(0);
+static API: OnceLock<Result<Api, String>> = OnceLock::new();
 
-const LIBRARY: &str = "libxess.dll";
-
-/// Whether XeSS super resolution is ready on this card.
-pub(super) fn there() -> bool {
-    API.get().is_some()
-}
-
-/// Candidate folders that may hold Intel's XeSS DLLs.
-pub(super) fn candidate_dirs() -> Vec<PathBuf> {
-    let mut dirs = Vec::new();
-    for var in ["DARNER_XESS_PATH", "LARP_XESS_PATH"] {
-        if let Some(p) = std::env::var_os(var).filter(|v| !v.is_empty()) {
-            dirs.push(PathBuf::from(p));
+/// Where the player has the files, or where they were looked for.
+fn folder() -> &'static Result<PathBuf, String> {
+    static FOLDER: OnceLock<Result<PathBuf, String>> = OnceLock::new();
+    FOLDER.get_or_init(|| {
+        let (folder, passed) = files::first(&files::places_of_intels(files::home().as_deref()))
+            .map_err(|looked| format!("Intel's {PART} and {LATENCY} are not there (`darner get-xess` fetches them); looked for in: {looked}"))?;
+        if !passed.is_empty() {
+            tracing::info!("frame generation: XeSS: passed by: {passed}");
         }
-    }
-    let program = std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_owned));
-    let darner = crate::mods::darners_folder();
-    for base in [program, darner].into_iter().flatten() {
-        for sub in [base.join("xess"), base] {
-            if !dirs.contains(&sub) {
-                dirs.push(sub);
-            }
-        }
-    }
-    dirs
-}
-
-fn library_path() -> Result<PathBuf, String> {
-    let dirs = candidate_dirs();
-    dirs.iter()
-        .map(|d| d.join(LIBRARY))
-        .find(|f| f.is_file())
-        .ok_or_else(|| format!("{LIBRARY} not found in {:?}", dirs))
-}
-
-fn wide(path: &Path) -> Vec<u16> {
-    use std::os::windows::ffi::OsStrExt;
-    path.as_os_str().encode_wide().chain([0]).collect()
-}
-
-fn export(module: usize, name: &std::ffi::CStr) -> Result<usize, String> {
-    use windows_sys::Win32::System::LibraryLoader::GetProcAddress;
-    // SAFETY: a loaded module and a NUL-terminated ASCII export name.
-    match unsafe { GetProcAddress(module as _, name.as_ptr().cast()) } {
-        Some(f) => Ok(f as usize),
-        None => Err(format!("{LIBRARY} has no {}", name.to_string_lossy())),
-    }
-}
-
-/// Loads `libxess.dll` and checks that `device` supports XeSS.
-pub(super) fn install(device: &ID3D12Device) {
-    match prepare(device) {
-        Ok(what) => tracing::info!("XeSS: ready ({what})"),
-        Err(why) => tracing::info!("XeSS: not to be had ({why})"),
-    }
-}
-
-fn prepare(device: &ID3D12Device) -> Result<String, String> {
-    if let Some(version) = VERSION.get() {
-        return Ok(format!("XeSS {version}"));
-    }
-    use windows_sys::Win32::System::LibraryLoader::{LOAD_WITH_ALTERED_SEARCH_PATH, LoadLibraryExW};
-    let path = std::path::absolute(library_path()?).map_err(|e| e.to_string())?;
-    let w = wide(&path);
-    // SAFETY: an absolute NUL-terminated path to Intel's DLL.
-    let module = unsafe { LoadLibraryExW(w.as_ptr(), std::ptr::null_mut(), LOAD_WITH_ALTERED_SEARCH_PATH) };
-    if module.is_null() {
-        return Err(format!("{} did not load: {}", path.display(), std::io::Error::last_os_error()));
-    }
-    let module = module as usize;
-    let get_version = export(module, c"xessGetVersion")?;
-    // SAFETY: Intel XeSS C ABI exports (`xess.h`, `xess_d3d12.h`).
-    let api = unsafe {
-        Api {
-            create: std::mem::transmute::<usize, CreateContext>(export(module, c"xessD3D12CreateContext")?),
-            build: std::mem::transmute::<usize, BuildPipelines>(export(module, c"xessD3D12BuildPipelines")?),
-            init: std::mem::transmute::<usize, Init>(export(module, c"xessD3D12Init")?),
-            execute: std::mem::transmute::<usize, Execute>(export(module, c"xessD3D12Execute")?),
-            destroy: std::mem::transmute::<usize, DestroyContext>(export(module, c"xessDestroyContext")?),
-            velocity_scale: std::mem::transmute::<usize, SetPair>(export(module, c"xessSetVelocityScale")?),
-            exposure_multiplier: std::mem::transmute::<usize, SetOne>(export(module, c"xessSetExposureMultiplier")?),
-            logging: std::mem::transmute::<usize, SetLogging>(export(module, c"xessSetLoggingCallback")?),
-        }
-    };
-    let mut version = Version::default();
-    // SAFETY: `version` is initialized output storage for `xessGetVersion`.
-    let result = unsafe { std::mem::transmute::<usize, GetVersion>(get_version)(&mut version) };
-    let version = if result == SUCCESS { format!("{}.{}.{}", version.major, version.minor, version.patch) } else { "?".to_owned() };
-    let mut probe: Handle = std::ptr::null_mut();
-    // SAFETY: a live D3D12 device and output pointer.
-    let result = unsafe { (api.create)(device.as_raw(), &mut probe) };
-    if result < SUCCESS || probe.is_null() {
-        return Err(format!("XeSS {version} at {} takes no context on this card ({})", path.display(), result_name(result)));
-    }
-    // SAFETY: destroy the probe context just created.
-    unsafe { (api.destroy)(probe) };
-    let _ = API.set(api);
-    let _ = VERSION.set(version.clone());
-    Ok(format!("XeSS {version} at {}", path.display()))
-}
-
-fn result_name(result: i32) -> String {
-    let name = match result {
-        2 => "warning: old driver",
-        1 => "warning: nonexisting folder",
-        0 => "success",
-        -1 => "unsupported device",
-        -2 => "unsupported driver",
-        -3 => "uninitialized",
-        -4 => "invalid argument",
-        -5 => "device out of memory",
-        -6 => "device error",
-        -7 => "not implemented",
-        -8 => "invalid context",
-        -9 => "operation in progress",
-        -10 => "unsupported",
-        -11 => "cannot load library",
-        -12 => "wrong call order",
-        _ => "unknown",
-    };
-    format!("{result}, {name}")
-}
-
-unsafe extern "C" fn log(message: *const std::ffi::c_char, level: i32) {
-    if message.is_null() {
-        return;
-    }
-    // SAFETY: NUL-terminated string from XeSS SDK for this callback invocation.
-    let text = unsafe { std::ffi::CStr::from_ptr(message) }.to_string_lossy();
-    if level >= 3 {
-        tracing::error!("XeSS: {text}");
-    } else {
-        tracing::warn!("XeSS: {text}");
-    }
-}
-
-fn preset(ratio: f32) -> (i32, &'static str) {
-    match ratio {
-        r if r <= 1.01 => (106, "native anti-aliasing"),
-        r if r <= 1.51 => (104, "ultra quality"),
-        r if r <= 1.71 => (103, "quality"),
-        r if r <= 2.01 => (102, "balanced"),
-        r if r <= 2.31 => (101, "performance"),
-        _ => (100, "ultra performance"),
-    }
-}
-
-struct Runtime {
-    handle: Handle,
-    state: Mutex<State>,
-}
-
-#[derive(Default)]
-struct State {
-    initialised: Option<u32>,
-    velocity_scale: [f32; 2],
-    exposure_multiplier: f32,
-    evaluated: bool,
-}
-
-// SAFETY: XeSS context handles are accessed exclusively under `State`'s mutex.
-unsafe impl Send for Runtime {}
-// SAFETY: synchronized by `State`'s mutex.
-unsafe impl Sync for Runtime {}
-
-impl Drop for Runtime {
-    fn drop(&mut self) {
-        if let Some(api) = API.get() {
-            // SAFETY: owned context, released after the 5s retire grace window (`LEFT_XESS`).
-            unsafe { (api.destroy)(self.handle) };
-        }
-    }
-}
-
-/// An XeSS upscaling context tied to the engine's `ffxCreateContext`.
-pub(super) struct Context {
-    runtime: Arc<Runtime>,
-    flags: u32,
-    max_render: [u32; 2],
-    output: [u32; 2],
-    quality: i32,
-}
-
-fn init_flags(ffx_flags: u32, exposure_texture: bool) -> u32 {
-    let mut flags = 0;
-    if ffx_flags & FFX_HDR == 0 {
-        flags |= LDR_INPUT_COLOR;
-    }
-    if ffx_flags & FFX_DISPLAY_RESOLUTION_MV != 0 {
-        flags |= HIGH_RES_MV;
-    }
-    if ffx_flags & FFX_MV_JITTERED != 0 {
-        flags |= JITTERED_MV;
-    }
-    if ffx_flags & FFX_DEPTH_INVERTED != 0 {
-        flags |= INVERTED_DEPTH;
-    }
-    if exposure_texture && ffx_flags & FFX_AUTO_EXPOSURE == 0 {
-        flags |= EXPOSURE_SCALE_TEXTURE;
-    } else {
-        flags |= ENABLE_AUTOEXPOSURE;
-    }
-    flags
-}
-
-fn negate_jitter() -> bool {
-    static NEGATE: OnceLock<bool> = OnceLock::new();
-    *NEGATE.get_or_init(|| {
-        std::env::var("DARNER_XESS_JITTER").or_else(|_| std::env::var("LARP_XESS_JITTER")).as_deref() == Ok("negate")
+        Ok(folder)
     })
 }
 
-fn set_changed<T: PartialEq>(cached: &mut T, value: T, set: impl FnOnce() -> i32) -> Result<(), i32> {
-    if *cached != value {
-        let code = set();
-        if code < SUCCESS {
-            return Err(code);
-        }
-        *cached = value;
-    }
-    Ok(())
+/// `darner.exe`, which can fetch them: it leaves word where it is ("..|..", as for `rr/made.rs`), and else is in the folder above this program's.
+fn fetcher() -> Option<PathBuf> {
+    let said = std::env::var("DARNER_NATIVE_RAW_BY").ok().and_then(|by| Some(PathBuf::from(by.split('|').next()?)));
+    let above = || Some(std::env::current_exe().ok()?.parent()?.parent()?.join("darner.exe"));
+    said.filter(|exe| exe.is_file()).or_else(|| above().filter(|exe| exe.is_file()))
 }
 
-impl State {
-    fn begin(&mut self, requested: bool) -> bool {
-        let prior = std::mem::take(&mut self.evaluated);
-        requested || !prior
-    }
+/// Whether the player lacks Intel's files and they can be fetched for them from the menu.
+pub(crate) fn to_fetch() -> bool {
+    folder().is_err() && fetcher().is_some()
 }
 
-fn once_failed(what: &str, result: i32) {
-    FAILED.fetch_add(1, Relaxed);
-    static SAID: AtomicBool = AtomicBool::new(false);
-    if !SAID.swap(true, Relaxed) {
-        tracing::error!(what, result = %result_name(result), "XeSS: call failed (said once)");
-    }
+/// Has them fetched, which takes as long as the download does. The game knows of them from its next start on.
+pub(crate) fn fetch() -> Result<(), String> {
+    fetched_by(&fetcher().ok_or("darner.exe was not found")?, std::time::Duration::from_secs(900))?;
+    files::first(&files::places_of_intels(files::home().as_deref())).map(|_| ()).map_err(|looked| format!("they are not there: {looked}"))
 }
 
-/// Dispatch inputs forwarded from `dlss::evaluate`.
-pub(super) struct Dispatch<'a> {
-    pub(super) color: &'a Arc<Tex>,
-    pub(super) depth: &'a Arc<Tex>,
-    pub(super) vectors: &'a Arc<Tex>,
-    pub(super) exposure: Option<&'a Arc<Tex>>,
-    pub(super) output: &'a ID3D12Resource,
-    pub(super) jitter: [f32; 2],
-    pub(super) vectors_scale: [f32; 2],
-    pub(super) render: [u32; 2],
-    pub(super) output_size: [u32; 2],
-    pub(super) pre_exposure: f32,
-    pub(super) reset: bool,
-}
-
-impl Context {
-    /// Creates an XeSS context from the engine's `ffxCreateContextDescUpscale` at `desc`.
-    ///
-    /// # Safety
-    /// `desc` points to a readable `ffxCreateContextDescUpscale` struct.
-    pub(super) unsafe fn new(device: &ID3D12Device, desc: *const u8) -> Result<Self, String> {
-        let api = API.get().ok_or("XeSS is not loaded")?;
-        let read = |offset: usize| -> u32 {
-            // SAFETY: caller guarantees `desc` points to a valid create description.
-            unsafe { desc.add(offset).cast::<u32>().read_unaligned() }
-        };
-        let flags = read(0x10);
-        let max_render = [read(0x14), read(0x18)];
-        let output = [read(0x1C), read(0x20)];
-        let ratio = (output[0] as f32 / max_render[0].max(1) as f32).max(output[1] as f32 / max_render[1].max(1) as f32);
-        let (quality, quality_name) = preset(ratio);
-        let mut handle: Handle = std::ptr::null_mut();
-        // SAFETY: live D3D12 device and output context pointer.
-        let result = unsafe { (api.create)(device.as_raw(), &mut handle) };
-        if result < SUCCESS || handle.is_null() {
-            return Err(format!("{max_render:?} to {output:?} is refused ({})", result_name(result)));
-        }
-        // SAFETY: context created above, callback has `'static` lifetime.
-        unsafe { (api.logging)(handle, 2, Some(log)) };
-        let runtime = Arc::new(Runtime { handle, state: Mutex::new(State::default()) });
-        CREATED.fetch_add(1, Relaxed);
-        let predicted = init_flags(flags, flags & FFX_AUTO_EXPOSURE == 0);
-        let started = std::time::Instant::now();
-        // SAFETY: newly created context, no pipeline library, blocking build for predicted flags.
-        let built = unsafe { (api.build)(handle, std::ptr::null_mut(), true, predicted) };
-        tracing::info!(
-            flags = format_args!("{flags:#x}"),
-            max_render = format_args!("{}x{}", max_render[0], max_render[1]),
-            output = format_args!("{}x{}", output[0], output[1]),
-            preset = quality_name,
-            pipelines = %result_name(built),
-            build_ms = started.elapsed().as_millis() as u64,
-            "XeSS: upscaler context made"
-        );
-        Ok(Self { runtime, flags, max_render, output, quality })
-    }
-
-    /// Records `xessD3D12Execute` into `list` with input textures at `Is::Home` and `output` already in `Is::Written`.
-    pub(super) fn record(&mut self, list: &ID3D12GraphicsCommandList7, d: &Dispatch) -> Result<(), String> {
-        let api = API.get().ok_or("XeSS is not loaded")?;
-        if d.output_size != self.output || d.render.contains(&0) || d.output_size.contains(&0) || d.render[0] > self.max_render[0] || d.render[1] > self.max_render[1] {
-            return Err(format!("dispatch sizes {:?} -> {:?} outside context {:?} -> {:?}", d.render, d.output_size, self.max_render, self.output));
-        }
-        let mut s = self.runtime.state.lock().unwrap_or_else(|e| e.into_inner());
-        let reset = s.begin(d.reset);
-        let flags = match s.initialised {
-            Some(flags) => flags,
-            None => {
-                let flags = init_flags(self.flags, d.exposure.is_some());
-                let params = InitParams {
-                    output: self.output,
-                    quality: self.quality,
-                    flags,
-                    creation_node_mask: 1,
-                    visible_node_mask: 1,
-                    temp_buffer_heap: std::ptr::null_mut(),
-                    buffer_heap_offset: 0,
-                    temp_texture_heap: std::ptr::null_mut(),
-                    texture_heap_offset: 0,
-                    pipeline_library: std::ptr::null_mut(),
-                };
-                // SAFETY: valid XeSS context and stack `InitParams`.
-                let result = unsafe { (api.init)(self.runtime.handle, &params) };
-                if result < SUCCESS {
-                    once_failed("initialising", result);
-                    return Err(format!("XeSS init refused ({})", result_name(result)));
-                }
-                tracing::info!(
-                    init_flags = format_args!("{flags:#x}"),
-                    exposure_texture = flags & EXPOSURE_SCALE_TEXTURE != 0,
-                    auto_exposure = flags & ENABLE_AUTOEXPOSURE != 0,
-                    "XeSS: context initialised"
-                );
-                s.initialised = Some(flags);
-                flags
+fn fetched_by(exe: &Path, patience: std::time::Duration) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let none = Stdio::null;
+    let mut other = Command::new(exe);
+    other.arg("get-xess").stdin(none()).stdout(none()).stderr(none()).creation_flags(CREATE_NO_WINDOW);
+    let mut other = other.spawn().map_err(|e| format!("starting {}: {e}", exe.display()))?;
+    let since = std::time::Instant::now();
+    loop {
+        match other.try_wait().map_err(|e| e.to_string())? {
+            Some(ended) if ended.success() => return Ok(()),
+            Some(ended) => return Err(format!("`darner get-xess` ended with {ended}")),
+            None if since.elapsed() >= patience => {
+                let _ = other.kill();
+                let _ = other.wait();
+                return Err(format!("not done within {} s", patience.as_secs()));
             }
+            None => std::thread::sleep(std::time::Duration::from_millis(100)),
+        }
+    }
+}
+
+/// Says whether it can be had. Nothing of Intel's is loaded before it is chosen.
+pub(super) fn install() {
+    generate::offered(Generator::Xess, folder().clone().map(|_| MOST));
+}
+
+/// What its swap chain said that it makes to a frame here; [`MOST`] before that.
+static HERE: AtomicU32 = AtomicU32::new(MOST);
+
+pub(super) fn most() -> u32 {
+    HERE.load(Relaxed)
+}
+
+fn load(folder: &Path) -> Result<Api, String> {
+    let open = |name: &str| {
+        let file = folder.join(name);
+        // SAFETY: the player's own file; what it needs is looked for beside it.
+        unsafe { LoadLibraryExW(&HSTRING::from(file.as_os_str()), None, LOAD_WITH_ALTERED_SEARCH_PATH) }.map_err(|e| format!("{}: {e}", file.display()))
+    };
+    // (The other one takes it by its name.)
+    let (xell, fg) = (open(LATENCY)?, open(PART)?);
+    fn find(library: HMODULE, name: &CStr) -> Result<usize, String> {
+        // SAFETY: a library that is there for good.
+        unsafe { GetProcAddress(library, PCSTR(name.as_ptr().cast())) }.map(|f| f as usize).ok_or_else(|| format!("no {} in it", name.to_string_lossy()))
+    }
+    macro_rules! f {
+        ($library:expr, $name:literal) => {
+            // SAFETY: the function of this name, with the field's signature in Intel's headers.
+            unsafe { std::mem::transmute::<usize, _>(find($library, $name)?) }
         };
-        let scale = [
-            if d.vectors_scale[0] == 0.0 { 1.0 } else { d.vectors_scale[0] },
-            if d.vectors_scale[1] == 0.0 { 1.0 } else { d.vectors_scale[1] },
-        ];
-        // SAFETY: initialized XeSS context locked by `s`.
-        if let Err(code) = set_changed(&mut s.velocity_scale, scale, || unsafe { (api.velocity_scale)(self.runtime.handle, scale[0], scale[1]) }) {
-            once_failed("setting velocity scale", code);
-            return Err(format!("XeSS velocity scale refused ({})", result_name(code)));
+    }
+    let versions: [unsafe extern "C" fn(*mut Version) -> i32; 2] = [f!(fg, c"xefgSwapChainGetVersion"), f!(xell, c"xellGetVersion")];
+    let [ours, latency] = versions.map(|ask| {
+        let mut v = Version::default();
+        // SAFETY: a place for the answer.
+        unsafe { ask(&mut v) };
+        format!("{}.{}.{}", v.0[0], v.0[1], v.0[2])
+    });
+    tracing::info!("frame generation: XeSS {ours}, with XeLL {latency}, from {}", folder.display());
+    Ok(Api {
+        destroy: f!(fg, c"xefgSwapChainDestroy"),
+        create: f!(fg, c"xefgSwapChainD3D12CreateContext"),
+        says: f!(fg, c"xefgSwapChainSetLoggingCallback"),
+        latency: f!(fg, c"xefgSwapChainSetLatencyReduction"),
+        init: f!(fg, c"xefgSwapChainD3D12InitFromSwapChainDesc"),
+        swap_chain: f!(fg, c"xefgSwapChainD3D12GetSwapChainPtr"),
+        properties: f!(fg, c"xefgSwapChainGetProperties"),
+        set_count: f!(fg, c"xefgSwapChainSetNumInterpolatedFrames"),
+        set_enabled: f!(fg, c"xefgSwapChainSetEnabled"),
+        tell: f!(fg, c"xefgSwapChainD3D12TagFrameResource"),
+        tell_constants: f!(fg, c"xefgSwapChainTagFrameConstants"),
+        present_is: f!(fg, c"xefgSwapChainSetPresentId"),
+        shown: f!(fg, c"xefgSwapChainGetLastPresentStatus"),
+        xell_create: f!(xell, c"xellD3D12CreateContext"),
+        xell_destroy: f!(xell, c"xellDestroyContext"),
+        xell_mode: f!(xell, c"xellSetSleepMode"),
+        xell_sleep: f!(xell, c"xellSleep"),
+        xell_mark: f!(xell, c"xellAddMarkerData"),
+    })
+}
+
+unsafe extern "C" fn says(text: *const c_char, level: u32, _: *mut c_void) {
+    /// (It may say the same at every frame.)
+    static LINES: AtomicU32 = AtomicU32::new(0);
+    if text.is_null() || LINES.fetch_add(1, Relaxed) >= 40 {
+        return;
+    }
+    // SAFETY: a text that ends in nought, for the call.
+    let text = unsafe { CStr::from_ptr(text) }.to_string_lossy();
+    if level > WARNINGS { tracing::warn!("XeSS says: {}", text.trim()) } else { tracing::info!("XeSS says: {}", text.trim()) }
+}
+
+fn well(what: &str, code: i32) -> Result<(), String> {
+    // (Above nought are warnings.)
+    if code >= 0 { Ok(()) } else { Err(format!("{what} ({code})")) }
+}
+
+/// Goes by itself: one of its two contexts.
+struct Context(Handle, unsafe extern "C" fn(Handle) -> i32);
+
+impl Drop for Context {
+    fn drop(&mut self) {
+        // SAFETY: made by the library, and nobody else has it.
+        let code = unsafe { (self.1)(self.0) };
+        if code != 0 {
+            tracing::warn!("frame generation: something of XeSS's does not go ({code})");
         }
-        let multiplier = if d.pre_exposure.is_finite() && d.pre_exposure > 0.0 { 1.0 / d.pre_exposure } else { 1.0 };
-        // SAFETY: initialized XeSS context locked by `s`.
-        if let Err(code) = set_changed(&mut s.exposure_multiplier, multiplier, || unsafe { (api.exposure_multiplier)(self.runtime.handle, multiplier) }) {
-            once_failed("setting exposure multiplier", code);
-            return Err(format!("XeSS exposure multiplier refused ({})", result_name(code)));
-        }
-        let exposure_res = if flags & EXPOSURE_SCALE_TEXTURE != 0 {
-            match d.exposure {
-                Some(e) => e.resource.as_raw(),
-                None => return Err("XeSS expected exposure texture missing".into()),
+    }
+}
+
+/// Its low latency (XeLL), which holds a tick of the game back and is told where a frame's parts begin and end: [`super::reflex`] sees to both, on the
+/// threads that do them.
+pub(super) struct Latency {
+    api: &'static Api,
+    of: Context,
+}
+
+// SAFETY: the library is made to be told of a frame by the thread each part runs on.
+unsafe impl Send for Latency {}
+// SAFETY: as above.
+unsafe impl Sync for Latency {}
+
+impl Latency {
+    /// Before anything of `frame` begins: returns when it may.
+    pub(super) fn sleep(&self, frame: u64) -> i32 {
+        // SAFETY: a context of ours.
+        unsafe { (self.api.xell_sleep)(self.of.0, frame as u32) }
+    }
+
+    /// `kind`: `xell_latency_marker_type_t`, whose first six are numbered as NVIDIA's.
+    pub(super) fn mark(&self, frame: u64, kind: u32) -> i32 {
+        // SAFETY: as above.
+        unsafe { (self.api.xell_mark)(self.of.0, frame as u32, kind) }
+    }
+}
+
+struct Now {
+    /// The number of the present that comes, which its markers have too, and the highest there was.
+    id: u32,
+    last: u32,
+    count: u32,
+    on: bool,
+    troubles: u32,
+    trouble: String,
+    first: bool,
+    /// Since the last line: presents, those told of, pictures it says it showed.
+    figures: [u64; 3],
+}
+
+/// Its swap chain's keeper. Whoever has buffers of that lets them go first, and then this. Used under the window's lock.
+pub(super) struct Proxy {
+    api: &'static Api,
+    flags: u32,
+    now: RefCell<Now>,
+    // (In this order: the one makes use of the other.)
+    fg: Context,
+    xell: Arc<Latency>,
+}
+
+// SAFETY: one thread at a time has the window's lock, and the library does not ask for a certain one.
+unsafe impl Send for Proxy {}
+
+/// What a frame is made of, for [`Proxy::tells`].
+pub(super) struct Work<'a> {
+    pub(super) inputs: &'a Inputs,
+    /// What the window's buffer has without the interface and the panels, at home.
+    pub(super) plain: &'a ID3D12Resource,
+    /// Where the picture lies in both: what is beside it is shown as it is.
+    pub(super) canvas: Canvas,
+    pub(super) each: u32,
+}
+
+/// What of a frame's textures the swap chain has to be made for.
+fn flags(said: &generate::Said) -> u32 {
+    [(said.inverted, DEPTH_INVERTED), (said.vectors_jittered, VECTORS_JITTERED), (said.vectors_size != said.render, VECTORS_AT_OUTPUT)]
+        .iter()
+        .map(|&(is, mark)| if is { mark } else { 0 })
+        .sum()
+}
+
+impl Proxy {
+    /// Intel's swap chain on `window`, which has none, and what keeps it.
+    pub(super) fn new(device: &ID3D12Device, factory: &IDXGIFactory2, queue: &ID3D12CommandQueue, window: HWND, desc: &DXGI_SWAP_CHAIN_DESC1) -> Result<(IDXGISwapChain1, Proxy), String> {
+        let folder = folder().as_ref().map_err(String::clone)?;
+        let api = API.get_or_init(|| load(folder)).as_ref().map_err(String::clone)?;
+        let made = |what: &str, handle: Handle, code: i32| well(what, code).and_then(|()| if handle.is_null() { Err(format!("{what}: nothing")) } else { Ok(handle) });
+        // (The engine's, for all its frames.)
+        let flags = DEPTH_INVERTED;
+        // SAFETY: live objects of Direct3D's, descriptions there for the call, places for the answers.
+        unsafe {
+            let mut handle = null_mut();
+            let code = (api.xell_create)(device.as_raw(), &mut handle);
+            let xell = Arc::new(Latency { api, of: Context(made("XeLL", handle, code)?, api.xell_destroy) });
+            well("XeLL's mode", (api.xell_mode)(xell.of.0, &SleepMode { least_us: 0, bits: 1 }))?;
+            let mut handle = null_mut();
+            let code = (api.create)(device.as_raw(), &mut handle);
+            let fg = Context(made("a context", handle, code)?, api.destroy);
+            (api.says)(fg.0, WARNINGS, says, null_mut());
+            well("XeLL with it", (api.latency)(fg.0, xell.of.0))?;
+            let init = Init {
+                swap_chain: null_mut(),
+                flags,
+                // (As many as the card has: a number above that is refused.)
+                most: u32::MAX,
+                nodes: [0; 2],
+                buffers: null_mut(),
+                buffers_at: 0,
+                textures: null_mut(),
+                textures_at: 0,
+                pipelines: null_mut(),
+                interface: INTERFACE_IS_THE_DIFFERENCE,
+            };
+            well("a window's buffers", (api.init)(fg.0, window, desc, null(), queue.as_raw(), factory.as_raw(), &init))?;
+            let mut swap = null_mut();
+            let code = (api.swap_chain)(fg.0, &IDXGISwapChain4::IID, &mut swap);
+            let swap = IDXGISwapChain4::from_raw(made("its swap chain", swap, code)?);
+            let mut properties = Properties::default();
+            well("what it can do", (api.properties)(fg.0, &mut properties))?;
+            if properties.most == 0 {
+                return Err("it makes no pictures on this card".into());
             }
-        } else {
-            std::ptr::null_mut()
-        };
-        let jitter = if negate_jitter() { [-d.jitter[0], -d.jitter[1]] } else { d.jitter };
-
-        let mut read: Vec<&Arc<Tex>> = [Some(d.color), Some(d.depth), Some(d.vectors), d.exposure].into_iter().flatten().collect();
-        read.sort_by_key(|t| t.id);
-        read.dedup_by_key(|t| t.id);
-        for t in &read {
-            turn(list, &t.resource, Is::Home, Is::Read);
+            HERE.store(properties.most.min(generate::MOST), Relaxed);
+            tracing::info!("frame generation: the window's buffers are XeSS's, which makes up to {} to a frame here and shows them itself", properties.most);
+            let now = Now { id: 0, last: 0, count: 0, on: false, troubles: 0, trouble: String::new(), first: true, figures: Default::default() };
+            Ok((swap.cast().map_err(crate::d3d::err("XeSS's swap chain"))?, Proxy { api, flags, now: RefCell::new(now), fg, xell }))
         }
+    }
 
-        let params = ExecuteParams {
-            color: d.color.resource.as_raw(),
-            velocity: d.vectors.resource.as_raw(),
-            depth: d.depth.resource.as_raw(),
-            exposure_scale: exposure_res,
-            responsive_mask: std::ptr::null_mut(),
-            output: d.output.as_raw(),
-            jitter,
-            exposure: 1.0,
-            reset_history: u32::from(reset),
-            input: d.render,
-            color_base: [0, 0],
-            velocity_base: [0, 0],
-            depth_base: [0, 0],
-            responsive_mask_base: [0, 0],
-            reserved0: [0, 0],
-            output_base: [0, 0],
-            descriptor_heap: std::ptr::null_mut(),
-            descriptor_heap_offset: 0,
-        };
-        // SAFETY: initialized XeSS context, open command list, resources in NON_PIXEL_SHADER_RESOURCE / UNORDERED_ACCESS.
-        let result = unsafe { (api.execute)(self.runtime.handle, list.as_raw(), &params) };
-        s.evaluated = result >= SUCCESS;
+    pub(super) fn latency(&self) -> &Arc<Latency> {
+        &self.xell
+    }
 
-        for t in &read {
-            turn(list, &t.resource, Is::Read, Is::Home);
+    fn switch(&self, now: &mut Now, on: bool) -> Result<(), String> {
+        if now.on == on {
+            return Ok(());
         }
-        if result < SUCCESS {
-            once_failed("executing", result);
-            return Err(format!("XeSS execute refused ({})", result_name(result)));
-        }
+        // SAFETY: a context of ours.
+        well("being switched", unsafe { (self.api.set_enabled)(self.fg.0, on.into()) })?;
+        now.on = on;
         Ok(())
     }
+
+    fn has_trouble(&self, now: &mut Now, why: String) {
+        let _ = self.switch(now, false);
+        now.troubles += 1;
+        if now.trouble != why {
+            tracing::warn!("frame generation: XeSS: a frame without generated pictures: {why}");
+            now.trouble = why;
+        }
+        if now.troubles == ENOUGH {
+            // (The window's buffers are made anew without it: `screen.rs`.)
+            generate::give_up(Generator::Xess, format!("{ENOUGH} frames one after the other without its pictures, the last: {}", now.trouble));
+        }
+    }
+
+    /// The next present shows the frame `work` says, whose number in the markers is `id`; none: one that nothing can be made of (a menu, a film, a load).
+    ///
+    /// # Safety
+    /// `list` is open and draws the window's buffer; the textures are at home, and live until it has run.
+    pub(super) unsafe fn tells(&self, list: &ID3D12GraphicsCommandList7, id: u64, work: Option<Work>) {
+        let now = &mut *self.now.borrow_mut();
+        now.id = id as u32;
+        // (A picture no tick made may have come between two that one did, with a number above the second's: the library wants them to rise.)
+        let work = work.filter(|_| now.id > now.last);
+        now.last = now.last.max(now.id);
+        let of = work.and_then(|work| work.inputs.view.filter(|_| work.each > 0).map(|view| (work, view)));
+        let Some((work, view)) = of else {
+            if let Err(why) = self.switch(now, false) {
+                self.has_trouble(now, why);
+            }
+            return;
+        };
+        let said = &work.inputs.said;
+        let told = (|| {
+            if flags(said) != self.flags {
+                return Err(format!("its depth or movements are of another kind ({:#x}, not {:#x})", flags(said), self.flags));
+            }
+            if now.count != work.each {
+                // SAFETY: a context of ours.
+                well("so many pictures", unsafe { (self.api.set_count)(self.fg.0, work.each) })?;
+                now.count = work.each;
+            }
+            let copies = &work.inputs.copies;
+            let Canvas { at, picture, .. } = work.canvas;
+            for (what, kind, resource, at, size) in [
+                ("its depth", DEPTH, copies.depth.as_raw(), [0; 2], said.render),
+                ("its movements", VECTORS, copies.vectors.as_raw(), [0; 2], said.vectors_size),
+                ("its picture", WITHOUT_INTERFACE, work.plain.as_raw(), at, picture),
+                ("the window's buffer", BUFFER, null_mut(), at, picture),
+            ] {
+                let told = Told { kind, good_for: ONLY_NOW, at, size, resource, state: HOME };
+                // SAFETY: the caller's.
+                well(what, unsafe { (self.api.tell)(self.fg.0, list.as_raw(), now.id, &told) })?;
+            }
+            let constants = Constants {
+                view: single(&view.from_world),
+                projection: single(&view.to_clip),
+                jitter: said.jitter,
+                vectors_scale: said.vectors_scale.map(|v| if v == 0.0 { 1.0 } else { v }),
+                // (What it had before a pause is of another time.)
+                reset: (said.reset || !now.on).into(),
+                milliseconds: 0.0,
+            };
+            // SAFETY: a context of ours, a description that is there for the call.
+            well("its camera", unsafe { (self.api.tell_constants)(self.fg.0, now.id, &constants) })?;
+            now.figures[1] += 1;
+            self.switch(now, true)
+        })();
+        if let Err(why) = told {
+            self.has_trouble(now, why);
+        }
+    }
+
+    /// Right before the window's present.
+    pub(super) fn present_begins(&self) {
+        // SAFETY: a context of ours.
+        unsafe { (self.api.present_is)(self.fg.0, self.now.borrow().id) };
+    }
+
+    /// Right after it: how many pictures there were besides the frame's own.
+    pub(super) fn present_ends(&self) -> u32 {
+        let now = &mut *self.now.borrow_mut();
+        let mut shown = Shown::default();
+        // SAFETY: a context of ours, a place for the answer.
+        let code = unsafe { (self.api.shown)(self.fg.0, &mut shown) };
+        now.figures[0] += 1;
+        let made = if now.on { between(code, &shown) } else { Ok(0) };
+        match made {
+            Err(why) => self.has_trouble(now, why),
+            Ok(n) => {
+                if n > 0 {
+                    now.troubles = 0;
+                    if std::mem::take(&mut now.first) {
+                        tracing::info!("frame generation: the first pictures by XeSS: {n} to a frame");
+                    }
+                }
+                now.figures[2] += u64::from(n) + 1;
+            }
+        }
+        made_or_none(code, &shown, now.on)
+    }
+
+    /// The window's buffers are about to change.
+    pub(super) fn off(&self) {
+        let _ = self.switch(&mut self.now.borrow_mut(), false);
+    }
+
+    /// For the log's figures.
+    pub(super) fn line(&self) -> String {
+        let now = &mut *self.now.borrow_mut();
+        let [presents, told, shown] = std::mem::take(&mut now.figures);
+        format!("XeSS: {presents} presents, {told} with what pictures are made of, {shown} pictures shown by its own count; {}", if now.on { "on" } else { "off" })
+    }
+}
+
+impl Drop for Proxy {
+    fn drop(&mut self) {
+        tracing::info!("frame generation: XeSS's swap chain goes; {}", self.line());
+        // (A tick may just be held back by it. The next one is made only after this one is gone.)
+        super::reflex::by_intel(None);
+        for _ in 0..100 {
+            if Arc::strong_count(&self.xell) == 1 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+}
+
+/// How many pictures the last present put before the frame's own.
+fn between(code: i32, shown: &Shown) -> Result<u32, String> {
+    well("the last present", code)?;
+    well("a picture", shown.answer)?;
+    Ok(shown.pictures.saturating_sub(1))
+}
+
+fn made_or_none(code: i32, shown: &Shown, on: bool) -> u32 {
+    if on { between(code, shown).unwrap_or(0) } else { 0 }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn failures_cut_only_the_affected_history_until_success() {
-        let mut s = State::default();
-        assert!(s.begin(false));
-        s.evaluated = true;
-        assert!(!s.begin(false));
-        s.evaluated = true;
-        assert!(s.begin(true));
-        assert!(s.begin(false));
-    }
-
-    #[test]
-    fn rejected_setters_are_retried() {
-        let mut cached = 1.0;
-        assert_eq!(set_changed(&mut cached, 2.0, || -1), Err(-1));
-        assert_eq!(cached, 1.0);
-        assert_eq!(set_changed(&mut cached, 2.0, || 1), Ok(()));
-        assert_eq!(cached, 2.0);
-        assert_eq!(set_changed(&mut cached, 2.0, || panic!()), Ok(()));
-    }
-
-    #[test]
-    fn presets_hold_the_title_ratios() {
-        assert_eq!(preset(1.0).0, 106);
-        assert_eq!(preset(1.5).0, 104);
-        assert_eq!(preset(1.0 / 0.58).0, 102);
-        assert_eq!(preset(2.0).0, 102);
-        assert_eq!(preset(3.0).0, 100);
-    }
-
-    #[test]
-    fn flags_follow_the_title() {
-        assert_eq!(init_flags(0x29, false), INVERTED_DEPTH | ENABLE_AUTOEXPOSURE);
-        assert_eq!(init_flags(0x29, true), INVERTED_DEPTH | ENABLE_AUTOEXPOSURE);
-        assert_eq!(init_flags(FFX_DEPTH_INVERTED, true), LDR_INPUT_COLOR | INVERTED_DEPTH | EXPOSURE_SCALE_TEXTURE);
-    }
-}
+#[path = "xess_tests.rs"]
+mod tests;

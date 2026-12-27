@@ -1,7 +1,7 @@
 //! The trainer's second set of options: noclip, the player's vehicle's
 //! controls, suspect stars, the screen, the character and the story. Like
 //! the first set (`super`), each one only calls the title's own script
-//! functions, matched by hash in 1.0.2.1.
+//! functions, matched by hash in b99f876b.
 
 use std::time::{Duration, Instant};
 

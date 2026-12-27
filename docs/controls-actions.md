@@ -13,7 +13,7 @@ game's own control for that action at 1.0 every script update
 `trainer::hold_controls`), and the key is taken away from every pad binding in
 that context, so its other action does not happen too. Out of its context the
 key keeps its other bindings (Classic PC's `G` walks on foot and honks in a
-vehicle). This needs build 1.0.2.1 (the script hook). Without the hook these
+vehicle). This needs build b99f876b (the script hook). Without the hook these
 keys are free again; only Horn, Nitrous and Headlights then fall back to their
 pad buttons (LS, LS with full throttle, X at the wheel, as before).
 
@@ -55,7 +55,7 @@ All new keys are unbound in every layout. Classic PC keeps `G` (horn) and `H`
 ## Control ids
 
 A control id is the joaat hash of its name (`INPUT_<NAME>`). The title's own
-control table (build 1.0.2.1, `.rdata` 0x6190040..0x6190da8, 858 ids, 4 bytes
+control table (build b99f876b, `.rdata` 0x6190040..0x6190da8, 858 ids, 4 bytes
 each) was searched for candidate names: **verified** means the hash is in that
 table. The table holds no names, so ids whose names were not guessed stay
 unknown (about 530 of 858).

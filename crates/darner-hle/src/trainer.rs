@@ -1,9 +1,9 @@
 //! The trainer (F1 > Trainer): switches and one-shot actions on the player,
-//! their vehicle, the police, the world and teleports, build 1.0.2.1 only.
+//! their vehicle, the police, the world and teleports, build b99f876b only.
 //!
 //! Everything it does is a call of the title's own script functions, made
 //! after the script update on the title's script thread (`crate::scripthook`).
-//! Each function is called by its RVA in 1.0.2.1 once the hash its
+//! Each function is called by its RVA in b99f876b once the hash its
 //! argument-count guard names matched ([`install`]); a function that does
 //! not match is never called, and the actions that need it do nothing.
 //!
@@ -323,7 +323,7 @@ fn idx(key: &str) -> usize {
 }
 
 /// The weathers the weather actions step through, by the title's type hash: the title's own
-/// first (0). Picked from the title's 168 types by what each does in game (1.0.2.1): the
+/// first (0). Picked from the title's 168 types by what each does in game (b99f876b): the
 /// rain rows are the types that make rain at full strength, several have no known name.
 /// They are set without the title's aliases ([`without_weather_aliases`]), which turn
 /// "rain", "drizzle" and "thunder" into dry backgrounds.
@@ -496,7 +496,7 @@ static KEYS_DOWN: Mutex<Vec<u8>> = Mutex::new(Vec::new());
 /// Script functions that matched, bit per [`N`].
 static MATCHED: [AtomicBool; COUNT] = [const { AtomicBool::new(false) }; COUNT];
 
-/// Whether the trainer can act (build 1.0.2.1, the script update hooked).
+/// Whether the trainer can act (build b99f876b, the script update hooked).
 pub fn ready() -> bool {
     READY.load(Ordering::Acquire)
 }
@@ -504,7 +504,7 @@ pub fn ready() -> bool {
 /// Checks the trainer's script functions (after `scripthook::install`).
 pub fn install() {
     if !scripthook::hooked() {
-        tracing::info!("trainer: off (the script update is not hooked; build 1.0.2.1 only)");
+        tracing::info!("trainer: off (the script update is not hooked; build b99f876b only)");
         return;
     }
     let mut missing = 0;
@@ -1309,7 +1309,7 @@ static HELD_CONTROLS: std::sync::Mutex<(Vec<u32>, Option<Instant>)> = std::sync:
 /// A list older than this is a poll that stopped (capture let go, menu open): dropped.
 const HELD_CONTROLS_STALE: Duration = Duration::from_millis(100);
 
-/// Whether keys can work the game's controls (build 1.0.2.1, the script
+/// Whether keys can work the game's controls (build b99f876b, the script
 /// update hooked, its control function found).
 pub fn controls_ready() -> bool {
     ready() && MATCHED[N::SetControlValueNextFrame as usize].load(Ordering::Relaxed)
@@ -1890,7 +1890,7 @@ fn hold_weather(t: &mut Thread, now: Instant) {
     }
 }
 
-/// The title's rain overrides (1.0.2.1), each off while below 0: the rain falling (`RAIN_SET`,
+/// The title's rain overrides (b99f876b), each off while below 0: the rain falling (`RAIN_SET`,
 /// a pair read each frame in place of the weather's own rain when set) and the ground's
 /// wetness (`WET_SET`, `PUDDLES_SET`, set at once in place of building up under the rain).
 const RAIN_SET: usize = 0x9e6_ffd0;
@@ -1942,7 +1942,7 @@ fn rain_override(rain: Option<f32>) {
     }
 }
 
-/// The title's rain (1.0.2.1): a pointer to the rain under way, whose strength (+4) times its
+/// The title's rain (b99f876b): a pointer to the rain under way, whose strength (+4) times its
 /// build-up (+8) is the rain's amount each frame (`RAIN_READ`), the build-up climbing from
 /// next to nothing to 1 over a long time.
 const RAIN_NOW: usize = 0x9e6_fe70;
@@ -1967,7 +1967,7 @@ fn full_rain() {
     }
 }
 
-/// The title's weather alias count (1.0.2.1): the name lookup at `WEATHER_LOOKUP` turns a
+/// The title's weather alias count (b99f876b): the name lookup at `WEATHER_LOOKUP` turns a
 /// name into another first, through this many pairs.
 const WEATHER_ALIASES: usize = 0xab4_5ed4;
 const WEATHER_LOOKUP: usize = 0x1cd_5210;
@@ -2067,7 +2067,7 @@ fn landing_step(t: &mut Thread, now: Instant) {
     }
 }
 
-// --- The script functions, matched against 1.0.2.1 (see `install`) ---
+// --- The script functions, matched against b99f876b (see `install`) ---
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(usize)]
@@ -2240,7 +2240,7 @@ enum N {
 
 const COUNT: usize = 164;
 
-/// Each [`N`]'s RVA in 1.0.2.1 and the hash its guard names, in [`N`]'s order.
+/// Each [`N`]'s RVA in b99f876b and the hash its guard names, in [`N`]'s order.
 const TABLE: [Native; COUNT] = [
     Native { rva: 0x4504480, hash: 0x6471f11ff69d8a77 }, // PlayerPedId
     Native { rva: 0x4501320, hash: 0x26a8372bb81c7a4f }, // GetPlayerIndex
@@ -2503,7 +2503,7 @@ mod tests {
     }
 
     /// The rain rows are the title's types that made rain in game (a scan of all 168 types,
-    /// 1.0.2.1), not "rain" and the like, which its aliases turn into dry backgrounds.
+    /// b99f876b), not "rain" and the like, which its aliases turn into dry backgrounds.
     #[test]
     fn the_rain_rows_are_types_that_rain() {
         const RAINED: [u32; 4] = [0x1a53_7e25, 0x4827_7893, 0x2392_c7ac, 0x0365_3f47];

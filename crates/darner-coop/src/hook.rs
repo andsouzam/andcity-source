@@ -29158,7 +29158,7 @@ fn resolve_target_vehicle_for_tracker(base: u64, rvas: &RvaTable) -> Option<u64>
         .map(|(_, v)| v)
 }
 
-/// Verified `1.0.2.1` vehicle security tracker tier item hashes (all 5 tiers).
+/// Verified `b99f876b` vehicle security tracker tier item hashes (all 5 tiers).
 pub(crate) const VEH_TRACKER_TIER_HASHES: [u32; 5] = [
     0x8bc8_be8d,
     0x3a40_2c7e,

@@ -1,9 +1,9 @@
 //! The trainer (F1 > Trainer): switches and one-shot actions on the player,
-//! their vehicle, the police, the world and teleports, build 1.0.2.1 only.
+//! their vehicle, the police, the world and teleports, build b99f876b only.
 //!
 //! Everything it does is a call of the title's own script functions, made
 //! after the script update on the title's script thread (`crate::scripthook`).
-//! Each function is called by its RVA in 1.0.2.1 once the hash its
+//! Each function is called by its RVA in b99f876b once the hash its
 //! argument-count guard names matched ([`install`]); a function that does
 //! not match is never called, and the actions that need it do nothing.
 //!
@@ -326,7 +326,7 @@ fn idx(key: &str) -> usize {
 }
 
 /// The weathers the weather actions step through, by the title's type hash: the title's own
-/// first (0). Picked from the title's 168 types by what each does in game (1.0.2.1): the
+/// first (0). Picked from the title's 168 types by what each does in game (b99f876b): the
 /// rain rows are the types that make rain at full strength, several have no known name.
 /// They are set without the title's aliases ([`without_weather_aliases`]), which turn
 /// "rain", "drizzle" and "thunder" into dry backgrounds.
@@ -515,7 +515,7 @@ static KEYS_DOWN: Mutex<Vec<u8>> = Mutex::new(Vec::new());
 /// Script functions that matched, bit per [`N`].
 static MATCHED: [AtomicBool; COUNT] = [const { AtomicBool::new(false) }; COUNT];
 
-/// Whether the trainer can act (build 1.0.2.1, the script update hooked).
+/// Whether the trainer can act (build b99f876b, the script update hooked).
 pub fn ready() -> bool {
     READY.load(Ordering::Acquire)
 }
@@ -543,7 +543,7 @@ pub unsafe fn install(base: usize) {
     darner_input::flight::first_ask(key_poll);
 
     if !scripthook::hooked() {
-        tracing::info!("trainer: off (the script update is not hooked; build 1.0.2.1 only)");
+        tracing::info!("trainer: off (the script update is not hooked; build b99f876b only)");
         return;
     }
     let mut missing = 0;
@@ -733,7 +733,7 @@ pub fn key_poll(down: &[u8], menu_open: bool) -> Vec<u8> {
     *before = down.to_vec();
     drop(before);
     for i in fired {
-        fire(i);
+        crate::panels::trainer_ran(&rows::run(i));
     }
     taken
 }
@@ -1388,7 +1388,7 @@ static HELD_CONTROLS: std::sync::Mutex<(Vec<u32>, Option<Instant>)> = std::sync:
 /// A list older than this is a poll that stopped (capture let go, menu open): dropped.
 const HELD_CONTROLS_STALE: Duration = Duration::from_millis(100);
 
-/// Whether keys can work the game's controls (build 1.0.2.1, the script
+/// Whether keys can work the game's controls (build b99f876b, the script
 /// update hooked, its control function found).
 pub fn controls_ready() -> bool {
     ready() && MATCHED[N::SetControlValueNextFrame as usize].load(Ordering::Relaxed)
@@ -1465,6 +1465,54 @@ struct Landing {
     step: usize,
     step_at: Instant,
     ground: Option<(f32, Instant)>,
+    /// Where it was put last.
+    held: Option<[f32; 3]>,
+    /// Since when it waits for the map or the pause menu to be closed.
+    waits: Option<Instant>,
+}
+
+impl Landing {
+    /// Whether it has to wait at `now`, as the world stands still (`still`). The time it waited is none of the time it takes.
+    fn wait(&mut self, still: bool, now: Instant) -> bool {
+        if still {
+            self.waits.get_or_insert(now);
+        } else if let Some(since) = self.waits.take() {
+            let waited = now.duration_since(since);
+            self.started += waited;
+            self.step_at += waited;
+            if let Some((_, found)) = &mut self.ground {
+                *found += waited;
+            }
+        }
+        still
+    }
+}
+
+/// How long after the map or the pause menu the world counts as standing still.
+const AFTER_PAUSE: Duration = Duration::from_millis(500);
+/// Updates so far apart had something between them: the title may not run its scripts at all while it is paused.
+const NO_UPDATES: Duration = Duration::from_millis(250);
+
+/// Whether the world stands still at `now`, or did until a moment ago. `shown`: the map or the pause menu is open.
+fn stands_still(t: &mut Thread, shown: bool, now: Instant) -> bool {
+    let apart = t.ticked.replace(now).is_some_and(|last| now.duration_since(last) >= NO_UPDATES);
+    if shown || apart {
+        t.paused_at = Some(now);
+    }
+    t.paused_at.is_some_and(|at| now.duration_since(at) < AFTER_PAUSE)
+}
+
+/// The actions that put the player somewhere else.
+fn moves() -> u128 {
+    ACTIONS.iter().enumerate().filter(|(_, d)| d.section == Section::Teleport && !d.toggle && d.key != "save_position").fold(0, |m, (i, _)| m | 1 << i)
+}
+
+/// Of the actions `asked` for, those to run now, and those for later: nobody is put somewhere else while the world stands still behind the map or the
+/// pause menu. (A key for it can be pressed there. A player's game ended several times just as the map closed, and only when they had teleported; that
+/// this was the reason is not proven.)
+fn now_and_later(asked: u128, still: bool) -> (u128, u128) {
+    let later = if still { asked & moves() } else { 0 };
+    (asked & !later, later)
 }
 
 /// Heights tried while the ground loads, and how long each.
@@ -1478,6 +1526,11 @@ struct Thread {
     done: u128,
     sticky_at: Option<Instant>,
     landing: Option<Landing>,
+    /// When the map or the pause menu was seen open last, and the actions that wait for its end.
+    paused_at: Option<Instant>,
+    waiting: u128,
+    /// The update before this one.
+    ticked: Option<Instant>,
     back: Option<[f32; 3]>,
     weather_seen: u32,
     weather_check: Option<Instant>,
@@ -1647,6 +1700,13 @@ pub(crate) fn tick() {
     hold_waves();
     hold_sea();
     let t = guard.get_or_insert_with(Thread::default);
+    let still = stands_still(t, darner_input::paused(), Instant::now());
+    let (asked, later) = now_and_later(asked, still);
+    if later & !t.waiting != 0 {
+        tracing::info!("trainer: a teleport waits for the map or the pause menu to be closed");
+    }
+    t.waiting = later;
+    ASKED.with(|b| *b |= later);
     (|mut t: &mut Thread| {
         if on == 0 && t.done == 0 && asked == 0 && t.landing.is_none() && WEATHER.load(Ordering::Relaxed) == 0 && t.more.idle() && t.spawning.is_none() && t.untrack.is_none() && spawn == 0 && give == 0 && !loadout && pick == usize::MAX && map_tele.is_none() && !map_poll {
             return;
@@ -1666,8 +1726,12 @@ pub(crate) fn tick() {
         }
         for i in 0..ACTIONS.len() {
             if asked >> i & 1 == 1 {
-                let text = run(&mut t, &c, ACTIONS[i].key);
-                note(text.to_owned());
+                // (Named before it runs too: an action that ends the game is the log's last word then.)
+                let key = ACTIONS[i].key;
+                tracing::info!(key, "trainer: an action");
+                let said = run(&mut t, &c, key);
+                tracing::info!(key, said, "trainer: the action is done");
+                note(said.to_owned());
             }
         }
         if spawn != 0 {
@@ -1694,10 +1758,10 @@ pub(crate) fn tick() {
                 restore(d.key, &c, on);
             }
         }
-        if on >> idx("auto_waypoint") & 1 == 1 {
-            auto_waypoint(&mut t, &c);
-        } else {
+        if on >> idx("auto_waypoint") & 1 == 0 {
             t.waypoint_seen = None;
+        } else if !still {
+            auto_waypoint(&mut t, &c);
         }
         t.done = on;
         more::frame(&mut t.more, &c, on, now);
@@ -1714,7 +1778,9 @@ pub(crate) fn tick() {
                 note(said.to_owned());
             }
         }
-        landing_step(&mut t, now);
+        if !t.landing.as_mut().is_some_and(|l| l.wait(still, now)) {
+            landing_step(&mut t, now);
+        }
         if map_poll
             && t.landing.is_none()
             && MAP_TELEPORT.lock().unwrap_or_else(|e| e.into_inner()).is_none()
@@ -2055,18 +2121,41 @@ fn start_landing(t: &mut Thread, c: &Ctx, x: f32, y: f32) -> &'static str {
     let e = c.carried();
     let Some(home) = ent(N::GetEntityCoords, e, &[0]).map(|r| to_v3(&r)) else { return "trainer.done.not_done" };
     t.back = Some(home);
+    let now = Instant::now();
+    tracing::info!(from = format_args!("{:.0} {:.0}", home[0], home[1]), to = format_args!("{x:.0} {y:.0}"), car = c.veh.is_some(), "trainer: a teleport begins");
     ent(N::FreezeEntityPosition, e, &[1]);
-    put(e, [x, y, LANDING_STEPS[0].0]);
     let heading = ent(N::GetEntityRotation, e, &[2]).map_or(0.0, |r| to_v3(&r)[2]);
     store_map_telemetry([x, y, home[2]], heading);
     LANDING_IN_PROGRESS.store(true, Ordering::Relaxed);
-    t.landing = Some(Landing { e, car: c.veh.is_some(), x, y, home, started: now, step: 0, step_at: now, ground: None });
+    t.landing = Some(Landing { e, car: c.veh.is_some(), x, y, home, started: now, step: 0, step_at: now, ground: None, held: None, waits: None });
     "trainer.done.teleporting"
 }
 
 fn put(e: [u64; 2], at: [f32; 3]) {
     let p = v3(at);
     ent(N::SetEntityCoords, e, &[p[0], p[1], 0, 1, 1, 0, f(-1.0)]);
+}
+
+/// Keeps `e` at `at` through the updates of a teleport: it is put there when that is another place than the last (`held`), or when it is not there any
+/// more. The title's scripts set a place once and wait. To set it anew at each update, several a frame for two seconds, had the engine do all that a
+/// move across the map brings each time. (A player's game ended four times within seconds of leaving the map, its memory come to harm, and they
+/// had teleported; that this was the reason is not proven.)
+fn hold(e: [u64; 2], at: [f32; 3], held: &mut Option<[f32; 3]>) {
+    let here = ent(N::GetEntityCoords, e, &[0]).map(|r| to_v3(&r));
+    if must_put(*held, at, here) {
+        put(e, at);
+        *held = Some(at);
+    }
+}
+
+/// Whether what is to be kept at `at` has to be put there, `held` the place it was put at last and `here` where it is.
+fn must_put(held: Option<[f32; 3]>, at: [f32; 3], here: Option<[f32; 3]>) -> bool {
+    /// How far it may be off: a person's place is that of the hips, a vehicle's its middle, and what is held gives a little.
+    const ASIDE: f32 = 2.0;
+    const UP: f32 = 4.0;
+    let same = held.is_some_and(|last| last.iter().zip(&at).all(|(a, b)| (a - b).abs() < 0.05));
+    let there = here.is_some_and(|here| (here[0] - at[0]).hypot(here[1] - at[1]) <= ASIDE && (here[2] - at[2]).abs() <= UP);
+    !(same && there)
 }
 
 fn clear_wanted(c: &Ctx) {
@@ -2121,7 +2210,7 @@ fn hold_weather(t: &mut Thread, now: Instant) {
     }
 }
 
-/// The title's rain overrides (1.0.2.1), each off while below 0: the rain falling (`RAIN_SET`,
+/// The title's rain overrides (b99f876b), each off while below 0: the rain falling (`RAIN_SET`,
 /// a pair read each frame in place of the weather's own rain when set) and the ground's
 /// wetness (`WET_SET`, `PUDDLES_SET`, set at once in place of building up under the rain).
 const RAIN_SET: usize = 0x9e6_ffd0;
@@ -2173,7 +2262,7 @@ fn rain_override(rain: Option<f32>) {
     }
 }
 
-/// The title's rain (1.0.2.1): a pointer to the rain under way, whose strength (+4) times its
+/// The title's rain (b99f876b): a pointer to the rain under way, whose strength (+4) times its
 /// build-up (+8) is the rain's amount each frame (`RAIN_READ`), the build-up climbing from
 /// next to nothing to 1 over a long time.
 const RAIN_NOW: usize = 0x9e6_fe70;
@@ -2198,7 +2287,7 @@ fn full_rain() {
     }
 }
 
-/// The title's weather alias count (1.0.2.1): the name lookup at `WEATHER_LOOKUP` turns a
+/// The title's weather alias count (b99f876b): the name lookup at `WEATHER_LOOKUP` turns a
 /// name into another first, through this many pairs.
 const WEATHER_ALIASES: usize = 0xab4_5ed4;
 const WEATHER_LOOKUP: usize = 0x1cd_5210;
@@ -2266,7 +2355,7 @@ fn landing_step(t: &mut Thread, now: Instant) {
         l.ground = Some((ground, since));
         let req = v3([l.x, l.y, ground]);
         call(N::RequestCollisionAtCoord, &[req[0], req[1]]);
-        put(l.e, [l.x, l.y, ground + up]);
+        hold(l.e, [l.x, l.y, ground + up], &mut l.held);
         if now.duration_since(since) >= LANDING_SETTLE {
             let z = match water(l.x, l.y, ground + 3.0).filter(|h| *h > ground + 0.3) {
                 Some(h) => h + if l.car { up } else { 0.5 },
@@ -2299,14 +2388,14 @@ fn landing_step(t: &mut Thread, now: Instant) {
     }
     let req = v3([l.x, l.y, h]);
     call(N::RequestCollisionAtCoord, &[req[0], req[1]]);
-    put(l.e, [l.x, l.y, h]);
+    hold(l.e, [l.x, l.y, h], &mut l.held);
     if let Some(z) = probe(l.x, l.y) {
         l.ground = Some((z, now));
         record_map_telemetry_at(l.e, [l.x, l.y, z + up]);
     }
 }
 
-// --- The script functions, matched against 1.0.2.1 (see `install`) ---
+// --- The script functions, matched against b99f876b (see `install`) ---
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(usize)]
@@ -2479,7 +2568,7 @@ enum N {
 
 const COUNT: usize = 164;
 
-/// Each [`N`]'s RVA in 1.0.2.1 and the hash its guard names, in [`N`]'s order.
+/// Each [`N`]'s RVA in b99f876b and the hash its guard names, in [`N`]'s order.
 const TABLE: [Native; COUNT] = [
     Native { rva: 0x4504480, hash: 0x6471f11ff69d8a77 }, // PlayerPedId
     Native { rva: 0x4501320, hash: 0x26a8372bb81c7a4f }, // GetPlayerIndex
@@ -2654,6 +2743,55 @@ mod tests {
     /// Each merged row: held rows' picks are switches, other rows' actions; none is under
     /// two rows, and every pick has its name in English.
     #[test]
+    fn a_teleport_sets_a_place_once_and_again_only_when_it_is_lost() {
+        let at = [120.0, -340.0, 40.0];
+        // The first time, and at the next height.
+        assert!(must_put(None, at, Some(at)));
+        assert!(must_put(Some(at), [120.0, -340.0, 140.0], Some(at)));
+        // Held there, a little off as the engine counts it: nothing to do.
+        assert!(!must_put(Some(at), at, Some([120.3, -340.2, 41.0])));
+        // Fallen, pushed aside, or nobody knows where it is.
+        assert!(must_put(Some(at), at, Some([120.0, -340.0, 20.0])));
+        assert!(must_put(Some(at), at, Some([130.0, -340.0, 40.0])));
+        assert!(must_put(Some(at), at, None));
+        // The ground is found a little higher.
+        assert!(must_put(Some([120.0, -340.0, 6.0]), [120.0, -340.0, 6.4], Some([120.0, -340.0, 6.0])));
+    }
+
+    #[test]
+    fn a_teleport_waits_until_the_world_goes_on() {
+        let bit = |key: &str| 1u128 << idx(key);
+        let asked = bit("waypoint") | bit("go_back") | bit("heal") | bit("save_position");
+        assert_eq!(now_and_later(asked, false), (asked, 0));
+        assert_eq!(now_and_later(asked, true), (bit("heal") | bit("save_position"), bit("waypoint") | bit("go_back")));
+        for key in ["waypoint", "objective", "nearest_road", "nearest_vehicle", "forward_5", "go_back", "load_position"] {
+            assert_eq!(now_and_later(bit(key), true), (0, bit(key)), "{key}");
+        }
+        assert_eq!(moves().count_ones(), 7);
+
+        // The map is open, or no script ran for a while; and a moment longer.
+        let begun = Instant::now();
+        let at = |ms: u64| begun + Duration::from_millis(ms);
+        let mut t = Thread::default();
+        for (ms, shown, still) in [(0, false, false), (16, false, false), (32, true, true), (48, false, true), (290, false, true), (531, false, true), (540, false, false),
+            (9000, false, true), (9200, false, true), (9400, false, true), (9510, false, false)] {
+            assert_eq!(stands_still(&mut t, shown, at(ms)), still, "{ms}");
+        }
+
+        // One that has begun: the time behind the map is none of its own.
+        let mut l = Landing {
+            e: [1, 2], car: false, x: 0.0, y: 0.0, home: [0.0; 3], started: begun, step: 1, step_at: at(100), ground: Some((5.0, at(200))), held: None, waits: None,
+        };
+        assert!(!l.wait(false, at(300)));
+        assert_eq!((l.started, l.step_at), (begun, at(100)));
+        assert!(l.wait(true, at(400)) && l.wait(true, at(20_000)));
+        assert!(!l.wait(false, at(30_400)));
+        assert_eq!((l.started, l.step_at, l.ground), (at(30_000), at(30_100), Some((5.0, at(30_200)))));
+        assert!(!l.wait(false, at(30_500)));
+        assert_eq!(l.started, at(30_000));
+    }
+
+    #[test]
     fn merged_rows_are_rows_of_options_that_exist() {
         let mut seen = std::collections::HashSet::new();
         for (g, row) in GROUPS.iter().enumerate() {
@@ -2742,7 +2880,7 @@ mod tests {
     }
 
     /// The rain rows are the title's types that made rain in game (a scan of all 168 types,
-    /// 1.0.2.1), not "rain" and the like, which its aliases turn into dry backgrounds.
+    /// b99f876b), not "rain" and the like, which its aliases turn into dry backgrounds.
     #[test]
     fn the_rain_rows_are_types_that_rain() {
         const RAINED: [u32; 4] = [0x1a53_7e25, 0x4827_7893, 0x2392_c7ac, 0x0365_3f47];

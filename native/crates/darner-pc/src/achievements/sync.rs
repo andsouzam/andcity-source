@@ -376,6 +376,43 @@ fn push_if_file(out: &mut Vec<PathBuf>, seen: &mut BTreeSet<PathBuf>, path: Path
     }
 }
 
+fn parse_lmb_toml_data_dir(text: &str) -> Option<String> {
+    let mut in_overrides = false;
+    let mut top_level = true;
+    for raw in text.lines() {
+        let line = raw.trim().trim_start_matches('\u{feff}');
+        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+            continue;
+        }
+        if let Some(sec) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+            let s = sec.trim().to_ascii_lowercase();
+            top_level = false;
+            in_overrides = s == "overrides" || s == "meta";
+            continue;
+        }
+        if !(in_overrides || top_level) {
+            continue;
+        }
+        let Some((k, v)) = line.split_once('=') else { continue };
+        let k = k.trim();
+        if !k.eq_ignore_ascii_case("LARP_DATA_DIR") && !k.eq_ignore_ascii_case("data_dir") {
+            continue;
+        }
+        let v = v.trim();
+        let clean = if let Some(s) = v.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')) {
+            s.to_owned()
+        } else if let Some(s) = v.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+            s.replace("\\\\", "\\")
+        } else {
+            v.to_owned()
+        };
+        if !clean.trim().is_empty() {
+            return Some(clean);
+        }
+    }
+    None
+}
+
 fn scan_ach_dir(out: &mut Vec<PathBuf>, seen: &mut BTreeSet<PathBuf>, dir: &Path, depth: usize) {
     if !dir.is_dir() {
         return;
@@ -441,7 +478,16 @@ pub(super) fn discover_external_files(primary: &Path) -> Vec<PathBuf> {
             scan_ach_dir(&mut out, &mut seen, &base.join("Achievements"), 1);
             push_if_file(&mut out, &mut seen, base.join("data").join("7952987A").join("achievements.json"));
             push_if_file(&mut out, &mut seen, base.join("data").join("7952987A").join("achievements.txt"));
+            scan_ach_dir(&mut out, &mut seen, &base.join("data").join("7952987A").join("Achievements"), 1);
             scan_ach_dir(&mut out, &mut seen, &base, 0);
+            if let Ok(text) = fs::read_to_string(base.join("lmb.toml"))
+                && let Some(data_dir) = parse_lmb_toml_data_dir(&text)
+            {
+                let d = PathBuf::from(data_dir);
+                scan_ach_dir(&mut out, &mut seen, &d.join("Achievements"), 1);
+                scan_ach_dir(&mut out, &mut seen, &d.join("7952987A"), 1);
+                scan_ach_dir(&mut out, &mut seen, &d, 0);
+            }
         }
         scan_ach_dir(&mut out, &mut seen, &local.join("larp").join("mods"), 1);
     }
@@ -481,7 +527,16 @@ pub(super) fn discover_external_files(primary: &Path) -> Vec<PathBuf> {
                 if p.is_dir() {
                     push_if_file(&mut out, &mut seen, p.join("data").join("7952987A").join("achievements.json"));
                     push_if_file(&mut out, &mut seen, p.join("data").join("7952987A").join("achievements.txt"));
+                    scan_ach_dir(&mut out, &mut seen, &p.join("data").join("7952987A").join("Achievements"), 1);
                     scan_ach_dir(&mut out, &mut seen, &p.join("home").join("Achievements"), 0);
+                    if let Ok(text) = fs::read_to_string(p.join("lmb.toml"))
+                        && let Some(data_dir) = parse_lmb_toml_data_dir(&text)
+                    {
+                        let d = PathBuf::from(data_dir);
+                        scan_ach_dir(&mut out, &mut seen, &d.join("Achievements"), 1);
+                        scan_ach_dir(&mut out, &mut seen, &d.join("7952987A"), 1);
+                        scan_ach_dir(&mut out, &mut seen, &d, 0);
+                    }
                 }
             }
         }
@@ -566,7 +621,8 @@ pub(super) fn merge_entries(dst: &mut Progress, entries: &[SyncedEntry], fallbac
 pub(super) fn merge_from_sources(dst: &mut Progress, primary: &Path, base: usize, now: u64) -> usize {
     let mut changed = 0usize;
     for path in discover_external_files(primary) {
-        if let Ok(text) = fs::read_to_string(&path) {
+        if let Ok(bytes) = fs::read(&path) {
+            let text = String::from_utf8_lossy(&bytes);
             let entries = parse_file_entries(&path, &text);
             changed += merge_entries(dst, &entries, now);
         }

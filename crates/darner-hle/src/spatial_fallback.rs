@@ -1,5 +1,5 @@
 //! Diagnostic and fallback detour for the title's spatial audio endpoint
-//! initializer (`darner_game::hooks::SpatialAudioInit`, `0x1E7_F580` on 1.0.2.1).
+//! initializer (`darner_game::hooks::SpatialAudioInit`, `0x1E7_F580` on b99f876b).
 //!
 //! On setups where the default playback device is a virtual audio router (such
 //! as SteelSeries GG Sonar, #2451) or rejects `ISpatialAudioClient` (#3044),
@@ -29,7 +29,7 @@ use std::cmp::Reverse;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
-/// Signature of the title's spatial audio initializer (`0x1E7_F580` on 1.0.2.1).
+/// Signature of the title's spatial audio initializer (`0x1E7_F580` on b99f876b).
 ///
 /// Register layout verified from disassembly:
 /// - `rcx`: `this`

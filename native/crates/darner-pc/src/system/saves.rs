@@ -587,6 +587,7 @@ pub(crate) fn campaign_active() -> bool {
 #[cfg(test)]
 pub(crate) fn clear_campaign_active_for_test() {
     CAMPAIGN_ACTIVE.store(false, Ordering::Release);
+    crate::render::frames::clear_world_drawn_for_test();
 }
 
 pub(super) extern "system" fn open_async(_user: usize, configuration: *const c_char, _on_demand: bool, block: *mut Block) -> HRESULT {

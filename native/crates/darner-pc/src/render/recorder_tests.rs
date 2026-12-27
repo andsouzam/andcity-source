@@ -1476,3 +1476,5 @@ mod structures;
 
 #[path = "estimate_tests.rs"]
 mod estimate;
+#[path = "smooth_hook_tests.rs"]
+mod smooth;

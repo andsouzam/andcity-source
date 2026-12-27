@@ -89,7 +89,7 @@ pub(super) struct Triggers {
 }
 
 /// Real adaptive-trigger & lightbar presets as the title's PlayStation version sets them
-/// (its control settings), for the 1.0.2.1 build.
+/// (its control settings), for the b99f876b build.
 pub(super) mod title_presets {
     use super::{Trigger, encode_multi_position};
 
@@ -530,7 +530,7 @@ fn vibration_for_mode(level: f32, wall: bool) -> Trigger {
     }
 }
 
-/// Where the title's `pad` class apply lives in the 1.0.2.1 image, and the
+/// Where the title's `pad` class apply lives in the b99f876b image, and the
 /// vtable slot that holds it (also the base vtable's slot 22).
 #[cfg(windows)]
 const APPLY_RVA: usize = 0xc16250;

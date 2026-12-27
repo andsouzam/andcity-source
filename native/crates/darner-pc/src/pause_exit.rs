@@ -77,7 +77,7 @@ pub(crate) fn install(build: &str, base: usize) {
         tracing::info!("pause: Exit Game disabled by {ENV_OPT}");
         return;
     }
-    if !build.starts_with(crate::scripthook::BUILD_1_0_2_1) {
+    if !build.starts_with(crate::scripthook::BUILD_B99F876B) {
         tracing::info!(build, "pause: Exit Game skipped (unknown title build)");
         return;
     }
@@ -134,7 +134,7 @@ mod tests {
     #[test]
     fn exit_game_hash_matches_joaat() {
         assert_eq!(joaat_lower("EXIT_GAME"), EXIT_GAME);
-        assert!(crate::title::BUILD.starts_with(crate::scripthook::BUILD_1_0_2_1));
+        assert!(crate::title::BUILD.starts_with(crate::scripthook::BUILD_B99F876B));
     }
 
     #[test]

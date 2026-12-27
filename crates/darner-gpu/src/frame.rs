@@ -62,7 +62,7 @@ pub(crate) extern "system" fn set_interval(
 /// The interval the title asked for last, in microseconds (0: none yet).
 static TITLE_US: AtomicU64 = AtomicU64::new(0);
 /// The frame-rate cap's interval in microseconds (0: none known, the title's interval
-/// stands). The title's own interval does not follow its cap (build 1.0.2.1): it asks for
+/// stands). The title's own interval does not follow its cap (build b99f876b): it asks for
 /// whole ticks of a 60 Hz display only, so for a sixtieth of a second at 40 and at any cap
 /// above 60; and its settings' apply sets the display (+0x2478130, from +0x22434a0) before
 /// it stores the new interval, so a cap changed while it runs is asked for one change late:

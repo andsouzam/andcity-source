@@ -1,5 +1,5 @@
 //! Direct 1:1 mouse camera (`DARNER_MOUSE_CAMERA=direct`, default on when MnK is
-//! active), for build 1.0.2.1 (RVAs from the preferred base `0x140000000`). Set
+//! active), for build b99f876b (RVAs from the preferred base `0x140000000`). Set
 //! `DARNER_MOUSE_CAMERA=stick` (or `0`/`off`) to restore emulated right-stick
 //! camera control (`gameinput::mouse`).
 //!
@@ -95,7 +95,7 @@ static START: LazyLock<Instant> = LazyLock::new(Instant::now);
 /// prologue matched), whether or not the camera hook is placed: for
 /// [`is_menu_or_paused`].
 static IMAGE: AtomicUsize = AtomicUsize::new(0);
-/// More pause flags and the modal dialogs' manager (build 1.0.2.1), for
+/// More pause flags and the modal dialogs' manager (build b99f876b), for
 /// [`is_menu_or_paused`].
 const EXTRA_PAUSE: usize = 0x0745_3ed0;
 const UI_MODAL_MGR: usize = 0x09e2_4df8;
@@ -903,7 +903,7 @@ const HUD_PHONE: u32 = 0x515f_8e76; // joaat("phone")
 const HUD_PHONE_CAMERA: u32 = 0x85f4_84de;
 
 /// Whether the phone is up: the HUD's "cellphone" or "phone" component
-/// shows (both names are in build 1.0.2.1's HUD table; which one the phone
+/// shows (both names are in build b99f876b's HUD table; which one the phone
 /// uses is logged once each time it changes, for checking). False on an
 /// unknown build.
 pub fn is_phone_open() -> bool {
@@ -947,7 +947,7 @@ pub fn is_phone_camera_open() -> bool {
 }
 
 /// Places the look hook when `DARNER_MOUSE_CAMERA=direct` and the image is
-/// build 1.0.2.1 (its hook's prologue matches).
+/// build b99f876b (its hook's prologue matches).
 ///
 /// # Safety
 /// `base` is the mapped title image and no title thread runs yet.

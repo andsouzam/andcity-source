@@ -29,7 +29,7 @@ impl Who {
             Who::Own => true,
             Who::Dlss => super::dlss::there(),
             Who::Fsr => super::fsr::there(),
-            Who::Xess => super::xess::there(),
+            Who::Xess => super::xess_sr::there(),
         }
     }
 
@@ -265,7 +265,8 @@ pub unsafe fn install(base: usize, hooks: &'static Hooks, kept: bool) -> Result<
     if !kept && let Some(card) = super::card::get() {
         super::dlss::install(&card.device);
         super::fsr::install(&card.device);
-        super::xess::install(&card.device);
+        super::xess_sr::install(&card.device);
+        super::xess::install();
     }
     super::generate::camera_is(base, hooks);
     ABLE.store(base + mode.caps, Relaxed);

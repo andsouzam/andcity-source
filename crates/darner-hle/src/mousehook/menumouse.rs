@@ -8,7 +8,7 @@ use std::sync::{Mutex, atomic::Ordering};
 use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::UI::WindowsAndMessaging as wm;
 
-/// UI focus & hover hit-test RVAs & prologues (v1.0.2.1, base `0x140000000`).
+/// UI focus & hover hit-test RVAs & prologues (vb99f876b, base `0x140000000`).
 const UI_SCREENS_LOOP: usize = 0x022b_f310;
 const UI_SCREENS_LOOP_PROLOGUE: [u8; 7] = [0x56, 0x57, 0x53, 0x48, 0x83, 0xec, 0x20];
 const FWUI_GET_BOUNDS: usize = 0x0108_abf0;

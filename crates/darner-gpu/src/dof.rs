@@ -4,7 +4,7 @@
 //!
 //! What the containers the title creates its pipelines with say
 //! (`pipeline::created`: the `PS_<name>_<hash>_Wrapped` each holds, and its
-//! `PSV0` bindings; build 1.0.2.1). No pass was watched running: the roles
+//! `PSV0` bindings; build b99f876b). No pass was watched running: the roles
 //! are read from the names, and what a register holds from who binds it.
 //! One effect in two forms, the same registers in both (`t75`, `t78`, `t84`,
 //! `b8` / `b9`; by the names depth, the scene's colour, the lens):
@@ -82,7 +82,7 @@ const fn ps(hash: &'static str, label: &'static str, role: Role) -> Program {
     Program { hash, stage: "pixel", label, role }
 }
 
-/// The programs of build 1.0.2.1, in the order the title creates them.
+/// The programs of build b99f876b, in the order the title creates them.
 pub const PROGRAMS: &[Program] = &[
     cs("4996d173208d83eb", "autofocus depth scan, first reduction", Role::Focus),
     cs("c3ed1564a33b2649", "autofocus depth scan, final reduction", Role::Focus),

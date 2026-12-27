@@ -12,10 +12,10 @@ use std::sync::{Mutex, OnceLock, RwLock};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::Duration;
 
-use windows_sys::Win32::Foundation::{CloseHandle, ERROR_HANDLE_EOF, GENERIC_READ, HANDLE, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Foundation::{CloseHandle, ERROR_HANDLE_EOF, GENERIC_READ, HANDLE, INVALID_HANDLE_VALUE, SetLastError};
 use windows_sys::Win32::Storage::FileSystem::{
-    BY_HANDLE_FILE_INFORMATION, CreateFileW, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, GetFileAttributesW,
-    GetFileInformationByHandle, INVALID_FILE_ATTRIBUTES, OPEN_EXISTING, ReadFile,
+    BY_HANDLE_FILE_INFORMATION, CreateFileW, FILE_FLAG_NO_BUFFERING, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FindFirstFileW, GetFileAttributesW,
+    GetFileInformationByHandle, INVALID_FILE_ATTRIBUTES, OPEN_EXISTING, ReadFile, WIN32_FIND_DATAW,
 };
 use windows_sys::Win32::System::IO::OVERLAPPED;
 use windows_sys::Win32::System::Threading::SetEvent;
@@ -42,6 +42,20 @@ impl Drive {
 /// The game's own (`g`), and the one for what it needs only for a while (`t`).
 static DRIVES: RwLock<Option<[Drive; 2]>> = RwLock::new(None);
 
+/// The folder for what the game keeps besides its saves (its photos and settings), without a separator at its end. The engine is told where that is on
+/// this machine ([`super::title::folder`]) and names it so: on a drive `G:` of the player's it is not in the game's folder.
+static KEPT: RwLock<String> = RwLock::new(String::new());
+
+fn kept() -> String {
+    KEPT.read().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// Whether a path is that folder's (`kept`) or of something in it.
+fn is_kept(kept: &str, path: &str) -> bool {
+    let rest = path.get(..kept.len()).filter(|start| !kept.is_empty() && start.eq_ignore_ascii_case(kept)).map(|_| &path[kept.len()..]);
+    rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('\\'))
+}
+
 /// How many words the engine has room for in a path, with its end.
 const ROOM: usize = 256;
 
@@ -53,9 +67,10 @@ fn spelled(path: &str) -> String {
 }
 
 /// Where that is on this machine.
-fn real(drives: &[Drive], spelled: &str) -> Vec<u16> {
+fn real(drives: &[Drive], kept: &str, spelled: &str) -> Vec<u16> {
     let bare = [r"\??\", r"\\?\", r"\?\"].iter().find_map(|start| spelled.strip_prefix(start)).unwrap_or(spelled);
     let drive = match bare.as_bytes() {
+        _ if is_kept(kept, bare) => None,
         [letter, b':', ..] => drives.iter().find(|drive| drive.letter == letter.to_ascii_lowercase()),
         _ => None,
     };
@@ -70,15 +85,19 @@ fn real(drives: &[Drive], spelled: &str) -> Vec<u16> {
 
 fn resolve(spelled: &str) -> Vec<u16> {
     let guard = DRIVES.read().unwrap_or_else(|e| e.into_inner());
-    real(guard.as_ref().map_or(&[][..], |d| d.as_slice()), spelled)
+    let kept = kept();
+    real(guard.as_ref().map_or(&[][..], |d| d.as_slice()), &kept, spelled)
 }
 
-/// Switches the temporary drive (`t:`) folder when changing profiles before gameplay opens files.
-pub(super) fn set_temporary(temporary: &Path) {
-    let mut guard = DRIVES.write().unwrap_or_else(|e| e.into_inner());
-    if let Some(drives) = guard.as_mut() {
-        drives[1] = Drive::new(b't', temporary);
+/// Switches temporary (`t:`) and kept (`storage`) folders when changing profiles before gameplay opens files.
+pub(super) fn set_temporary(temporary: &Path, storage: &Path) {
+    {
+        let mut guard = DRIVES.write().unwrap_or_else(|e| e.into_inner());
+        if let Some(drives) = guard.as_mut() {
+            drives[1] = Drive::new(b't', temporary);
+        }
     }
+    *KEPT.write().unwrap_or_else(|e| e.into_inner()) = spelled(&storage.to_string_lossy()).trim_end_matches('\\').to_owned();
 }
 
 /// A file that is open for reading at any place, by any number of threads at once.
@@ -111,7 +130,7 @@ impl Drop for Handle {
 impl File {
     /// `path` ends with a nought.
     pub(super) fn open(path: &[u16], name: &str) -> io::Result<File> {
-        let handle = Self::opened(path)?;
+        let handle = Self::opened(path, 0)?;
         // SAFETY: a structure of numbers.
         let mut about: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
         // SAFETY: the file's handle, and room for the answer.
@@ -128,12 +147,12 @@ impl File {
         })
     }
 
-    fn opened(path: &[u16]) -> io::Result<Handle> {
+    fn opened(path: &[u16], how: u32) -> io::Result<Handle> {
         assert_eq!(path.last(), Some(&0));
         let share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
         // SAFETY: a path with its end.
         let handle = unsafe {
-            CreateFileW(path.as_ptr(), GENERIC_READ, share, std::ptr::null(), OPEN_EXISTING, 0, std::ptr::null_mut())
+            CreateFileW(path.as_ptr(), GENERIC_READ, share, std::ptr::null(), OPEN_EXISTING, how, std::ptr::null_mut())
         };
         if handle == INVALID_HANDLE_VALUE { Err(io::Error::last_os_error()) } else { Ok(Handle(handle)) }
     }
@@ -181,12 +200,38 @@ impl File {
         Ok(())
     }
 
+    /// `bytes` of them from `at` on as the drive has them, past what Windows keeps of the file in memory: a copy there that went bad stays bad however
+    /// often it is read.
+    pub(super) fn from_drive(&self, at: u64, bytes: usize) -> io::Result<Vec<u8>> {
+        /// (Such a read begins and ends with a sector of the drive, and so does its place in memory. No drive has larger ones.)
+        #[repr(C, align(4096))]
+        #[derive(Clone, Copy)]
+        struct Sector([u8; 4096]);
+        const SECTOR: usize = size_of::<Sector>();
+        let one = Self::opened(&self.path, FILE_FLAG_NO_BUFFERING)?;
+        let before = (at % SECTOR as u64) as usize;
+        let mut sectors = vec![Sector([0; SECTOR]); (before + bytes).div_ceil(SECTOR)];
+        let from = at - before as u64;
+        // SAFETY: a structure of numbers and nothing.
+        let mut place: OVERLAPPED = unsafe { std::mem::zeroed() };
+        place.Anonymous.Anonymous.Offset = from as u32;
+        place.Anonymous.Anonymous.OffsetHigh = (from >> 32) as u32;
+        let mut n = 0;
+        // SAFETY: our own handle and room for as many bytes; the read has ended when Windows answers.
+        if unsafe { ReadFile(one.0, sectors.as_mut_ptr().cast(), (sectors.len() * SECTOR) as u32, &mut n, &mut place) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: the sectors, which are bytes.
+        let all = unsafe { std::slice::from_raw_parts(sectors.as_ptr().cast::<u8>(), n as usize) };
+        all.get(before..before + bytes).map(<[u8]>::to_vec).ok_or_else(|| io::ErrorKind::UnexpectedEof.into())
+    }
+
     fn some(&self, at: u64, out: &mut [u8]) -> io::Result<usize> {
         /// (Windows counts them with 32 bits.)
         const MOST: usize = 1 << 30;
         let free = || self.free.lock().unwrap_or_else(|e| e.into_inner());
         let one = free().pop();
-        let one = one.map_or_else(|| Self::opened(&self.path), Ok)?;
+        let one = one.map_or_else(|| Self::opened(&self.path, 0), Ok)?;
         // SAFETY: a structure of numbers and nothing.
         let mut place: OVERLAPPED = unsafe { std::mem::zeroed() };
         place.Anonymous.Anonymous.Offset = at as u32;
@@ -422,6 +467,7 @@ pub(super) fn imports() -> Vec<Ours> {
     const STREAMS: &str = "api-ms-win-crt-stdio-l1-1-0.dll";
     vec![
         ("api-ms-win-core-file-l1-1-0.dll", "GetFileAttributesA", attributes as *const () as usize),
+        ("api-ms-win-core-file-l1-1-0.dll", "FindFirstFileW", first_in as *const () as usize),
         (NAMES, "_wstat64", about as *const () as usize),
         (NAMES, "remove", remove as *const () as usize),
         (STREAMS, "fopen", open_stream as *const () as usize),
@@ -490,6 +536,31 @@ extern "system" fn attributes(path: *const c_char) -> u32 {
     let there: Vec<u16> = resolve(&path).into_iter().chain([0]).collect();
     // SAFETY: a path with its end.
     unsafe { GetFileAttributesW(there.as_ptr()) }
+}
+
+/// The engine begins to list a folder. It does so for the phone's camera with the one for its photos, and says that the game "hasn't saved properly" when
+/// that cannot be listed: that folder is made if it went, and the log says why if it is of no use.
+extern "system" fn first_in(name: *const u16, out: *mut WIN32_FIND_DATAW) -> HANDLE {
+    // SAFETY: the engine's text and its room.
+    let first = || unsafe { FindFirstFileW(name, out) };
+    let found = first();
+    if found != INVALID_HANDLE_VALUE {
+        return found;
+    }
+    let why = io::Error::last_os_error();
+    // SAFETY: the engine's text.
+    let path = unsafe { wide(name) };
+    let kept = kept();
+    if !is_kept(&kept, &path) {
+        // SAFETY: the engine may ask for it.
+        unsafe { SetLastError(why.raw_os_error().unwrap_or_default() as u32) };
+        return found;
+    }
+    let made = std::fs::create_dir_all(&kept);
+    let found = first();
+    let now = if found == INVALID_HANDLE_VALUE { "still not" } else { "now it can be" };
+    said(format_args!("the game's own folder {path} could not be listed: {why}; made anew ({made:?}), {now}"));
+    found
 }
 
 /// Opens a file for good. Nothing: there is none.
@@ -583,7 +654,8 @@ extern "system" fn end() {}
 
 /// # Safety
 /// `base` is where the game's program is mapped, of the build this is for, and nothing of it runs yet.
-pub(super) unsafe fn install(base: usize, folder: &Path, temporary: &Path) -> Result<(), String> {
+pub(super) unsafe fn install(base: usize, folder: &Path, temporary: &Path, storage: &Path) -> Result<(), String> {
+    *KEPT.write().unwrap_or_else(|e| e.into_inner()) = spelled(&storage.to_string_lossy()).trim_end_matches('\\').to_owned();
     {
         let mut guard = DRIVES.write().unwrap_or_else(|e| e.into_inner());
         if guard.is_some() {
@@ -593,7 +665,7 @@ pub(super) unsafe fn install(base: usize, folder: &Path, temporary: &Path) -> Re
     }
     let replace = |what: &str, rva: usize, entry: &[u8], ours: usize| {
         // SAFETY: a function of the build's, compared with how it begins, and ours takes what it takes.
-        unsafe { darner_loader::replace(base + rva, entry, ours) }.map_err(|e| format!("the game's files, {what} at +{rva:x}: {e}"))
+        unsafe { super::take(&format!("the game's files, {what}"), base, rva, entry, ours) }
     };
     const MANY: [u8; 8] = [0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54];
     replace("paths", 0x113_48F0, &[0x56, 0x57, 0x48, 0x81, 0xEC, 0x38, 0x01, 0x00, 0x00], path as *const () as usize)?;

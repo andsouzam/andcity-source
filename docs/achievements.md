@@ -20,7 +20,7 @@ Delete the file to start again. A damaged line is skipped, not the whole file.
 
 ## The pause menu
 
-On build 1.0.2.1 the title's pause menu gets two more entries, next to its own
+On build b99f876b the title's pause menu gets two more entries, next to its own
 Settings entry:
 
 - **Achievements** opens the achievements page.

@@ -2,7 +2,7 @@
 //! (`DARNER_NO_AIM_VIGNETTE=1`) and no lens flare
 //! (`DARNER_NO_LENS_FLARE=1`). Each is off without its switch.
 //!
-//! What the title does (game_scarlett_master.exe 1.0.2.1, image offsets):
+//! What the title does (game_scarlett_master.exe b99f876b, image offsets):
 //! +0x496970 applies the exposure spot meter's modifiers by the camera's
 //! state, `SPOTMETER_aiming` when aiming and `SPOTMETER_fast` (or
 //! `_vignettefix`) when moving fast. Both bring a black vignette and move the

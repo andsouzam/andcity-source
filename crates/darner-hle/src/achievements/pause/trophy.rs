@@ -1,5 +1,5 @@
 //! A trophy, not the copied Settings gear, on the pause menu's Achievements
-//! entry (build 1.0.2.1).
+//! entry (build b99f876b).
 //!
 //! The row's two icon widgets (normal and selected) name a picture by a
 //! dictionary ("bank", +0x188) and a key in it (+0x190). Once, on the UI
@@ -10,7 +10,7 @@
 //! store; then the copy's icon widgets, before the copy is initialised, are
 //! pointed at it. The stock dictionary and the stock row are only read.
 //!
-//! Every function and layout used is checked against what 1.0.2.1 has first;
+//! Every function and layout used is checked against what b99f876b has first;
 //! any difference, or anything unexpected on the way, leaves the gear (the row
 //! is still added) and nothing is tried again this run. `DARNER_ACH_TROPHY=0`
 //! leaves the gear without trying. Ported from Meritline (credited in
@@ -80,7 +80,7 @@ const PROPERTY_CODE: &str = concat!(
     "00 41 89 00 ",
 );
 
-/// The stock icon dictionary's 46 keys, in order (build 1.0.2.1).
+/// The stock icon dictionary's 46 keys, in order (build b99f876b).
 const STOCK_KEYS: [u32; 46] = [
     0x001A_BBC6, 0x03BF_F049, 0x053D_E168, 0x0BC8_0642, 0x10C0_033A, 0x117A_36C3, 0x11C2_5A2E,
     0x2216_0851, 0x2C8E_10B9, 0x3B40_CE78, 0x3C68_7A77, 0x41C0_387A, 0x45DD_8379, 0x48B4_077D,
@@ -296,7 +296,7 @@ fn view_ok(view_base: usize, p: usize) -> bool {
     view_base >= 0x10000 && p >= view_base && (p - view_base) % 32 == 0 && read::<4>(p) == Some(*b"vVIE")
 }
 
-/// The stock dictionary as 1.0.2.1 has it: its 46 keys in order, its textures,
+/// The stock dictionary as b99f876b has it: its 46 keys in order, its textures,
 /// and the 12 pause icons 64 x 64 with views of their own.
 #[derive(PartialEq, Eq)]
 struct Stock {

@@ -5,7 +5,7 @@
 //! The map's update (0x142322EA0) asks its widget holder for the map camera at 0x142322EC3
 //! (`call 0x142324020`, holder in rcx, the input handler in rsi; null when the widget is no map
 //! camera). That call is redirected: after the camera comes back, what the controls queued is
-//! applied to it. The camera's functions and fields used (build 1.0.2.1):
+//! applied to it. The camera's functions and fields used (build b99f876b):
 //! - 0x1422DAAC0 `(camera, &[f32; 4])`: adds the vector's x, y to the camera's target (+0x300);
 //! - 0x1422DAF20 `(camera, factor, &[f32; 4] aligned)`: zooms by `factor` (times its zoom, +0x314)
 //!   about a point of the screen (0..1, 0..1);

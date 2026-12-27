@@ -1,5 +1,5 @@
 //! Impulse triggers on Xbox pads (`DARNER_IMPULSE_TRIGGERS`, on unless `0`;
-//! build 1.0.2.1 only, Windows only). Xbox One and Series pads have a motor
+//! build b99f876b only, Windows only). Xbox One and Series pads have a motor
 //! in each trigger. XInput cannot drive them, so the title's own trigger
 //! levels (`SetRumble`'s third and fourth values) were dropped for these
 //! pads. Here they reach the pad, together with feedback made from the
@@ -49,7 +49,7 @@ use std::time::{Duration, Instant};
 use crate::modules::gameinput::vibration::{self, Source};
 use crate::scripthook::{self, Native};
 
-use scripthook::BUILD_1_0_2_1;
+use scripthook::BUILD_B99F876B;
 
 mod wheels;
 
@@ -184,14 +184,14 @@ pub unsafe fn install(blake3_hex: &str, _base: usize) {
         .name("impulse triggers".into())
         .spawn(output_loop)
         .ok();
-    if !blake3_hex.to_ascii_lowercase().starts_with(BUILD_1_0_2_1) {
+    if !blake3_hex.to_ascii_lowercase().starts_with(BUILD_B99F876B) {
         tracing::info!(
-            "impulse triggers: the title's own trigger levels only (the vehicle feedback is for build 1.0.2.1)"
+            "impulse triggers: the title's own trigger levels only (the vehicle feedback is for build b99f876b)"
         );
         return;
     }
     if !scripthook::check(&NATIVES) {
-        tracing::warn!("impulse triggers: the script update is not hooked or a script function is not where 1.0.2.1 has it; vehicle feedback off");
+        tracing::warn!("impulse triggers: the script update is not hooked or a script function is not where b99f876b has it; vehicle feedback off");
         return;
     }
     HOOKED.store(true, Ordering::Release);

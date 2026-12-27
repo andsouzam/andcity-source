@@ -65,7 +65,7 @@ fn now_ms() -> u64 {
 /// frame generation is held off while the title's own cutscene check says one plays.
 /// Unlike the movie gate it does not go by the Bink player, which the world works on
 /// nearly every frame, so it pauses only real cutscenes. Needs the trainer's script
-/// functions (build 1.0.2.1).
+/// functions (build b99f876b).
 pub fn cutscene_gate_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {

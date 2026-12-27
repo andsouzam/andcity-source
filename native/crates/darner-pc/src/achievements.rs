@@ -103,8 +103,8 @@ impl Progress {
 
     /// (A file that cannot be read is not one without lines: it would be written over.)
     fn read(file: &Path) -> std::io::Result<Progress> {
-        match std::fs::read_to_string(file) {
-            Ok(text) => Ok(Progress::of(&text)),
+        match std::fs::read(file) {
+            Ok(bytes) => Ok(Progress::of(&String::from_utf8_lossy(&bytes))),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Progress::default()),
             Err(e) => Err(e),
         }
@@ -291,7 +291,7 @@ pub(crate) unsafe fn install(base: usize) {
     if std::env::var("DARNER_ACHIEVEMENTS").is_ok_and(|v| matches!(v.trim(), "0" | "off" | "false")) {
         return tracing::info!("achievements: none are kept (DARNER_ACHIEVEMENTS)");
     }
-    let checked_base = if crate::title::BUILD.starts_with(crate::scripthook::BUILD_1_0_2_1) { base } else { 0 };
+    let checked_base = if crate::title::BUILD.starts_with(crate::scripthook::BUILD_B99F876B) { base } else { 0 };
     BASE.store(checked_base, Relaxed);
     let begin = || -> Result<PathBuf, String> {
         let file = file().ok_or("there is no folder for them")?;
@@ -377,7 +377,7 @@ mod tests {
                 assert!(text_in(all, &format!("achievements.hub.{key}")).is_some(), "{tag}: {key}");
             }
         }
-        assert!(std::ptr::eq(language("pt-BR"), TEXTS[7].1) && std::ptr::eq(language("xx"), TEXTS[0].1));
+        assert!(language("pt-BR") == TEXTS[7].1 && language("xx") == TEXTS[0].1);
         assert_eq!(text_in(r#"  "a": "x \"y\" \u00e9\\","#, "a").as_deref(), Some(r#"x "y" é\"#));
     }
 

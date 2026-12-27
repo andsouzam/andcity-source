@@ -18,13 +18,13 @@
 //! the pad, and the game's scripts do not run under the pause menu. On the
 //! phone the left mouse button selects and the right one goes back.
 //!
-//! Needs build 1.0.2.1 (the script hook); without it every row presses its
+//! Needs build b99f876b (the script hook); without it every row presses its
 //! pad button as before.
 
 use super::{Bindings, KeyState, actions::Place, bound_vk_held};
 
 /// The control ids: joaat of their `INPUT_` names, each found in the title's
-/// control table (build 1.0.2.1, `.rdata` 0x6190040..0x6190da8).
+/// control table (build b99f876b, `.rdata` 0x6190040..0x6190da8).
 pub(crate) mod control {
     pub(crate) const JUMP: u32 = 0xd9d0_e1c0;
     pub(crate) const DUCK: u32 = 0xdb09_6b85;

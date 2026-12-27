@@ -103,7 +103,7 @@ pub struct HookOffsets {
 }
 
 /// The icon numbers and the gamepad controls each one pictures: the
-/// numbers in the class names of the icon movie's sprites (Series 1.0.2.1),
+/// numbers in the class names of the icon movie's sprites (Series b99f876b),
 /// matched to the pictures the title's own icons show.
 const ICONS: &[(u32, &[PadControl])] = {
     use PadControl as C;
@@ -168,7 +168,7 @@ const FEWEST_ICONS: usize = 20;
 const FACE_BUTTONS: [PadControl; 4] = [PadControl::A, PadControl::B, PadControl::X, PadControl::Y];
 
 /// One icon cell: 64 pixels of 20 twips, the size of the title's own icon
-/// pictures (Series 1.0.2.1).
+/// pictures (Series b99f876b).
 const CELL_TWIPS: i32 = 1280;
 /// The cap's distance from the cell's edge and its corner radius.
 const CAP_MARGIN_TWIPS: i32 = 50;

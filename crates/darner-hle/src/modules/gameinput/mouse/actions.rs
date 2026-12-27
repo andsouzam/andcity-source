@@ -4,7 +4,7 @@
 //! give each action its own key. While such a key is held in its context, the
 //! input poll asks `crate::trainer` to hold that control at 1.0 every script
 //! update, and the key is taken away from every pad binding (it presses no
-//! pad button). Needs build 1.0.2.1 (the script hook); without it the keys
+//! pad button). Needs build b99f876b (the script hook); without it the keys
 //! are free again (Horn, Nitrous and Headlights then press their pad buttons,
 //! as before).
 
@@ -12,7 +12,7 @@ use super::{Bindings, KeyState, MB_LEFT, MB_MIDDLE, MB_RIGHT, MB_X1, MB_X2, boun
 use crate::vehicle::Seat;
 
 /// The game's control ids: joaat of their names, each found in the title's
-/// own control table (build 1.0.2.1, `.rdata` 0x6190040..0x6190da8, 858 ids).
+/// own control table (build b99f876b, `.rdata` 0x6190040..0x6190da8, 858 ids).
 pub(crate) mod control {
     pub(crate) const VEH_HORN: u32 = 0x63a0_d258;
     pub(crate) const VEH_CAR_BOOST: u32 = 0x31cb_d5fd;

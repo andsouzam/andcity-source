@@ -1,10 +1,10 @@
 //! The title's script update, shared by the features that call its script
-//! functions (build 1.0.2.1 only, Windows only): Xbox impulse triggers
+//! functions (build b99f876b only, Windows only): Xbox impulse triggers
 //! (`crate::impulse`) and the trainer (`crate::trainer`).
 //!
 //! An entry hook on the script update (`0x144f677a0`) takes its return; when
 //! it returns, on the title's script thread, each feature's tick runs. A
-//! script function is called by its RVA in 1.0.2.1 after the hash its
+//! script function is called by its RVA in b99f876b after the hash its
 //! argument-count guard names was checked ([`check`]).
 //!
 //! Moved here from `crate::impulse` (credited in NOTICE.md): the call
@@ -15,8 +15,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use darner_loader::callhook::{self, Regs};
 
-/// The first 16 hex digits of build 1.0.2.1's BLAKE3 hash.
-pub(crate) const BUILD_1_0_2_1: &str = "b99f876b74d4a77f";
+/// The first 16 hex digits of build b99f876b's BLAKE3 hash.
+pub(crate) const BUILD_B99F876B: &str = "b99f876b74d4a77f";
 
 /// The script update (`rcx` = the thread collection), and its first
 /// instructions: `push r15; push r14; push rsi; push rdi; push rbp; push rbx;
@@ -26,7 +26,7 @@ const UPDATE_ALL_PROLOGUE: [u8; 12] = [
     0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xec, 0x28,
 ];
 
-/// A script function: its RVA in 1.0.2.1 and the hash it is known by.
+/// A script function: its RVA in b99f876b and the hash it is known by.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Native {
     pub rva: usize,
@@ -47,7 +47,7 @@ pub(crate) fn hooked() -> bool {
     HOOKED.load(Ordering::Acquire)
 }
 
-/// Hooks the script update of build 1.0.2.1; another build is left alone.
+/// Hooks the script update of build b99f876b; another build is left alone.
 ///
 /// # Safety
 /// `base` is the mapped title image and no title thread runs yet.
@@ -55,8 +55,8 @@ pub unsafe fn install(blake3_hex: &str, base: usize) {
     if !cfg!(windows) || hooked() {
         return;
     }
-    if !blake3_hex.to_ascii_lowercase().starts_with(BUILD_1_0_2_1) {
-        tracing::info!("script update: not hooked (the script functions are known for build 1.0.2.1)");
+    if !blake3_hex.to_ascii_lowercase().starts_with(BUILD_B99F876B) {
+        tracing::info!("script update: not hooked (the script functions are known for build b99f876b)");
         return;
     }
     let stub = match callhook::after_stub(updated) {
@@ -83,7 +83,7 @@ pub(crate) fn base() -> usize {
     if hooked() { BASE.load(Ordering::Acquire) } else { 0 }
 }
 
-/// Whether every one of `natives` is where 1.0.2.1 has it (its guard names
+/// Whether every one of `natives` is where b99f876b has it (its guard names
 /// its hash). False when the update is not hooked.
 pub(crate) fn check(natives: &[Native]) -> bool {
     let base = BASE.load(Ordering::Acquire);
@@ -95,7 +95,7 @@ pub(crate) fn check(natives: &[Native]) -> bool {
         // SAFETY: inside the mapped image (checked in `stub_hash`).
         let found = unsafe { stub_hash(base, size, base + n.rva) };
         if found != Some(n.hash) {
-            tracing::warn!(rva = format_args!("{:#x}", n.rva), hash = format_args!("{:#x}", n.hash), "script function not where 1.0.2.1 has it");
+            tracing::warn!(rva = format_args!("{:#x}", n.rva), hash = format_args!("{:#x}", n.hash), "script function not where b99f876b has it");
         }
         found == Some(n.hash)
     })

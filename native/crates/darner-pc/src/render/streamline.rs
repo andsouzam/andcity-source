@@ -99,7 +99,7 @@ fn stays_out(s: &Start) -> Option<&'static str> {
         (auto && s.card == Arch::Other, "this card is not known to have DLSS frame generation"),
         (auto && s.card == Arch::Ada && s.unlocker, "more than 2x on an RTX 40 does not work through Streamline"),
         // (By name too: it would end the next start at the same place.)
-        (s.unfinished, "the last start with Streamline ended early. Pick Streamline here again to try it once more"),
+        (s.unfinished, "the last start with Streamline ended early. Pick Streamline again under Frame generation pacing to try it once more"),
     ]
     .into_iter()
     .find_map(|(is, why)| is.then_some(why))
@@ -155,7 +155,7 @@ pub(super) fn dlss_fg_unlocker_active() -> bool {
 
 /// Highest generated-frame count reported by Streamline for this card.
 pub(super) fn most_offered() -> u32 {
-    MOST_OFFERED.load(Relaxed).max(1)
+    MOST.load(Relaxed).max(MOST_OFFERED.load(Relaxed)).max(1)
 }
 
 fn dlss_int8_modes(value: &str) -> Result<Option<(&'static str, &'static str)>, ()> {
@@ -344,7 +344,7 @@ const RETIRED: u8 = 4;
 static PHASE: AtomicU8 = AtomicU8::new(OUT);
 /// Why it is not Streamline that makes the pictures.
 static WHY: Mutex<String> = Mutex::new(String::new());
-/// The player chose Streamline by name for this start.
+/// The player chose it by name, for this start.
 static NAMED: AtomicBool = AtomicBool::new(false);
 
 fn phase() -> u8 {
@@ -354,6 +354,14 @@ fn phase() -> u8 {
 /// The window's buffers are Streamline's, and it makes the pictures if any are wanted.
 pub(crate) fn live() -> bool {
     phase() == LIVE
+}
+
+/// The most pictures to a frame it said it makes here; 0 before it said so.
+static MOST: AtomicU32 = AtomicU32::new(0);
+
+/// The same while it makes the pictures.
+pub(super) fn most() -> Option<u32> {
+    Some(MOST.load(Relaxed)).filter(|&n| n > 0 && live())
 }
 
 /// Reflex goes by way of it: what it generates needs that.
@@ -410,13 +418,26 @@ pub(crate) fn status() -> String {
     if why.is_empty() { AUTO.into() } else { format!("AndCity's own, because: {why}. {AUTO}") }
 }
 
+/// Why it does nothing in this start, if the player chose it by name or can change that with a switch of Windows'.
+pub(super) fn stood_aside() -> Option<String> {
+    let why = held(&WHY);
+    (!live() && worth_saying(NAMED.load(Relaxed), &why)).then(|| why.clone())
+}
+
+fn worth_saying(named: bool, why: &str) -> bool {
+    !why.is_empty() && (named || why.contains(SWITCHED_OFF))
+}
+
 /// What it does now, for the row "Frame generation"; none: it is not the one who does it.
 pub(super) fn does() -> Option<String> {
     let auto = if generate::is_adaptive() { " (auto)" } else { "" };
     live().then(|| {
         let state = held(&STATE);
         match () {
-            () if state.on => format!("Frame generation: {}x{auto}, by Streamline", state.generated + 1),
+            () if state.on => match state.less() {
+                Some([asked, shown]) => format!("Frame generation: {asked}x asked for, {shown}x shown{auto}, by Streamline"),
+                None => format!("Frame generation: {}x{auto}, by Streamline", state.generated + 1),
+            },
             () if state.focus.held => "Frame generation (Streamline) rests while another window is in front".into(),
             () if state.calm.waits() => "Frame generation (Streamline) begins when the world has settled".into(),
             () => "Frame generation (Streamline) waits for a frame of the world".into(),
@@ -469,6 +490,15 @@ static CHECKED: OnceLock<LUID> = OnceLock::new();
 /// An answer of its functions, as an error if it is one.
 fn well(code: i32, what: &str) -> Result<(), String> {
     if code == abi::RESULT_OK { Ok(()) } else { Err(format!("{what}: {} ({code})", abi::result_name(code))) }
+}
+
+/// Windows' own switch is in its way: what a player can do about it.
+const SWITCHED_OFF: &str = "Hardware-accelerated GPU scheduling is off in Windows, and Streamline needs it. Turn it on in Windows' Settings > System > Display > Graphics and \
+     restart the PC";
+
+/// Its answer to whether it has `name` on this PC.
+fn has(code: i32, name: &str) -> Result<(), String> {
+    if code == abi::RESULT_OS_DISABLED_HWS { Err(SWITCHED_OFF.into()) } else { well(code, &format!("{name} is not to be had through it")) }
 }
 
 /// It did what it was asked for. (That the card's memory is full is a warning, which comes with any answer that is right: Windows gives this program no
@@ -627,7 +657,7 @@ fn begin(folder: &Path, folders: &[PathBuf], card: LUID) -> Result<(), String> {
     };
     for (feature, name) in [(abi::FEATURE_DLSS_G, "DLSS frame generation"), (abi::FEATURE_REFLEX, "Reflex")] {
         // SAFETY: as above.
-        let can = well(unsafe { (sl.is_feature_supported)(feature, &info) }, &format!("{name} is not to be had through it"));
+        let can = has(unsafe { (sl.is_feature_supported)(feature, &info) }, name);
         if can.is_err() {
             shut_down(sl);
         }
@@ -660,7 +690,7 @@ pub(super) fn before_device(card: &DXGI_ADAPTER_DESC1, name: &str) {
         wish: wish(std::env::var("DARNER_FG_BACKEND").ok().as_deref()),
         nvidia: card.VendorId == NVIDIA,
         card: kind,
-        unlocker: mfg::enabled() || std::env::var_os("DARNER_MFG_UNLOCKER_DLL").is_some_and(|v| !v.is_empty()),
+        unlocker: mfg::others_asked(),
         others: others.is_some(),
         int8_fg,
         wine: crate::panels::on_wine(),
@@ -683,9 +713,11 @@ pub(super) fn before_device(card: &DXGI_ADAPTER_DESC1, name: &str) {
     if kind == Arch::AmpereTuring
         && start.unlocker
         && !int8_fg
-        && let Some(dll) = others
     {
-        crate::mods::load_unlocker(&dll);
+        match others {
+            Some(dll) => crate::mods::load_unlocker(&dll),
+            None => crate::mods::no_unlocker(),
+        }
     }
     match begin(&folder, &folders, card.AdapterLuid) {
         Ok(()) => {
@@ -936,13 +968,73 @@ struct Had {
     bars: bool,
 }
 
+/// The most pictures to a frame it says it makes on this card, or took (nought: not asked yet), and what was wanted when that turned out to be less.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Most {
+    number: u32,
+    wanted: u32,
+}
+
+impl Most {
+    /// Whether it is asked before `count` is wanted of it: the first time, and each time the player picks another number than the one it did not go to.
+    /// (Its answer was once kept for the whole run. A mod that lifts the limit may be late, and then 2x stayed until the next start.)
+    fn is_open(&mut self, count: u32) -> bool {
+        if (1..=self.number).contains(&count) {
+            self.wanted = 0;
+        }
+        let open = count > self.number && count != self.wanted;
+        if open {
+            self.wanted = count;
+        }
+        open
+    }
+}
+
+/// How many it shows by its own count, where that is fewer than it was told and it says that all is well: something of another's holds it there, such
+/// as the file that lifts its limit on older cards.
+#[derive(Default)]
+struct Fewer {
+    told: u32,
+    /// Presents one after the other with as few.
+    row: u32,
+    makes: u32,
+}
+
+impl Fewer {
+    /// So many in a row are no hitch.
+    const SURE: u32 = 120;
+
+    /// It was told to make `told` to a frame, and `presented` came to the screen, the frame's own with them. How many it made.
+    /// (On some cards its number stays 1 whatever it shows. What it was told is what counts, then.)
+    fn came(&mut self, told: u32, presented: u32) -> u32 {
+        let made = presented.saturating_sub(1);
+        if made == 0 {
+            return told;
+        }
+        if made >= told || self.told != told || self.makes != made {
+            (self.told, self.row, self.makes) = (told, 0, made);
+        }
+        self.row = self.row.saturating_add((made < told).into());
+        if self.row == Self::SURE {
+            tracing::warn!("Streamline: it was told {}x and says that is fine, but shows {}x by its own count: the limit is the MFG Unlocker's or NVIDIA's", told + 1, made + 1);
+        }
+        made
+    }
+
+    /// It makes no more than this, as far as can be said.
+    fn holds(&self) -> Option<u32> {
+        (self.row >= Self::SURE).then_some(self.makes)
+    }
+}
+
 struct State {
     focus: Focus,
     calm: Calm,
     on: bool,
     generated: u32,
-    /// The most it says it makes on this card (nought: not asked yet), or took.
-    most: u32,
+    most: Most,
+    /// It says that its pictures can wait for the screen's refresh.
+    can_wait: bool,
     /// It has memory of the card's.
     retained: bool,
     /// The frame before, if it was generated from.
@@ -955,10 +1047,15 @@ struct State {
     troubles: u32,
     presents: u64,
     with: u64,
+    /// By its own count, and at so many presents of ours, since the last line in the log.
     shown: u64,
+    over: u64,
     status: u32,
     /// It said that the card's memory is full, and the log has it.
     full: bool,
+    fewer: Fewer,
+    /// So many pictures to a frame are wanted, whatever the card or its driver allows.
+    asked: u32,
 }
 
 static STATE: Mutex<State> = Mutex::new(State {
@@ -966,7 +1063,8 @@ static STATE: Mutex<State> = Mutex::new(State {
     calm: Calm { first: None, last: None, since: None, over: false },
     on: false,
     generated: 0,
-    most: 0,
+    most: Most { number: 0, wanted: 0 },
+    can_wait: false,
     retained: false,
     earlier: None,
     had: Had { plain: false, field: None, bars: false },
@@ -976,8 +1074,11 @@ static STATE: Mutex<State> = Mutex::new(State {
     presents: 0,
     with: 0,
     shown: 0,
+    over: 0,
     status: 0,
     full: false,
+    fewer: Fewer { told: 0, row: 0, makes: 0 },
+    asked: 0,
 });
 
 /// A frame that is about to be shown.
@@ -1143,12 +1244,12 @@ pub(super) fn before_present(shows: &Shows) {
         super::fgpace::interrupt();
         0
     } else if generate::is_adaptive() {
-        s.ensure_most(f);
+        s.ensure_most(f, 1);
         let most = if dlss_fg_unlocker_active() {
             let cap = STEPPED_DOWN_MAX.load(Relaxed);
             if cap > 0 { cap } else { generate::MOST }
         } else {
-            s.most.max(1)
+            s.most.number.max(1)
         };
         super::fgpace::frame(shows.chain, most)
     } else {
@@ -1196,35 +1297,44 @@ impl State {
         unsafe { (f.set_options)(&abi::ViewportHandle::new(0), &options) }
     }
 
-    fn ensure_most(&mut self, f: &Functions) {
-        if self.most == 0 {
+    fn ensure_most(&mut self, f: &Functions, count: u32) {
+        let first = self.most.number == 0;
+        if self.most.is_open(count) {
             let mut said = abi::DlssgState::default();
             // SAFETY: a structure to fill.
             let code = unsafe { (f.get_state)(&abi::ViewportHandle::new(0), &mut said, std::ptr::null()) };
             if fine(code) {
                 update_vsync_support(&said);
-                self.most = said.num_frames_to_generate_max.clamp(1, generate::MOST);
+                self.most.number = said.num_frames_to_generate_max.clamp(1, generate::MOST);
             } else {
-                self.most = 1;
+                self.most.number = 1;
             }
-            MOST_OFFERED.store(self.most, Relaxed);
-            tracing::info!("Streamline: it makes up to {} pictures to a frame here ({})", self.most, abi::result_name(code));
-            tries(|t| t.pictures += 1);
+            MOST.store(self.most.number, Relaxed);
+            MOST_OFFERED.store(self.most.number, Relaxed);
+            self.can_wait = fine(code) && said.is_vsync_support_available == abi::TRUE;
+            tracing::info!(
+                "Streamline: it makes up to {} pictures to a frame here, which {} wait for the screen's refresh ({})",
+                self.most.number,
+                if self.can_wait { "can" } else { "cannot" },
+                abi::result_name(code)
+            );
+            if first {
+                tries(|t| t.pictures += 1);
+            }
         }
     }
 
     /// From the next present on it makes `count` to each frame. While pictures are wanted and there only are none to be made, it keeps its memory.
     /// `why`: what the log says of its going off.
     fn switch(&mut self, f: &Functions, count: u32, size: [u32; 2], why: &str) -> Result<(), String> {
-        if count > 0 {
-            self.ensure_most(f);
-        }
+        self.ensure_most(f, count);
+        self.asked = count;
         let unlocker = dlss_fg_unlocker_active();
         let cap = if unlocker {
             let stepped = STEPPED_DOWN_MAX.load(Relaxed);
             if stepped > 0 { stepped } else { generate::MOST }
         } else {
-            self.most
+            self.most.number
         };
         let count = count.min(cap);
         let retain = generate::asked_of_streamline() > 0;
@@ -1242,7 +1352,8 @@ impl State {
                 if unlocker {
                     STEPPED_DOWN_MAX.store(try_count, Relaxed);
                 } else {
-                    self.most = try_count;
+                    self.most = Most { number: try_count, wanted: self.asked };
+                    MOST.store(try_count, Relaxed);
                     MOST_OFFERED.store(try_count, Relaxed);
                 }
             }
@@ -1263,6 +1374,19 @@ impl State {
     }
 }
 
+/// Of `asked` pictures to a frame it is told to make `told`, and by its own count makes `makes` (none: it does not say).
+fn short(asked: u32, told: u32, makes: Option<u32>) -> Option<[u32; 2]> {
+    let makes = makes.unwrap_or(told);
+    (makes < asked).then_some([asked + 1, makes + 1])
+}
+
+impl State {
+    /// [`less`].
+    fn less(&self) -> Option<[u32; 2]> {
+        if self.on { short(self.asked, self.generated, self.fewer.holds()) } else { None }
+    }
+}
+
 unsafe extern "C" fn present_failed(error: *const i32) {
     static ONCE: std::sync::Once = std::sync::Once::new();
     // SAFETY: the number for the call.
@@ -1270,9 +1394,20 @@ unsafe extern "C" fn present_failed(error: *const i32) {
     ONCE.call_once(|| tracing::warn!("Streamline: a present of its own failed: {:#x}", code as u32));
 }
 
+/// How many pictures there are to a frame, the frame's own with them: those asked for, and those shown, if that is fewer.
+pub(crate) fn less() -> Option<[u32; 2]> {
+    if live() { held(&STATE).less() } else { None }
+}
+
 /// It generates at this present, and sees to the times.
 pub(super) fn on() -> bool {
     live() && held(&STATE).on
+}
+
+/// It generates at this present, and its pictures can wait for the screen's refresh.
+pub(super) fn can_wait() -> bool {
+    let state = held(&STATE);
+    live() && state.on && state.can_wait
 }
 
 /// How many it is to put between two frames now.
@@ -1292,6 +1427,7 @@ pub(super) fn after_present() -> u32 {
     // SAFETY: a structure to fill.
     let code = unsafe { (f.get_state)(&abi::ViewportHandle::new(0), &mut said, std::ptr::null()) };
     state.shown += u64::from(said.num_frames_actually_presented);
+    state.over += 1;
     if code == abi::RESULT_WARN_OUT_OF_VRAM && !state.full {
         state.full = true;
         tracing::info!("Streamline: it says that the card's memory is full; it goes on");
@@ -1317,8 +1453,8 @@ pub(super) fn after_present() -> u32 {
     if state.with >= u64::from(ENOUGH) {
         tries(|t| t.pictures = 0);
     }
-    // (How many it showed it does not say on every card: its number stays 1 on some. What it was asked for is what counts, then.)
-    said.num_frames_actually_presented.saturating_sub(1).max(state.generated)
+    let told = state.generated;
+    state.fewer.came(told, said.num_frames_actually_presented)
 }
 
 /// If Streamline rejected Frame Warp's bidirectional distortion field on the last present, returns the frame size it refused.
@@ -1345,9 +1481,9 @@ pub(super) fn off() {
 pub(super) fn line() -> Option<String> {
     live().then(|| {
         let mut state = held(&STATE);
-        let [presents, with, shown] = [state.presents, state.with, state.shown];
-        state.shown = 0;
-        format!("Streamline: {presents} presents, {with} with what pictures are made of; {shown} shown by its own count since the last line; now {}x, status {:#x}", state.generated + 1, state.status)
+        let [presents, with, shown, over] = [state.presents, state.with, state.shown, state.over];
+        (state.shown, state.over) = (0, 0);
+        format!("Streamline: {presents} presents, {with} with what pictures are made of; {shown} shown by its own count since the last line, at {over} presents; now {}x, status {:#x}", state.generated + 1, state.status)
     })
 }
 

@@ -8,7 +8,7 @@ use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
 /// The title's cells are this wide, in metres.
 const CELL: f64 = 32.0;
-/// In 1.0.2.1: where the director's address is, its table of functions, and a frame to begin with.
+/// In b99f876b: where the director's address is, its table of functions, and a frame to begin with.
 const DIRECTOR: usize = 0x098c_1488;
 const DIRECTOR_TABLE: usize = 0x065b_1c60;
 const TEMPLATE: usize = 0x0a02_cf40;

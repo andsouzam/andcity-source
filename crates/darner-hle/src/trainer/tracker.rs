@@ -4,7 +4,7 @@
 //! +0x10. An item is taken off with (items, handle), and the title told with (items + 0x10,
 //! vehicle, 0xb, items + 0x60). Which item keys are trackers the title keeps in its type
 //! objects (one of two vtables; the key at +8, the type at +0xc), so they are looked for in
-//! its memory once, on a thread of our own. Every place is the one 1.0.2.1 has and is used
+//! its memory once, on a thread of our own. Every place is the one b99f876b has and is used
 //! only once its code bytes match.
 
 use std::sync::Mutex;
@@ -164,7 +164,7 @@ pub(super) enum Removed {
     Later,
     /// The player is in no vehicle.
     NoVehicle,
-    /// The title's code isn't 1.0.2.1's.
+    /// The title's code isn't b99f876b's.
     NotMatched,
 }
 

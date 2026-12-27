@@ -25,7 +25,7 @@
 # ten seconds after the last one the scene's camera, stopped time and hidden player are let go, and the title does not end
 # before a minute without a touch. The log says so: a picture from then shows their view. The title's idle camera is sent away.
 #
-# Run with (an exact build 1.0.2.1 only; any other build logs why the scene was not run and plays as usual):
+# Run with (an exact build b99f876b only; any other build logs why the scene was not run and plays as usual):
 #   set DARNER_SCENE=WORK\ref\hustler\docs\scenes\test-spot.txt
 #   set DARNER_SCENE_END=quit        (or stay, the default: the run goes on after the last step)
 #   set DARNER_SCENE_SHOTS=<folder>  (default: the folder of DARNER_LOG_FILE, else a scenes folder beside the title's temp folder)

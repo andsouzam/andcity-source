@@ -27,7 +27,7 @@ mod trophy;
 
 const O: Ordering = Ordering::SeqCst;
 
-/// The image size of 1.0.2.1.
+/// The image size of b99f876b.
 const SIZE: usize = 0xB06_D000;
 /// The pause landing page's id (at +0x188 of the page object) and vtable.
 const LANDING: u32 = 0xEC21_20BE;
@@ -317,7 +317,7 @@ fn helpers_ok(base: usize) -> bool {
         && executable(base + DESCRIPTOR)
 }
 
-/// Every place this module uses has the bytes 1.0.2.1 has.
+/// Every place this module uses has the bytes b99f876b has.
 fn layout_ok(base: usize, size: usize) -> bool {
     // (The Windows program is the console's with sections behind it, so it is larger.)
     size >= SIZE
@@ -1343,7 +1343,7 @@ unsafe fn add_entry_before(base: usize, scene: &Scene, label: u32, stock_label: 
     }
     let stock = scene.rows.iter().find(|r| r.label == stock_label).ok_or("no stock row")?;
     if !row_is_live(base, scene, stock) || stock_id.is_some_and(|want| word(stock.node, 0x134) != Some(want)) {
-        return Err("stock row not as expected".into());
+        return Err("stock row not as b99f876b has it".into());
     }
     // SAFETY: forwarded (UI thread).
     let before = unsafe { kids(base, scene.panel) }.ok_or("sidebar unreadable")?;

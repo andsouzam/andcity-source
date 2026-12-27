@@ -190,6 +190,8 @@ pub(super) enum Item {
     ImportSave,
     AutoDetect,
     ZipLogs,
+    /// Opens the settings advisor (`super::studio`), where the benchmark is.
+    Benchmark,
     /// Player profiles (`crate::panels::f1::base::profiles`): add one, and restart to choose who plays.
     AddPlayer,
     SwitchPlayer,
@@ -265,12 +267,12 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
             ("look.section.presets", &["+picture_preset"]),
             (
                 "look.section.output",
-                &["resolution", "+aspect_ratio", "+supersampling", "+stretch", "+pause_bars", "+cutscene_bars", "upscaler", "upscaler_mode", "scaling_mode", "frame_rate", "reflex", "frame_warp", "frame_warp_reach", "+adapter"],
+                &["resolution", "+aspect_ratio", "+ultrawide", "+ultrawide_scale", "+supersampling", "+stretch", "+pause_bars", "+cutscene_bars", "upscaler", "upscaler_mode", "scaling_mode", "frame_rate", "reflex", "frame_warp", "frame_warp_reach", "+adapter"],
             ),
             ("look.section.upscaler", &["+dlss_preset", "upscaler_sharpening", "+sharpener"]),
-            ("look.section.detail", &["+mip_bias", "+aniso", "taa", "draw_distance"]),
+            ("look.section.detail", &["+mip_bias", "+aniso", "taa", "draw_distance", "car_detail_distance"]),
             ("look.section.world", &["crowd_density", "traffic_density"]),
-            ("look.section.ray_tracing", &["+ray_tracing", "+ray_reconstruction", "+rr_preset", "+rr_raw", "reflection_quality", "+hw_rt_host", "+hw_rt_positions", "+hw_rt_compact"]),
+            ("look.section.ray_tracing", &["+ray_tracing", "+ray_reconstruction", "+rr_preset", "+rr_raw", "+water_filter", "reflection_quality", "+hw_rt_host", "+hw_rt_positions", "+hw_rt_compact"]),
         ],
     ),
     (
@@ -278,7 +280,7 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
         &[
             (
                 "look.section.effects",
-                &["+vignette", "+aim_vignette", "+darkening_strength", "+screen_gradient", "+screen_overlay", "+lens_flare", "+depth_of_field", "+heat_haze", "+weather"],
+                &["+vignette", "+aim_vignette", "+darkening_strength", "+screen_gradient", "+screen_overlay", "+lens_flare", "+depth_of_field", "+heat_haze", "+fog_filter", "+weather"],
             ),
             ("look.section.blur", &["motion_blur", "motion_blur_limit", "motion_blur_scale"]),
         ],
@@ -320,7 +322,7 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
     (
         "look.tab.frames",
         &[
-            ("look.section.generation", &["frame_generation", "frame_generator", "stay_under_screen", "+fg_backend", "+fsr4_int8", "+cutscene_gate", "+movie_gate"]),
+            ("look.section.generation", &["frame_generation", "frame_generator", "*fetch_xess", "stay_under_screen", "+fg_backend", "+fsr4_int8", "+cutscene_gate", "+movie_gate"]),
             ("look.section.compat", &["+mfg_unlocker", "+force_mfg_rtx40"]),
         ],
     ),
@@ -333,7 +335,7 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
             ("look.section.language", &["language"]),
             ("look.section.output", &["+display_mode", "+vsync", "+hdr", "+hdr_paper_white", "+hdr_max_nits", "sync_interval", "+tearing", "+pace"]),
             ("look.section.start", &["+skip_intro", "+skip_start", "+dark_title"]),
-            ("look.section.power", &["+keep_awake", "+pause_idle", "+record_side"]),
+            ("look.section.power", &["+keep_awake", "+pause_idle", "+record_side", "+cores"]),
             ("look.section.achievements", &["+achievements", "+pause_entries"]),
             ("look.section.screenshots", &["+screenshot_folder"]),
             ("look.section.sound", &["+dsp_gain"]),
@@ -380,7 +382,18 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
                 &["+sensitivity", "+native_mouse", "+invert_y", "+lmb_melee", "+menu_mouse", "+wheel_invert",
                     "+mouse_linear_look", "+wheel_sensitivity", "+map_drag_invert", "+map_drag_sensitivity", "+map_key_speed"],
             ),
-            ("look.section.camera", &["first_person", "+view_notice", "+vehicle_auto_center"]),
+            (
+                "look.section.camera",
+                &[
+                    "first_person",
+                    "+view_notice",
+                    "first_person_fov",
+                    "first_person_vehicle_fov",
+                    "third_person_fov",
+                    "third_person_vehicle_fov",
+                    "+vehicle_auto_center",
+                ],
+            ),
             ("look.section.vehicle", &["*keyboard_driving", "+wheel_hold"]),
             ("look.section.binding_options", &["+bindings_only"]),
             (
@@ -392,6 +405,8 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
                     "+generic_pads",
                     "*pad_map",
                     "+hid_pads",
+                    "+sc_haptics",
+                    "+sc_gyro",
                 ],
             ),
             (
@@ -434,7 +449,7 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
         // every tab ([`entries`]), not here.
         &[
             ("look.section.mods", &["*homestead"]),
-            ("look.section.menu", &["*see", "*text", "+menu_layout", "+menu_graphs"]),
+            ("look.section.menu", &["*benchmark", "*see", "*text", "+menu_layout", "+menu_graphs"]),
             ("look.section.folders", &["*home_folder", "*cache_folder", "*zip_logs"]),
             ("look.section.shaders", &["+preload_workers"]),
         ],
@@ -479,6 +494,8 @@ const FULLSCREEN_LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
                 &[
                     "resolution",
                     "+aspect_ratio",
+                    "+ultrawide",
+                    "+ultrawide_scale",
                     "+display_mode",
                     "+vsync",
                     "sync_interval",
@@ -517,10 +534,10 @@ const FULLSCREEN_LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
             ),
             (
                 "look.section.generation",
-                &["frame_generation", "frame_generator", "stay_under_screen", "+mfg_unlocker", "+force_mfg_rtx40"],
+                &["frame_generation", "frame_generator", "*fetch_xess", "stay_under_screen", "+mfg_unlocker", "+force_mfg_rtx40"],
             ),
-            ("look.section.ray_tracing", &["+ray_tracing", "+ray_reconstruction", "+rr_preset", "+rr_raw"]),
-            ("look.section.world", &["crowd_density", "traffic_density", "draw_distance"]),
+            ("look.section.ray_tracing", &["+ray_tracing", "+ray_reconstruction", "+rr_preset", "+rr_raw", "+water_filter"]),
+            ("look.section.world", &["crowd_density", "traffic_density", "draw_distance", "car_detail_distance"]),
             (
                 "look.section.effects",
                 &[
@@ -532,6 +549,7 @@ const FULLSCREEN_LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
                     "+lens_flare",
                     "+depth_of_field",
                     "+heat_haze",
+                    "+fog_filter",
                     "motion_blur",
                 ],
             ),
@@ -547,7 +565,18 @@ const FULLSCREEN_LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
                 "look.section.mouse",
                 &["+sensitivity", "+native_mouse", "+invert_y", "+lmb_melee", "+menu_mouse", "+wheel_invert", "+mouse_linear_look"],
             ),
-            ("look.section.camera", &["first_person", "+view_notice", "+vehicle_auto_center"]),
+            (
+                "look.section.camera",
+                &[
+                    "first_person",
+                    "first_person_fov",
+                    "first_person_vehicle_fov",
+                    "third_person_fov",
+                    "third_person_vehicle_fov",
+                    "+view_notice",
+                    "+vehicle_auto_center",
+                ],
+            ),
             ("look.section.vehicle", &["*keyboard_driving", "+wheel_hold"]),
             (
                 "look.section.pad",
@@ -570,7 +599,8 @@ const FULLSCREEN_LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
     (
         "look.tab.game",
         &[
-            ("look.section.language", &["language", "+skip_intro", "+skip_start", "*auto_detect"]),
+            ("look.section.language", &["language", "+skip_intro", "+skip_start", "*benchmark", "*auto_detect"]),
+            ("look.section.power", &["+cores"]),
             ("look.section.game_exit", &["*reset_all", "*restart", "*save_quit"]),
         ],
     ),
@@ -1232,6 +1262,10 @@ fn build_layout_sections(
                     if k == "*text" {
                         return Some(Item::Text);
                     }
+                    if k == "*fetch_xess" {
+                        let picked = opt_of(s, "frame_generator").and_then(value_of) == Some(5.0);
+                        return (picked && crate::render::xess::to_fetch()).then_some(Item::Restart("look.fetch_xess"));
+                    }
                     if k == "*heap" {
                         return Some(Item::Heap);
                     }
@@ -1248,6 +1282,9 @@ fn build_layout_sections(
                         return Some(Item::PadMap);
                     }
                     if let Some(key) = k.strip_prefix('+') {
+                        if key == "ultrawide_scale" && !crate::engine::budget::wide() {
+                            return None;
+                        }
                         return super::extra::start(key).map(Item::Start);
                     }
                     if k == "*console" {
@@ -1255,6 +1292,9 @@ fn build_layout_sections(
                     }
                     let o = find(k).filter(|&o| matches!(s.opts[o].def.page, Page::Picture | Page::Untested))?;
                     placed[o] = true;
+                    if matches!(k, "hud_placement" | "hud_scale") && crate::engine::budget::wide() {
+                        return None;
+                    }
                     if (k == "frame_warp" || k == "frame_warp_reach")
                         && !s.menu.look.fullscreen
                         && !crate::panels::f1::base::gpu::dlss::framewarp::offered()
@@ -1431,10 +1471,12 @@ fn tabs(s: &State) -> Vec<Tab> {
                 section.items.retain(|i|match *i {
                     Item::Opt(o)=>simple(s.opts[o].def.key)&&!unused(s,&s.opts[o]),
                     Item::Start(n)=>matches!(super::extra::STARTS[n].key,
-                        "picture_preset"|"aspect_ratio"|"ray_tracing"|"ray_reconstruction"|"sharpener"|"shadow_lift"
+                        "picture_preset"|"aspect_ratio"|"ultrawide"|"ultrawide_scale"|"ray_tracing"|"ray_reconstruction"|"sharpener"|"shadow_lift"
                         // The menu's own layout: never only in Expert, or a column with its
                         // switch out of reach leaves no way back (anth_iv, 12-17).
-                        |"menu_layout"|"menu_graphs"),
+                        |"menu_layout"|"menu_graphs")
+                        // (Without it such a card makes no DLSS frames, or 2x at the most.)
+                        || super::extra::STARTS[n].key == "mfg_unlocker" && crate::render::mfg::is_for_this_card(),
                     Item::Neural(_)=>true,
                     Item::Heap=>false,
                     _=>true,
@@ -1521,6 +1563,12 @@ fn t_section(title: &'static str) -> &'static str {
 #[cfg(test)]
 pub(super) fn page_now(s: &State) -> usize {
     s.menu.look.tab
+}
+
+/// Whether the settings advisor (or another page of the tools) is open.
+#[cfg(test)]
+pub(super) fn tools_open(s: &State) -> bool {
+    studio::active(s)
 }
 
 /// What is in the search box, if it is open.
@@ -1747,6 +1795,8 @@ fn tools_item(key: &str) -> Option<Item> {
         "*restart" => Item::Restart("look.save_restart"),
         "*neural_enabled" => Item::Neural("enabled"),
         "*graphics_advanced" => Item::GraphicsAdvanced,
+        // (Else only behind T, Tools, where nobody looks for it and the search does not go.)
+        "*benchmark" => Item::Benchmark,
         _ => return None,
     })
 }
@@ -1762,6 +1812,7 @@ fn tools_action(item: Item) -> Option<&'static str> {
         Item::KeybindPresets => "look.keybinds",
         Item::AutoDetect => "look.auto",
         Item::ZipLogs => "look.zip_logs",
+        Item::Benchmark => "look.benchmark",
         Item::AddPlayer => "look.add_player",
         Item::SwitchPlayer => "look.switch_player",
         Item::Close => "look.close",
@@ -2008,11 +2059,20 @@ fn run_action(s: &mut State, item: Item, armed: bool) {
         Item::Import => s.menu.note = Some(super::share::start_import(s)),
         Item::ExportControls => s.menu.note = Some(super::share::export_controls(s)),
         Item::ImportControls => s.menu.note = Some(super::share::start_import_controls(s)),
+        Item::Restart("look.fetch_xess") if super::extra::fetches_xess() => s.menu.note = Some(t("look.fetch_xess.running").to_owned()),
         Item::Restart(key) if !armed => s.menu.note = Some(t(&format!("{key}.again")).to_owned()),
         Item::Restart(key) => {
             let done = match key {
                 "look.preload" => super::extra::restart_to_preload(),
                 "look.clear_shaders" => super::extra::restart_to_clear_shaders(),
+                "look.fetch_xess" => {
+                    super::tools::save_now(s);
+                    let begun = super::extra::fetch_xess_and_restart();
+                    if begun {
+                        s.menu.note = Some(t("look.fetch_xess.running").to_owned());
+                    }
+                    begun
+                }
                 "look.save_restart" => {
                     super::tools::save_now(s);
                     super::extra::restart()
@@ -2029,6 +2089,13 @@ fn run_action(s: &mut State, item: Item, armed: bool) {
         Item::KeybindPresets => super::tools::open_keybinds(),
         Item::AutoDetect => super::tools::run_auto(s),
         Item::ZipLogs => super::tools::zip_logs(s),
+        Item::Benchmark => {
+            // (The page takes the keys: an open search box would have its letters.)
+            if s.menu.look.search.take().is_some() {
+                s.menu.look.tab = s.menu.look.search_from;
+            }
+            studio::launch(s, true);
+        }
         Item::AddPlayer => super::tools::add_player(s),
         Item::SwitchPlayer => super::tools::switch_player(s, None),
         Item::Close => menu::close(s),
@@ -2044,6 +2111,9 @@ fn run_action(s: &mut State, item: Item, armed: bool) {
             }
         }
         _ => {}
+    }
+    if super::tools::list_open() {
+        dmenu::forget();
     }
 }
 
@@ -2292,6 +2362,7 @@ fn set_to(s: &mut State, item: Item, to: usize) {
         | Item::KeybindPresets
         | Item::AutoDetect
         | Item::ZipLogs
+        | Item::Benchmark
         | Item::AddPlayer
         | Item::SwitchPlayer
         | Item::Close
@@ -2445,6 +2516,14 @@ fn hover(s: &mut State, point: Option<(u32, u32)>) -> bool {
     }
     // A restart's "press again" stands only where it was said: a new focus drops it.
     match hit {
+        // (The rows are the list's: the tab's, which are under it, keep their place.)
+        Some(dmenu::Hit::Row { row, .. }) if super::tools::list_open() => {
+            let line = row_item(s, row);
+            if super::tools::list_point(line) == Some(true) {
+                s.menu.note = None;
+                changed = true;
+            }
+        }
         Some(dmenu::Hit::Row { row, .. }) => {
             changed |= s.menu.look.shortcut.take().is_some();
             let item = row_item(s, row);
@@ -2517,7 +2596,7 @@ pub(super) fn toggle_expert(s: &mut State) {
     click(s, dmenu::Hit::Expert);
 }
 
-fn click(s: &mut State, hit: dmenu::Hit) {
+pub(super) fn click(s: &mut State, hit: dmenu::Hit) {
     click_inner(s, hit);
     settle_footer(s);
 }
@@ -2575,6 +2654,7 @@ fn click_inner(s: &mut State, hit: dmenu::Hit) {
         dmenu::Hit::Answer(yes) => act_on(s, if yes { CONFIRM } else { BACK }),
         dmenu::Hit::Key(k) => text_key(s, k),
         dmenu::Hit::Tab(tab) => {
+            super::tools::close_list();
             // The tab that is open already: up from its page.
             if s.menu.look.tab == tab && let Some(name) = tabs(s).get(tab).map(|t| t.name) {
                 page_up(s, tab, name);
@@ -2582,6 +2662,13 @@ fn click_inner(s: &mut State, hit: dmenu::Hit) {
             s.menu.look.tab = tab;
             s.menu.look.choosing = None;
             s.menu.note = None;
+        }
+        // A line of a list (IMPORT SAVE and its like): as Enter on it.
+        dmenu::Hit::Row { row, .. } if super::tools::list_open() => {
+            let line = row_item(s, row);
+            if super::tools::list_point(line).is_some() {
+                act_on(s, CONFIRM);
+            }
         }
         dmenu::Hit::Row { row, back, tag } => {
             let item = row_item(s, row);
@@ -2791,6 +2878,19 @@ pub(super) fn act_on(s: &mut State, act: u32) {
     if let Some((.., free)) = s.menu.look.top.as_mut() {
         *free = false;
     }
+    // Unhandled keys must leave an armed list entry's confirmation visible.
+    if super::tools::list_open() {
+        if act & (UP | DOWN | CONFIRM | BACK) == 0 {
+            return;
+        }
+        s.menu.note = None;
+        if act & (CONFIRM | BACK) != 0 {
+            // The page or confirmation prompt must be painted before another click.
+            dmenu::forget();
+        }
+        super::tools::list_act(s, act);
+        return;
+    }
     let tabs = tabs(s);
     let n = tabs.len();
     s.menu.look.row.resize(n, 0);
@@ -2806,11 +2906,6 @@ pub(super) fn act_on(s: &mut State, act: u32) {
         _ => false,
     };
     s.menu.note = super::tools::take_zip_note().map(str::to_owned);
-    // IMPORT SAVE's or AUTO-DETECT's list, in place of the rows.
-    if super::tools::list_open() {
-        super::tools::list_act(s, act);
-        return;
-    }
     // Don't tempt me? Yes or no, nothing else.
     if s.menu.look.ask_tempt {
         if act & CONFIRM != 0 {
@@ -3018,7 +3113,7 @@ pub(super) fn act_on(s: &mut State, act: u32) {
             }
             // The menu's actions are on the bar, not in a tab's rows; one put there would act
             // as on the bar.
-            Some(&item @ (Item::Export | Item::Import | Item::Restart(_) | Item::ResetAll | Item::ExportSave | Item::ImportSave | Item::ExportControls | Item::ImportControls | Item::KeybindPresets | Item::AutoDetect | Item::ZipLogs | Item::AddPlayer | Item::SwitchPlayer | Item::Close | Item::SaveQuit | Item::SaveNow | Item::Homestead)) => {
+            Some(&item @ (Item::Export | Item::Import | Item::Restart(_) | Item::ResetAll | Item::ExportSave | Item::ImportSave | Item::ExportControls | Item::ImportControls | Item::KeybindPresets | Item::AutoDetect | Item::ZipLogs | Item::Benchmark | Item::AddPlayer | Item::SwitchPlayer | Item::Close | Item::SaveQuit | Item::SaveNow | Item::Homestead)) => {
                 if act & CONFIRM != 0 {
                     run_action(s, item, armed);
                 }
@@ -3480,7 +3575,7 @@ fn view(s: &State) -> View {
                         pending,
                     }
                 }
-                item @ (Item::Export | Item::Import | Item::Restart(_) | Item::ResetAll | Item::ExportSave | Item::ImportSave | Item::ExportControls | Item::ImportControls | Item::KeybindPresets | Item::AutoDetect | Item::ZipLogs | Item::AddPlayer | Item::SwitchPlayer | Item::Close | Item::SaveQuit | Item::SaveNow | Item::Homestead) => {
+                item @ (Item::Export | Item::Import | Item::Restart(_) | Item::ResetAll | Item::ExportSave | Item::ImportSave | Item::ExportControls | Item::ImportControls | Item::KeybindPresets | Item::AutoDetect | Item::ZipLogs | Item::Benchmark | Item::AddPlayer | Item::SwitchPlayer | Item::Close | Item::SaveQuit | Item::SaveNow | Item::Homestead) => {
                     let key = action_key(item).unwrap_or_default();
                     Line::Row {
                         label: t(&format!("{key}.label")).to_owned(),
@@ -3804,7 +3899,7 @@ fn view(s: &State) -> View {
                 notes,
             )
         }
-        Some(&item @ (Item::ResetAll | Item::ExportSave | Item::ImportSave | Item::ExportControls | Item::ImportControls | Item::KeybindPresets | Item::AutoDetect | Item::ZipLogs | Item::AddPlayer | Item::SwitchPlayer | Item::Close | Item::SaveQuit | Item::SaveNow | Item::Homestead)) => {
+        Some(&item @ (Item::ResetAll | Item::ExportSave | Item::ImportSave | Item::ExportControls | Item::ImportControls | Item::KeybindPresets | Item::AutoDetect | Item::ZipLogs | Item::Benchmark | Item::AddPlayer | Item::SwitchPlayer | Item::Close | Item::SaveQuit | Item::SaveNow | Item::Homestead)) => {
             let key = tools_action(item).unwrap_or_default();
             (t(&format!("{key}.label")).to_owned(), t(&format!("{key}.about")).to_owned(), Vec::new(), Vec::new())
         }
@@ -4003,8 +4098,12 @@ fn view(s: &State) -> View {
                 let streamline = crate::panels::f1::base::gpu::slfg::live();
                 let now = if streamline { "Streamline" } else { t("look.fg_backend.darner") };
                 notes.push(crate::panels::f1::base::core::i18n::format("look.fg_backend.now", &[&now]));
-                if !streamline && crate::panels::f1::base::gpu::mfg::external_loaded() && o.values[at].0 == "darner" {
+                // (Also while Streamline still runs: it is the pick that takes the pictures away at the next start.)
+                if o.values[at].0 == "darner" && crate::render::mfg::needs_streamline() {
                     notes.push(t("look.fg_backend.unlocker").to_owned());
+                }
+                if o.values[at].0 == "streamline" && crate::render::mfg::is_held_by_streamline() {
+                    notes.push(t("look.fg_backend.two").to_owned());
                 }
                 notes.push(crate::render::streamline::status());
             }
@@ -4169,6 +4268,10 @@ fn view(s: &State) -> View {
         }
         match item {
             Item::Opt(o) if s.opts[o].def.page == Page::Untested => row.push((upper(t("look.tag.untested"), chinese), dmenu::Mark::Quiet)),
+            // (Why is said below the row once it is picked.)
+            Item::Opt(o) if s.opts[o].def.key == "frame_generation" && s.live && crate::render::generate::is_missing() => {
+                row.push((upper(t("look.tag.no_frames"), chinese), dmenu::Mark::Warn))
+            }
             Item::Bind(i) if menu::rebinding(s) == Some(i) => row.push((upper(t("look.tag.listening"), chinese), dmenu::Mark::Info)),
             Item::Trainer(i) if s.menu.look.capture.as_ref().is_some_and(|c| c.option == i) => {
                 row.push((upper(t("trainer.hotkey.tag"), chinese), dmenu::Mark::Info))
@@ -4507,8 +4610,6 @@ fn upscaler_on(s: &State) -> bool {
     opt_of(s, "upscaler").and_then(value_of).is_none_or(|v| v != 0.0)
 }
 
-/// Whether the simple view has the option. Who generates frames is only there once the player chose someone: with one that makes none here (XeSS)
-/// the row beside it says so, and this is where to change it.
 /// Whether the simple view has the option.
 pub(super) fn simple(key: &str) -> bool {
     matches!(
@@ -4837,7 +4938,13 @@ fn darner_view(v: &View) -> dmenu::MenuView {
 
 /// The menu's picture for an output `w` x `h`, as Darner draws it.
 fn paint(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
-    dmenu::paint(&darner_view(v), w, h)
+    let fresh = dmenu::painted_output().is_none();
+    let picture = dmenu::paint(&darner_view(v), w, h)?;
+    if fresh {
+        // Drop clicks that arrived while the old picture was still on screen.
+        mouse::clear_menu_clicks();
+    }
+    Some(picture)
 }
 
 /// Opens the text box for `field`.

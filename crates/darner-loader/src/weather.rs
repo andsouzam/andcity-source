@@ -8,7 +8,7 @@
 //! instead, so rain, storms and fog come back. Seasons and story chapters are
 //! no longer followed.
 //!
-//! What the title does (game_scarlett_master.exe 1.0.2.1, image offsets). The
+//! What the title does (game_scarlett_master.exe b99f876b, image offsets). The
 //! weather manager's globals: +0xab46528 the weather types (80 bytes each),
 //! +0xab46530 their count (u16), +0xab46538 the cycle sets (24 bytes each, the
 //! cycles at +8), +0xab46548 the state {set, cycle, entry}. A cycle (40 bytes)
