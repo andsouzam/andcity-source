@@ -1,0 +1,4 @@
+[build]
+# Statically link the MSVC C runtime (+crt-static) so the Click-and-Play
+# Setup Wizard and Launcher run even on fresh Windows installs without VC++.
+rustflags = ["-C", "target-feature=+crt-static"]

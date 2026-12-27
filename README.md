@@ -1,3 +1,13 @@
+# GTAVI (AndCity) — Source Code (`Darner` Fork)
+
+> **Código-fonte completo** das adaptações **GTAVI (AndCity)** sobre o projeto base **[Darner](https://git.gtahub.st/TrustNo1/Darner)** (`TrustNo1`, **GPL-3.0-or-later**), incluindo a engine/runtime nativa (`crates/`, `apps/`, `native/`, `shaders/`, `locales/`) e o código do launcher/instalador Click-and-Play (`installer/`).
+>
+> - **Releases Binárias & Instalador (`Click-and-Play`):** [`andsouzam/gtavi-releases`](https://github.com/andsouzam/gtavi-releases)
+> - **Licença & Créditos:** **GNU GPL-3.0-or-later** ([LICENSE](LICENSE)) — veja todas as atribuições completas em [NOTICE.md](NOTICE.md), [CREDITS.md](CREDITS.md) e no repositório de releases.
+> - **Sem arquivos proprietários:** Este repositório **não contém** arquivos, código ou assets originais do jogo.
+
+---
+
 # Darner
 
 Darner makes a Windows program from an Xbox Series title, on your PC, from files you supply: the title's own x86-64 code and shaders become PC ones, and what the console's system did is done by Windows and Darner.
