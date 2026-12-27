@@ -29,8 +29,16 @@ const O: Ordering = Ordering::SeqCst;
 
 /// The image size of 1.0.2.1.
 const SIZE: usize = 0xB06_D000;
-/// The pause landing page's id (at +0x188 of the page object).
+/// The pause landing page's id (at +0x188 of the page object) and vtable.
 const LANDING: u32 = 0xEC21_20BE;
+const LANDING_VTABLE: usize = 0x062F_6D60;
+/// BaseFWUIPage sentinel id when no view is attached (`0x0402_EE7B`).
+const INVALID_PAGE_ID: u32 = 0x4BCD_2941;
+/// FWUI page state machine (`rcx = node, xmm1 = dt, r8b = flag`) and active state (`[node + 0x58] == 2`).
+const STATE_MACHINE: usize = 0x0196_9770;
+const STATE_MACHINE_CODE: &str = "56 57 48 83 EC 38 C5 F8 29 74 24 20 45 84 C0 75";
+const STATE_MACHINE_DISPLACED: [u8; 12] = [0x56, 0x57, 0x48, 0x83, 0xEC, 0x38, 0xC5, 0xF8, 0x29, 0x74, 0x24, 0x20];
+const FWUI_STATE_ACTIVE: u32 = 2;
 /// The landing page's enter and exit callbacks: their pointer slots, the
 /// functions there, and those functions' first bytes.
 const SLOTS: [usize; 2] = [0x062F_6DA8, 0x062F_6DB0];
@@ -142,22 +150,29 @@ static BASE: AtomicUsize = AtomicUsize::new(0);
 static ENABLED: AtomicBool = AtomicBool::new(false);
 static ORIGINAL: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
 static ORIGINAL_TEXT: AtomicUsize = AtomicUsize::new(0);
+static ORIGINAL_STATE_MACHINE: AtomicUsize = AtomicUsize::new(0);
 static TEXT_LANG: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-/// Base FWUI page vtable slots (`0x062F_2250`), sibling of `SLOTS` (`0x062F_6D60`), sharing `enter`/`exit`.
-const BASE_SLOTS: [usize; 2] = [0x062F_2298, 0x062F_22A0];
 /// The landing page now entered (its object), `0` when none.
 static ACTIVE: AtomicUsize = AtomicUsize::new(0);
 static TRIES: AtomicUsize = AtomicUsize::new(0);
 /// The Pause > Game page now entered (its object and page ID), `0` when none.
 static GAME_ACTIVE: AtomicUsize = AtomicUsize::new(0);
 static GAME_PAGE_ID: AtomicU32 = AtomicU32::new(0);
-static GAME_TRIES: AtomicUsize = AtomicUsize::new(0);
 /// Set after a failed copy: no further change to the landing or game page this run.
 static CLONE_DISABLED: AtomicBool = AtomicBool::new(false);
 static GAME_CLONE_DISABLED: AtomicBool = AtomicBool::new(false);
 static SCENE: Mutex<Option<Scene>> = Mutex::new(None);
 static GAME_SCENE: Mutex<Option<Scene>> = Mutex::new(None);
+static HAS_GAME_TRIED: AtomicBool = AtomicBool::new(false);
+static GAME_TRIED: Mutex<Vec<TriedPage>> = Mutex::new(Vec::new());
 static SAID: AtomicU32 = AtomicU32::new(0);
+
+#[derive(Clone, Copy)]
+struct TriedPage {
+    host: usize,
+    page_id: u32,
+    tries: usize,
+}
 
 #[derive(Clone)]
 struct FocusRef {
@@ -182,6 +197,7 @@ struct Scene {
     host: usize,
     page_id: u32,
     panel: usize,
+    panel_kind: usize,
     panel_id: u32,
     group: usize,
     rows: Vec<Row>,
@@ -367,20 +383,22 @@ pub(crate) unsafe fn install(base: usize) {
             return tracing::warn!("pause menu entries: none: the page's callback {i}");
         }
     }
-    if (0..BASE_SLOTS.len()).all(|i| ptr(base + BASE_SLOTS[i], 0) == Some(base + TARGETS[i])) {
-        let mut ok = true;
-        for i in 0..BASE_SLOTS.len() {
-            if !swap_slot(base + BASE_SLOTS[i], base + TARGETS[i], hooks[i]) {
-                for j in (0..i).rev() {
-                    swap_slot(base + BASE_SLOTS[j], hooks[j], base + TARGETS[j]);
-                }
-                ok = false;
-                break;
-            }
+    if code(base + STATE_MACHINE, STATE_MACHINE_CODE) {
+        // SAFETY: exact 12-byte prologue verified above; nothing runs yet.
+        match unsafe {
+            darner_loader::detour(
+                base + STATE_MACHINE,
+                &STATE_MACHINE_DISPLACED,
+                &[],
+                fwui_tick as StateMachineFn as usize,
+                &ORIGINAL_STATE_MACHINE,
+            )
+        } {
+            Ok(()) => tracing::info!("pause game menu: Importar Save subpage hook active"),
+            Err(e) => tracing::warn!("pause game menu: Importar Save hook failed: {e}"),
         }
-        if ok {
-            tracing::info!("pause menu entries: subpage hook active");
-        }
+    } else {
+        tracing::warn!("pause game menu: FWUI state machine signature mismatch");
     }
     ENABLED.store(true, O);
     tracing::info!("pause menu entries: ready");
@@ -388,6 +406,7 @@ pub(crate) unsafe fn install(base: usize) {
 
 type Callback = unsafe extern "system" fn(*mut c_void, usize, usize, usize) -> usize;
 type TextFn = unsafe extern "system" fn(*mut c_void, u32, u32) -> *const c_char;
+type StateMachineFn = unsafe extern "system" fn(usize, f32, u8) -> usize;
 
 unsafe fn forward(index: usize, p: *mut c_void, a: usize, b: usize, c: usize) -> usize {
     // SAFETY: stored before the slot was changed.
@@ -396,12 +415,47 @@ unsafe fn forward(index: usize, p: *mut c_void, a: usize, b: usize, c: usize) ->
     unsafe { f(p, a, b, c) }
 }
 
+fn clear_game_page_state(host: Option<usize>) {
+    match host {
+        Some(page) => {
+            if GAME_ACTIVE.compare_exchange(page, 0, O, O).is_ok() {
+                GAME_PAGE_ID.store(0, O);
+                if let Ok(mut s) = GAME_SCENE.try_lock()
+                    && s.as_ref().is_some_and(|sc| sc.host == page)
+                {
+                    *s = None;
+                }
+            }
+            if HAS_GAME_TRIED.load(O)
+                && let Ok(mut cache) = GAME_TRIED.try_lock()
+            {
+                cache.retain(|entry| entry.host != page);
+                if cache.is_empty() {
+                    HAS_GAME_TRIED.store(false, O);
+                }
+            }
+        }
+        None => {
+            GAME_ACTIVE.store(0, O);
+            GAME_PAGE_ID.store(0, O);
+            if let Ok(mut s) = GAME_SCENE.try_lock() {
+                *s = None;
+            }
+            if HAS_GAME_TRIED.load(O)
+                && let Ok(mut cache) = GAME_TRIED.try_lock()
+            {
+                cache.clear();
+                HAS_GAME_TRIED.store(false, O);
+            }
+        }
+    }
+}
+
 unsafe extern "system" fn enter(p: *mut c_void, a: usize, b: usize, c: usize) -> usize {
     // SAFETY: forwarded as called.
     let result = unsafe { forward(0, p, a, b, c) };
     let page = p as usize;
-    let page_id = word(page, 0x188).unwrap_or(0);
-    if page_id == LANDING {
+    if word(page, 0x188) == Some(LANDING) {
         if ACTIVE.swap(page, O) != page {
             TRIES.store(0, O);
             if let Ok(mut s) = SCENE.try_lock() {
@@ -412,38 +466,79 @@ unsafe extern "system" fn enter(p: *mut c_void, a: usize, b: usize, c: usize) ->
             // SAFETY: on the title's UI thread, in its page callback.
             unsafe { inspect_page(page) };
         }
-    } else if page != 0 && page_id != 0 {
-        let prev_host = GAME_ACTIVE.swap(page, O);
-        let prev_id = GAME_PAGE_ID.swap(page_id, O);
-        if prev_host != page || prev_id != page_id {
-            GAME_TRIES.store(0, O);
-            if let Ok(mut s) = GAME_SCENE.try_lock() {
-                *s = None;
-            }
-        }
-        if read::<1>(page + 0x181).is_some_and(|[ready]| ready != 0) && ENABLED.load(O) {
-            // SAFETY: on the title's UI thread, in its page callback.
-            unsafe { inspect_game_page(page, page_id) };
-        }
     }
     result
 }
 
 unsafe extern "system" fn exit(p: *mut c_void, a: usize, b: usize, c: usize) -> usize {
     let page = p as usize;
-    if page != 0 {
-        match word(page, 0x188) {
-            Some(LANDING) => {
-                let _ = ACTIVE.compare_exchange(page, 0, O, O);
-            }
-            Some(_) => {
-                let _ = GAME_ACTIVE.compare_exchange(page, 0, O, O);
-            }
-            None => {}
-        }
+    if word(page, 0x188) == Some(LANDING) {
+        let _ = ACTIVE.compare_exchange(page, 0, O, O);
+        clear_game_page_state(None);
     }
     // SAFETY: forwarded as called.
     unsafe { forward(1, p, a, b, c) }
+}
+
+/// Observes every active FWUI `BaseFWUIPage` tick so subpages such as Pause > Game can receive `Importar Save`.
+unsafe extern "system" fn fwui_tick(node: usize, dt: f32, flag: u8) -> usize {
+    // SAFETY: `ORIGINAL_STATE_MACHINE` holds the detour trampoline for `STATE_MACHINE`.
+    let orig: StateMachineFn = unsafe { std::mem::transmute(ORIGINAL_STATE_MACHINE.load(O)) };
+    // SAFETY: forwards the exact Win64 arguments `(rcx, xmm1, r8b)`.
+    let result = unsafe { orig(node, dt, flag) };
+    if !ENABLED.load(O) || node == 0 {
+        return result;
+    }
+    let Some(page) = ptr(node, 0x40).filter(|&p| p != 0) else {
+        return result;
+    };
+    let base = BASE.load(O);
+    if page == ACTIVE.load(O) || ptr(page, 0) == Some(base + LANDING_VTABLE) {
+        return result;
+    }
+    if word(node, 0x58) != Some(FWUI_STATE_ACTIVE) {
+        clear_game_page_state(Some(page));
+        return result;
+    }
+    let Some(page_id) = word(page, 0x18).filter(|&id| id != 0 && id != LANDING && id != INVALID_PAGE_ID) else {
+        return result;
+    };
+    if GAME_ACTIVE.load(O) == page {
+        if GAME_PAGE_ID.load(O) == page_id {
+            return result;
+        }
+        clear_game_page_state(Some(page));
+    }
+    {
+        let Ok(cache) = GAME_TRIED.try_lock() else { return result };
+        if cache.iter().any(|e| e.host == page && e.page_id == page_id && e.tries >= MAX_TRIES) {
+            return result;
+        }
+    }
+    // SAFETY: running synchronously on the UI thread inside `FWUIStateMachine` with `state == 2`.
+    if unsafe { inspect_game_page(page, page_id) } {
+        GAME_ACTIVE.store(page, O);
+        GAME_PAGE_ID.store(page_id, O);
+        if HAS_GAME_TRIED.load(O)
+            && let Ok(mut cache) = GAME_TRIED.try_lock()
+        {
+            cache.retain(|e| e.host != page);
+            if cache.is_empty() {
+                HAS_GAME_TRIED.store(false, O);
+            }
+        }
+    } else if let Ok(mut cache) = GAME_TRIED.try_lock() {
+        if let Some(entry) = cache.iter_mut().find(|e| e.host == page && e.page_id == page_id) {
+            entry.tries = entry.tries.saturating_add(1);
+        } else {
+            if cache.len() >= 64 {
+                cache.remove(0);
+            }
+            cache.push(TriedPage { host: page, page_id, tries: 1 });
+        }
+        HAS_GAME_TRIED.store(true, O);
+    }
+    result
 }
 
 /// Our texts in the player's language, with a nought at the end; kept for good.
@@ -664,7 +759,7 @@ unsafe fn scan(base: usize, host: usize) -> Result<Scene, &'static str> {
     if groups.len() != 1 {
         return Err("focus group missing or twice");
     }
-    Ok(Scene { host, page_id: LANDING, panel, panel_id: PANEL_ID, group: groups[0], rows })
+    Ok(Scene { host, page_id: LANDING, panel, panel_kind: LIST, panel_id: PANEL_ID, group: groups[0], rows })
 }
 
 fn contains_any_term(lower: &str, terms: &[&str]) -> bool {
@@ -810,6 +905,18 @@ unsafe fn find_group_in_view(base: usize, view: usize, panel: usize, panel_id: u
     None
 }
 
+fn is_container_class(base: usize, kind: usize) -> bool {
+    if kind == LIST {
+        return true;
+    }
+    if kind == BUTTON || kind >= SIZE {
+        return false;
+    }
+    (0..4).all(|i| ptr(base + kind, i * 8).is_some_and(|v| in_image(base, v) && executable(v)))
+        && (0..4).all(|i| ptr(base + kind, 0x40 + i * 8) == ptr(base + LIST, 0x40 + i * 8))
+        && ptr(base + kind, 0x2F0) == ptr(base + LIST, 0x2F0)
+}
+
 unsafe fn scan_game_page(base: usize, host: usize, page_id: u32) -> Result<(Scene, u32), &'static str> {
     if !helpers_ok(base) {
         return Err("helper code changed");
@@ -836,9 +943,10 @@ unsafe fn scan_game_page(base: usize, host: usize, page_id: u32) -> Result<(Scen
             break;
         }
         seen.push(node);
-        if class(base, node) == Some(LIST)
+        if let Some(panel_kind) = class(base, node).filter(|&k| is_container_class(base, k))
             && let Some(panel_id) = word(node, 0x134).filter(|&id| id != 0)
             && let Some(children) = unsafe { kids(base, node) }
+            && children.len() >= 2
         {
             let mut rows = Vec::new();
             let mut labeled = Vec::new();
@@ -847,20 +955,25 @@ unsafe fn scan_game_page(base: usize, host: usize, page_id: u32) -> Result<(Scen
                     continue;
                 }
                 let Some(sub) = (unsafe { walk(base, child, 128, 8) }) else { continue };
-                let labels: Vec<u32> = sub
+                let text_entries: Vec<(usize, u32)> = sub
                     .iter()
-                    .filter_map(|&(p, c)| (c == TEXT_WIDGET).then(|| word(p, 0x198)).flatten().filter(|&k| k != 0))
+                    .filter_map(|&(p, c)| (c == TEXT_WIDGET).then(|| word(p, 0x198).map(|k| (p, k))).flatten().filter(|&(_, k)| k != 0))
                     .collect();
-                let label = if labels.contains(&IMPORT_LABEL) {
-                    IMPORT_LABEL
+                let (label, text, resolved) = if let Some(&(p, _)) = text_entries.iter().find(|&&(_, k)| k == IMPORT_LABEL) {
+                    (IMPORT_LABEL, p, "Importar Save".to_owned())
                 } else {
-                    labels.first().copied().unwrap_or(0)
-                };
-                let text = sub.iter().find(|&&(p, c)| c == TEXT_WIDGET && word(p, 0x198) == Some(label)).map_or(0, |&(p, _)| p);
-                let resolved = if label == IMPORT_LABEL {
-                    "Importar Save".to_owned()
-                } else {
-                    unsafe { resolve_label_text(label) }.unwrap_or_default()
+                    let mut chosen: Option<(u32, usize, String)> = None;
+                    for &(p, k) in &text_entries {
+                        let s = unsafe { resolve_label_text(k) }.unwrap_or_default();
+                        if is_exit_game_label(&s) || is_game_tab_save_or_load_label(&s) {
+                            chosen = Some((k, p, s));
+                            break;
+                        }
+                        if chosen.as_ref().is_none_or(|(_, _, prev)| prev.is_empty() && !s.is_empty()) {
+                            chosen = Some((k, p, s));
+                        }
+                    }
+                    chosen.unwrap_or((0, 0, String::new()))
                 };
                 let focus = sub.iter().flat_map(|&(owner, kind)| own_focus(base, owner, kind)).collect();
                 labeled.push((label, resolved));
@@ -870,7 +983,7 @@ unsafe fn scan_game_page(base: usize, host: usize, page_id: u32) -> Result<(Scen
                 && let Some(group) = unsafe { find_group_in_view(base, view, node, panel_id, &rows) }
             {
                 let exit_label = rows[exit_idx].label;
-                return Ok((Scene { host, page_id, panel: node, panel_id, group, rows }, exit_label));
+                return Ok((Scene { host, page_id, panel: node, panel_kind, panel_id, group, rows }, exit_label));
             }
         }
         if depth < 16
@@ -883,24 +996,20 @@ unsafe fn scan_game_page(base: usize, host: usize, page_id: u32) -> Result<(Scen
     Err("not pause game page")
 }
 
-unsafe fn inspect_game_page(host: usize, page_id: u32) {
+unsafe fn inspect_game_page(host: usize, page_id: u32) -> bool {
     let base = BASE.load(O);
-    let Ok(mut current) = GAME_SCENE.try_lock() else { return };
+    let Ok(mut current) = GAME_SCENE.try_lock() else { return false };
     if current.as_ref().is_some_and(|s| s.host == host && s.page_id == page_id) {
-        return;
-    }
-    let attempt = GAME_TRIES.fetch_add(1, O);
-    if attempt >= MAX_TRIES {
-        return;
+        return true;
     }
     let (mut scene, exit_label) = match unsafe { scan_game_page(base, host, page_id) } {
         Ok(res) => res,
-        Err(_) => return,
+        Err(_) => return false,
     };
     if !scene.rows.iter().any(|r| r.label == IMPORT_LABEL) && !GAME_CLONE_DISABLED.load(O) {
         if exit_label == 0 {
             GAME_CLONE_DISABLED.store(true, O);
-            return;
+            return false;
         }
         match unsafe { add_entry_before(base, &scene, IMPORT_LABEL, exit_label, None) }
             .and_then(|()| unsafe { scan_game_page(base, host, page_id) }.map_err(String::from))
@@ -909,12 +1018,18 @@ unsafe fn inspect_game_page(host: usize, page_id: u32) {
             Err(why) => {
                 tracing::warn!(why, page_id = format_args!("{page_id:#010x}"), "pause game menu: Importar Save not added");
                 GAME_CLONE_DISABLED.store(true, O);
-                return;
+                return false;
             }
         }
     }
-    tracing::info!(page_id = format_args!("{page_id:#010x}"), rows = scene.rows.len(), "pause game menu: Importar Save ready");
+    tracing::info!(
+        page_id = format_args!("{page_id:#010x}"),
+        panel_kind = format_args!("{:#010x}", scene.panel_kind),
+        rows = scene.rows.len(),
+        "pause game menu: Importar Save ready"
+    );
     *current = Some(scene);
+    true
 }
 
 unsafe fn inspect_page(host: usize) {
@@ -1308,7 +1423,7 @@ unsafe fn add_entry_before(base: usize, scene: &Scene, label: u32, stock_label: 
         let insert: Insert = std::mem::transmute(base + INSERT);
         let refresh: Refresh = std::mem::transmute(base + REFRESH);
         let set_focus: SetFocus = std::mem::transmute(base + SET_FOCUS);
-        if class(base, scene.panel) != Some(LIST) || word(scene.panel, 0x134) != Some(scene.panel_id) {
+        if class(base, scene.panel) != Some(scene.panel_kind) || word(scene.panel, 0x134) != Some(scene.panel_id) {
             return Err("sidebar changed".into());
         }
         let after = kids(base, scene.panel).ok_or("sidebar unreadable")?;
@@ -1359,10 +1474,15 @@ fn selected_id(base: usize, scene: &Scene) -> Option<u32> {
         let id = word(path, 40)?;
         return (ptr(scene.group, 0x78) == Some(path) && ptr(scene.group, 0x80) == Some(11)).then_some(id);
     }
-    if !(2..=24).contains(&len) || word(path, (len - 2) * 4) != Some(scene.panel_id) {
+    if !(2..=24).contains(&len) {
         return None;
     }
     let id = word(path, (len - 1) * 4)?;
+    let has_panel = (0..len - 1).any(|i| word(path, i * 4) == Some(scene.panel_id));
+    let matches_row = scene.rows.iter().any(|r| word(r.node, 0x134) == Some(id));
+    if !has_panel && !matches_row {
+        return None;
+    }
     (ptr(scene.group, 0x78) == Some(path) && ptr(scene.group, 0x80) == Some(len)).then_some(id)
 }
 
@@ -1387,9 +1507,13 @@ fn focused_row(base: usize, scene: &Scene) -> Option<usize> {
     selected
 }
 
+fn page_id_offset(page_id: u32) -> usize {
+    if page_id == LANDING { 0x188 } else { 0x18 }
+}
+
 /// Whether the landing or sub-page's list still holds its focus group.
 fn group_still_owned(base: usize, scene: &Scene) -> bool {
-    if ptr(scene.panel, 0) != Some(base + LIST) || word(scene.panel, 0x134) != Some(scene.panel_id) || ptr(scene.group, 0) != Some(base + GROUP) {
+    if ptr(scene.panel, 0) != Some(base + scene.panel_kind) || word(scene.panel, 0x134) != Some(scene.panel_id) || ptr(scene.group, 0) != Some(base + GROUP) {
         return false;
     }
     if scene.page_id != LANDING {
@@ -1412,7 +1536,7 @@ fn group_still_owned(base: usize, scene: &Scene) -> bool {
 }
 
 fn check_scene_entry(base: usize, scene: &Scene, expected_page: u32, allowed: &[Entry]) -> Result<Entry, &'static str> {
-    if word(scene.host, 0x188) != Some(expected_page) {
+    if word(scene.host, page_id_offset(expected_page)) != Some(expected_page) {
         return Err("wrong page");
     }
     if !group_still_owned(base, scene) {
@@ -1626,4 +1750,16 @@ mod tests {
         assert_eq!(detect_game_exit_row(&landing), None);
     }
 
+    #[test]
+    fn subpage_id_offset_and_state_machine_prologue_match_fwui_layout() {
+        assert_eq!(page_id_offset(LANDING), 0x188);
+        assert_eq!(page_id_offset(0x1234_5678), 0x18);
+        let prefix = STATE_MACHINE_DISPLACED
+            .iter()
+            .map(|b| format!("{b:02X}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(STATE_MACHINE_CODE.starts_with(&prefix));
+        assert!(STATE_MACHINE_DISPLACED.len() >= 5);
+    }
 }
