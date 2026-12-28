@@ -2389,7 +2389,7 @@
     "look.import_save.external_files": "{0} files · backup + achievements",
     "look.import_save.external_again": "Press again to import from {0} (auto backup + achievements) and restart.",
     "look.import_save.external_done": "Imported save from {0} ({1} file(s), {2} achievement(s)).",
-    "look.import_save.external_none": "No saves found in VODKA, larp-more-better, or ZIP files in Saves.",
+    "look.import_save.external_none": "V Clancy, Tequila, VODKA, larp-more-better ani ZIP souborech v Saves nebyly nalezeny žádné uložené pozice.",
     "dialog.yes": "Ano",
     "dialog.no": "Ne",
     "dialog.ok": "OK",
@@ -2526,6 +2526,14 @@
     "look.import_save.external_done_live": "Imported save from {0} ({1} files, {2} achievements). Return to the start screen and click Continue.",
     "look.import_save.zip_done_live": "Imported save '{0}' ({1} synced achievements). Return to the start screen and click Continue.",
     "look.start.vram_mode.about": "Během hraní ukončí procesy plochy Windows (explorer.exe, Start, Hledání, Widgety) pro uvolnění VRAM na 8GB kartách. Po ukončení hry automaticky obnoví explorer.exe.",
-    "look.start.vram_mode.label": "Režim VRAM"
+    "look.start.vram_mode.label": "Režim VRAM",
+    "look.section.dlss5": "DLSS 5",
+    "look.section.hdr": "HDR",
+    "look.section.world_distance": "Vzdálenost vykreslení a LOD",
+    "look.section.geometry_render": "Geometrie, teselace a vykreslování",
+    "look.section.water": "Voda",
+    "look.section.gameplay": "Hratelnost a Trainer",
+    "look.show_trainer.label": "Zobrazit kartu Trainer",
+    "look.show_trainer.about": "Zobrazí nebo skryje kartu Trainer (cheaty, spawner vozidel/zbraní a zkratky) v Menu AndCity. Ve výchozím nastavení skryto; ukládá se do trainer.ini."
   }
 }

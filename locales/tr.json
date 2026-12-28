@@ -2390,7 +2390,7 @@
     "look.import_save.external_files": "{0} files · backup + achievements",
     "look.import_save.external_again": "Press again to import from {0} (auto backup + achievements) and restart.",
     "look.import_save.external_done": "Imported save from {0} ({1} file(s), {2} achievement(s)).",
-    "look.import_save.external_none": "No saves found in VODKA, larp-more-better, or ZIP files in Saves.",
+    "look.import_save.external_none": "Clancy, Tequila, VODKA, larp-more-better veya Saves içindeki ZIP dosyalarında kayıt bulunamadı.",
     "dialog.yes": "Evet",
     "dialog.no": "Hayır",
     "dialog.ok": "OK",
@@ -2527,6 +2527,14 @@
     "look.import_save.external_done_live": "Imported save from {0} ({1} files, {2} achievements). Return to the start screen and click Continue.",
     "look.import_save.zip_done_live": "Imported save '{0}' ({1} synced achievements). Return to the start screen and click Continue.",
     "look.start.vram_mode.about": "8 GB ekran kartlarında bellek açmak için oyun sırasında Windows masaüstü kabuk işlemlerini (explorer.exe, Başlat, Arama, Araçlar) kapatır. Çıkışta explorer.exe'yi otomatik geri yükler.",
-    "look.start.vram_mode.label": "VRAM modu"
+    "look.start.vram_mode.label": "VRAM modu",
+    "look.section.dlss5": "DLSS 5",
+    "look.section.hdr": "HDR",
+    "look.section.world_distance": "Görüş mesafesi ve LOD",
+    "look.section.geometry_render": "Geometri, mozaikleme ve işleme",
+    "look.section.water": "Su",
+    "look.section.gameplay": "Oynanış ve Trainer",
+    "look.show_trainer.label": "Trainer sekmesini göster",
+    "look.show_trainer.about": "AndCity Menüsünde Trainer sekmesini (hileler, araç/silah oluşturucu ve kısayollar) gösterir veya gizler. Varsayılan olarak gizlidir; trainer.ini dosyasına kaydedilir."
   }
 }

@@ -467,6 +467,7 @@ The name Darner was suggested by [u/Virtual_Spare_3037](https://www.reddit.com/u
 - Yve
 - ZazaJr24
 - ZBZD-p
+- **MandyFR (`mandy`)**, **ka1qux** (`clancy-larp`), and **coroq** (ported `b99f876b` engine fixes and FG history resets).
 - zicrwang
 - 李雨峰
 - 王锐琪

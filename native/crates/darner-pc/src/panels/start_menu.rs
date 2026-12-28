@@ -40,6 +40,7 @@ static CLOSING_UNTIL_MS: AtomicU64 = AtomicU64::new(0);
 static AVATAR_PICKING: AtomicBool = AtomicBool::new(false);
 static AVATAR_PICK_RESULT: Mutex<Option<(String, Result<bool, String>)>> = Mutex::new(None);
 static CREATE_PICK_RESULT: Mutex<Option<Result<Option<(Vec<u8>, Vec<u8>)>, String>>> = Mutex::new(None);
+static CREATE_SAVE_PICK_RESULT: Mutex<Option<Result<Option<crate::player::saves_import::SaveSource>, String>>> = Mutex::new(None);
 static START_CLOCK: OnceLock<Instant> = OnceLock::new();
 static STATE: Mutex<StartState> = Mutex::new(StartState::new());
 
@@ -87,19 +88,29 @@ const EDITOR_ROWS: [EditorRow; 8] = [
     EditorRow::Back,
 ];
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum CreateImportChoice {
+    None,
+    Detected(usize),
+    BrowsePrompt,
+    Custom,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CreateRow {
     Name,
     AvatarPreset,
     AvatarCustom,
+    ImportSave,
     Submit,
     CancelOrQuit,
 }
 
-const CREATE_ROWS: [CreateRow; 5] = [
+const CREATE_ROWS: [CreateRow; 6] = [
     CreateRow::Name,
     CreateRow::AvatarPreset,
     CreateRow::AvatarCustom,
+    CreateRow::ImportSave,
     CreateRow::Submit,
     CreateRow::CancelOrQuit,
 ];
@@ -112,10 +123,18 @@ struct CreateDraft {
     avatar_key: String,
     custom_512: Option<Vec<u8>>,
     custom_256: Option<Vec<u8>>,
+    detected_sources: Vec<crate::player::saves_import::SaveSource>,
+    custom_save: Option<crate::player::saves_import::SaveSource>,
+    import_choice: CreateImportChoice,
 }
 
 impl CreateDraft {
     fn new(required: bool) -> Self {
+        let detected_sources = crate::player::saves_import::discover_save_sources(crate::panels::f1::base::save_share::data().as_deref());
+        Self::with_sources(required, detected_sources)
+    }
+
+    fn with_sources(required: bool, detected_sources: Vec<crate::player::saves_import::SaveSource>) -> Self {
         Self {
             required,
             selected: 0,
@@ -123,6 +142,83 @@ impl CreateDraft {
             avatar_key: PRESET_AVATARS[0].0.to_owned(),
             custom_512: None,
             custom_256: None,
+            detected_sources,
+            custom_save: None,
+            import_choice: CreateImportChoice::None,
+        }
+    }
+
+    fn selected_save_source(&self) -> Option<&crate::player::saves_import::SaveSource> {
+        match self.import_choice {
+            CreateImportChoice::Detected(i) => self.detected_sources.get(i),
+            CreateImportChoice::Custom => self.custom_save.as_ref(),
+            CreateImportChoice::None | CreateImportChoice::BrowsePrompt => None,
+        }
+    }
+
+    fn step_import(&mut self, delta: isize) {
+        let n_det = self.detected_sources.len();
+        let has_custom = usize::from(self.custom_save.is_some());
+        let total = 1 + n_det + 1 + has_custom;
+        let cur = match self.import_choice {
+            CreateImportChoice::None => 0,
+            CreateImportChoice::Detected(i) if i < n_det => 1 + i,
+            CreateImportChoice::Detected(_) | CreateImportChoice::BrowsePrompt => 1 + n_det,
+            CreateImportChoice::Custom if has_custom == 1 => 2 + n_det,
+            CreateImportChoice::Custom => 0,
+        };
+        let next = ((cur as isize + delta).rem_euclid(total as isize)) as usize;
+        self.import_choice = if next == 0 {
+            CreateImportChoice::None
+        } else if next <= n_det {
+            CreateImportChoice::Detected(next - 1)
+        } else if next == 1 + n_det {
+            CreateImportChoice::BrowsePrompt
+        } else {
+            CreateImportChoice::Custom
+        };
+    }
+
+    fn import_display_value(&self, pt: bool) -> String {
+        match self.import_choice {
+            CreateImportChoice::None => {
+                if self.detected_sources.is_empty() && self.custom_save.is_none() {
+                    if pt { "Não importar (save novo)".into() } else { "Fresh save (none)".into() }
+                } else if pt {
+                    "Não importar (novo)".into()
+                } else {
+                    "None (fresh save)".into()
+                }
+            }
+            CreateImportChoice::Detected(i) => {
+                if let Some(src) = self.detected_sources.get(i) {
+                    if pt {
+                        format!("{} ({} arq.)", src.source_label, src.file_count)
+                    } else {
+                        format!("{} ({} files)", src.source_label, src.file_count)
+                    }
+                } else if pt {
+                    "Não importar".into()
+                } else {
+                    "None".into()
+                }
+            }
+            CreateImportChoice::BrowsePrompt => {
+                if pt { "Escolher pasta no PC...".into() } else { "Browse PC folder...".into() }
+            }
+            CreateImportChoice::Custom => {
+                if let Some(src) = &self.custom_save {
+                    if pt {
+                        format!("{} ({} arq.) ✓", src.source_label, src.file_count)
+                    } else {
+                        format!("{} ({} files) ✓", src.source_label, src.file_count)
+                    }
+                } else if pt {
+                    "Escolher pasta no PC...".into()
+                } else {
+                    "Browse PC folder...".into()
+                }
+            }
         }
     }
 }
@@ -469,6 +565,7 @@ pub(crate) fn poll(keys: &[u8], pad_state: &pad::PadState, picture: [u32; 2], no
         SwitchEditorProfile(String, isize),
         CreateActivate(CreateRow),
         CreateStepAvatar(isize),
+        CreateStepImport(isize),
         CreateSelectPreset(usize),
         QuitConfirmYes,
         QuitConfirmNo,
@@ -492,6 +589,29 @@ pub(crate) fn poll(keys: &[u8], pad_state: &pad::PadState, picture: [u32; 2], no
         redraw = true;
     }
 
+    if let Some(res) = CREATE_SAVE_PICK_RESULT.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
+        match res {
+            Ok(Some(src)) => {
+                let msg = if pt {
+                    format!("Save selecionado: {} ({} arq.) — será importado ao concluir.", src.source_label, src.file_count)
+                } else {
+                    format!("Save selected: {} ({} files) — will import on creation.", src.source_label, src.file_count)
+                };
+                if let Mode::CreateProfile(ref mut draft) = st.mode {
+                    draft.custom_save = Some(src);
+                    draft.import_choice = CreateImportChoice::Custom;
+                }
+                st.set_note(msg, false);
+            }
+            Ok(None) => st.set_note(if pt { "Seleção de pasta cancelada." } else { "Folder selection cancelled." }, false),
+            Err(e) => st.set_note(e, true),
+        }
+        st.swallow_release = true;
+        mouse::clear_menu_clicks();
+        redraw = true;
+    }
+
     if let Some(res) = CREATE_PICK_RESULT.lock().unwrap_or_else(|e| e.into_inner()).take() {
         let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
         match res {
@@ -505,6 +625,29 @@ pub(crate) fn poll(keys: &[u8], pad_state: &pad::PadState, picture: [u32; 2], no
             }
             Ok(None) => st.set_note(if pt { "Seleção de foto cancelada." } else { "Photo selection cancelled." }, false),
             Err(e) => st.set_note(if pt { format!("Erro ao carregar imagem: {e}") } else { format!("Image error: {e}") }, true),
+        }
+        st.swallow_release = true;
+        mouse::clear_menu_clicks();
+        redraw = true;
+    }
+
+    if let Some(res) = CREATE_SAVE_PICK_RESULT.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
+        match res {
+            Ok(Some(src)) => {
+                let msg = if pt {
+                    format!("Save selecionado: {} ({} arq.) — será importado ao concluir.", src.source_label, src.file_count)
+                } else {
+                    format!("Save selected: {} ({} files) — will import on creation.", src.source_label, src.file_count)
+                };
+                if let Mode::CreateProfile(ref mut draft) = st.mode {
+                    draft.custom_save = Some(src);
+                    draft.import_choice = CreateImportChoice::Custom;
+                }
+                st.set_note(msg, false);
+            }
+            Ok(None) => st.set_note(if pt { "Seleção de pasta cancelada." } else { "Folder selection cancelled." }, false),
+            Err(e) => st.set_note(e, true),
         }
         st.swallow_release = true;
         mouse::clear_menu_clicks();
@@ -692,6 +835,8 @@ pub(crate) fn poll(keys: &[u8], pad_state: &pad::PadState, picture: [u32; 2], no
                         redraw = true;
                     } else if (left || right) && cur_row == CreateRow::AvatarPreset {
                         pending = Some(PendingAction::CreateStepAvatar(if left { -1 } else { 1 }));
+                    } else if (left || right) && cur_row == CreateRow::ImportSave {
+                        pending = Some(PendingAction::CreateStepImport(if left { -1 } else { 1 }));
                     } else if esc_only {
                         pending = Some(PendingAction::CreateActivate(CreateRow::CancelOrQuit));
                     } else if confirm {
@@ -727,6 +872,14 @@ pub(crate) fn poll(keys: &[u8], pad_state: &pad::PadState, picture: [u32; 2], no
                                     if hit.kind == CreateRow::AvatarPreset {
                                         let step = if hit.back_span.is_some_and(|(l, r)| pt_px.0 >= l && pt_px.0 < r) { -1 } else { 1 };
                                         pending = Some(PendingAction::CreateStepAvatar(step));
+                                    } else if hit.kind == CreateRow::ImportSave {
+                                        if hit.back_span.is_some_and(|(l, r)| pt_px.0 >= l && pt_px.0 < r) {
+                                            pending = Some(PendingAction::CreateStepImport(-1));
+                                        } else if matches!(draft.import_choice, CreateImportChoice::BrowsePrompt) {
+                                            pending = Some(PendingAction::CreateActivate(CreateRow::ImportSave));
+                                        } else {
+                                            pending = Some(PendingAction::CreateStepImport(1));
+                                        }
                                     } else {
                                         pending = Some(PendingAction::CreateActivate(hit.kind));
                                     }
@@ -982,6 +1135,14 @@ pub(crate) fn poll(keys: &[u8], pad_state: &pad::PadState, picture: [u32; 2], no
             }
             redraw = true;
         }
+        Some(PendingAction::CreateStepImport(delta)) => {
+            let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
+            if let Mode::CreateProfile(ref mut draft) = st.mode {
+                draft.step_import(delta);
+            }
+            st.note = None;
+            redraw = true;
+        }
         Some(PendingAction::CreateSelectPreset(idx)) => {
             let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
             if let Mode::CreateProfile(ref mut draft) = st.mode
@@ -1093,6 +1254,33 @@ fn handle_create_activate(st: &mut StartState, row: CreateRow, pt: bool) {
                 })
                 .ok();
         }
+        CreateRow::ImportSave => {
+            let spawn_picker = matches!(draft.import_choice, CreateImportChoice::BrowsePrompt | CreateImportChoice::Custom)
+                || draft.detected_sources.is_empty();
+            if spawn_picker {
+                if AVATAR_PICKING.swap(true, AcqRel) {
+                    return;
+                }
+                st.set_note(
+                    if pt {
+                        "Selecione a pasta do Clancy, Tequila, VODKA ou larp-more-better no Windows..."
+                    } else {
+                        "Select a Clancy, Tequila, VODKA, or larp-more-better folder in Windows..."
+                    },
+                    false,
+                );
+                std::thread::Builder::new()
+                    .name("ac-create-save".into())
+                    .spawn(move || {
+                        let res = crate::player::saves_import::pick_and_resolve_save_source();
+                        AVATAR_PICKING.store(false, Release);
+                        *CREATE_SAVE_PICK_RESULT.lock().unwrap_or_else(|e| e.into_inner()) = Some(res);
+                    })
+                    .ok();
+            } else if let Mode::CreateProfile(ref mut d) = st.mode {
+                d.step_import(1);
+            }
+        }
         CreateRow::Submit => {
             let trimmed = draft.name.trim();
             if trimmed.is_empty() {
@@ -1106,6 +1294,7 @@ fn handle_create_activate(st: &mut StartState, row: CreateRow, pt: bool) {
                 open_prompt_for(st, PromptKind::CreateName, "", "", String::new(), NAME_CHARS, false, None);
                 return;
             }
+            let import_src = draft.selected_save_source().cloned();
             match crate::player::create_profile_with_avatar(trimmed, &draft.avatar_key, draft.custom_512.as_deref()) {
                 Ok(profile) => {
                     let (all, _) = loaded_profiles();
@@ -1113,13 +1302,27 @@ fn handle_create_activate(st: &mut StartState, row: CreateRow, pt: bool) {
                         st.profile_idx = pos;
                         st.profile_init = true;
                     }
+                    let mut note = if pt { format!("Perfil '{}' criado e ativado!", profile.name) } else { format!("Profile '{}' created & active!", profile.name) };
+                    let mut is_err = false;
+                    if let Some(src) = import_src {
+                        match crate::player::import_save_into_active_profile(&src) {
+                            Ok(sum) => {
+                                note = if pt {
+                                    format!("Perfil '{}' criado com save de {} ({} arq., {} conq.)!", profile.name, sum.source_label, sum.files_copied, sum.synced_achievements)
+                                } else {
+                                    format!("Profile '{}' created with {} save ({} files, {} achievements)!", profile.name, sum.source_label, sum.files_copied, sum.synced_achievements)
+                                };
+                            }
+                            Err(e) => {
+                                note = if pt { format!("Perfil '{}' criado, mas falhou ao importar save: {e}", profile.name) } else { format!("Profile '{}' created, but save import failed: {e}", profile.name) };
+                                is_err = true;
+                            }
+                        }
+                    }
                     st.mode = Mode::Main;
                     st.selected = 0;
                     st.swallow_release = true;
-                    st.set_note(
-                        if pt { format!("Perfil '{}' criado e ativado!", profile.name) } else { format!("Profile '{}' created & active!", profile.name) },
-                        false,
-                    );
+                    st.set_note(note, is_err);
                 }
                 Err(e) => st.set_note(if pt { format!("Erro ao criar perfil: {e}") } else { format!("Failed to create profile: {e}") }, true),
             }
@@ -1169,7 +1372,7 @@ fn complete_prompt(st: &mut StartState, prompt: TextPrompt, value: String, pt: b
                 if let Mode::CreateProfile(ref mut draft) = st.mode {
                     draft.name = valid.clone();
                     if draft.selected == 0 {
-                        draft.selected = 3; // Move focus gently to Submit once name is filled!
+                        draft.selected = CREATE_ROWS.iter().position(|&r| r == CreateRow::Submit).unwrap_or(4);
                     }
                 }
                 st.set_note(
@@ -1720,6 +1923,16 @@ fn paint_create_profile(
                 };
                 c.text_mid(right_pad as i32, mid_y, val, vface, sub_ink, true);
             }
+            CreateRow::ImportSave => {
+                c.text_mid((left + 18.0 * k) as i32, mid_y, if pt { "Importar save" } else { "Import save" }, lface, label_ink, false);
+                let arrow_l = right_pad - 22.0 * k;
+                let aw = c.text_mid(right_pad as i32, mid_y, ">", vface, label_ink, true) as f32;
+                c.text_mid(arrow_l as i32, mid_y, "<", vface, label_ink, true);
+                back_span = Some(((arrow_l - aw - 12.0 * k).max(0.0) as u32, (arrow_l + 4.0 * k).max(0.0) as u32));
+                let imp_val = draft.import_display_value(pt);
+                let vcol = if draft.selected_save_source().is_some() && !is_sel { (120, 232, 178) } else { label_ink };
+                c.text_mid((arrow_l - aw - 14.0 * k) as i32, mid_y, &imp_val, vface, vcol, true);
+            }
             CreateRow::Submit => {
                 let txt = if pt { "Concluir e criar perfil" } else { "Create profile" };
                 c.text_mid((left + 18.0 * k) as i32, mid_y, txt, Face::ui((20.5 * k).round().max(12.0) as u32, true), label_ink, false);
@@ -1767,6 +1980,14 @@ fn paint_create_profile(
         c.text_mid(info_x, (ry + 36.0 * k) as i32, preview_name, Face::ui((24.0 * k).round().max(13.0) as u32, true), palette::TEXT_WHITE, false);
         let av_sub = format!("Avatar: {}", avatar_display_name(&draft.avatar_key, pt));
         c.text_mid(info_x, (ry + 72.0 * k) as i32, &av_sub, Face::ui((17.0 * k).round().max(11.0) as u32, false), palette::TEXT_MUTED, false);
+        if let Some(src) = draft.selected_save_source() {
+            let save_sub = if pt {
+                format!("Save: {} ({} arq.)", src.source_label, src.file_count)
+            } else {
+                format!("Save: {} ({} files)", src.source_label, src.file_count)
+            };
+            c.text_mid(info_x, (ry + 98.0 * k) as i32, &save_sub, Face::ui((15.5 * k).round().max(10.0) as u32, false), (120, 232, 178), false);
+        }
 
         ry += pside + 26.0 * k;
         let pick_title = if pt { "PERSONAGENS OFICIAIS (CLIQUE OU USE < >)" } else { "OFFICIAL CHARACTERS (CLICK OR USE < >)" };
@@ -2540,14 +2761,7 @@ pub(crate) fn set_docs_capture_mode(pad: bool, create_mode: bool) {
     st.note = None;
     st.selected = 0;
     if create_mode {
-        st.mode = Mode::CreateProfile(CreateDraft {
-            required: true,
-            name: String::new(),
-            avatar_key: "jason".to_owned(),
-            custom_512: None,
-            custom_256: None,
-            selected: 0,
-        });
+        st.mode = Mode::CreateProfile(CreateDraft::with_sources(true, Vec::new()));
     } else {
         st.mode = Mode::Main;
     }
@@ -2605,6 +2819,50 @@ mod tests {
         assert!(st.typing.as_mut().unwrap().tb.push('a'));
         assert!(st.typing.as_mut().unwrap().tb.push('b'));
         assert_eq!(st.typing.as_ref().unwrap().tb.shown(), "••");
+    }
+
+    #[test]
+    fn create_draft_save_import_cycles_detected_and_custom_sources() {
+        let src1 = crate::player::saves_import::SaveSource {
+            source_label: "Clancy".into(),
+            data_root: std::path::PathBuf::from("C:\\clancy"),
+            saves_dir: std::path::PathBuf::from("C:\\clancy\\saves"),
+            file_count: 4,
+            modified_secs: 200,
+        };
+        let src2 = crate::player::saves_import::SaveSource {
+            source_label: "Tequila".into(),
+            data_root: std::path::PathBuf::from("C:\\tequila"),
+            saves_dir: std::path::PathBuf::from("C:\\tequila\\saves"),
+            file_count: 2,
+            modified_secs: 100,
+        };
+        let mut draft = CreateDraft::with_sources(true, vec![src1.clone(), src2.clone()]);
+        assert_eq!(draft.import_choice, CreateImportChoice::None);
+        assert!(draft.selected_save_source().is_none());
+
+        draft.step_import(1);
+        assert_eq!(draft.import_choice, CreateImportChoice::Detected(0));
+        assert_eq!(draft.selected_save_source().map(|s| s.source_label.as_str()), Some("Clancy"));
+
+        draft.step_import(1);
+        assert_eq!(draft.import_choice, CreateImportChoice::Detected(1));
+        assert_eq!(draft.selected_save_source().map(|s| s.source_label.as_str()), Some("Tequila"));
+
+        draft.step_import(1);
+        assert_eq!(draft.import_choice, CreateImportChoice::BrowsePrompt);
+        assert!(draft.selected_save_source().is_none());
+
+        draft.step_import(1);
+        assert_eq!(draft.import_choice, CreateImportChoice::None);
+
+        draft.custom_save = Some(src1);
+        draft.import_choice = CreateImportChoice::Custom;
+        assert_eq!(draft.selected_save_source().map(|s| s.file_count), Some(4));
+        draft.step_import(-1);
+        assert_eq!(draft.import_choice, CreateImportChoice::BrowsePrompt);
+        draft.step_import(1);
+        assert_eq!(draft.import_choice, CreateImportChoice::Custom);
     }
 
     #[test]

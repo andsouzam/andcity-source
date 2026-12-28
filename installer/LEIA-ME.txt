@@ -34,34 +34,34 @@ Requisito de CPU dos binarios distribuidos: x86-64-v3 / AVX2
 
 DICAS E CONTROLES
 -----------------
-- Tela Inicial & Perfis: crie seu perfil no primeiro acesso com nome e
-  avatar (ou alterne entre perfis com as setas Esquerda/Direita). Use N
-  (ou X/Quadrado no controle) para criar novo perfil e E (ou Y/Triangulo)
-  para editar nome, foto, senha individual e protecao contra exclusao.
+- Tela Inicial & Perfis: crie seu perfil no primeiro acesso com nome,
+  avatar e opcao de importar save imediatamente (de Clancy, Tequila,
+  VODKA, LMB ou pasta no PC). Alterne entre perfis com Esquerda/Direita,
+  use N (ou X/Quadrado) para novo perfil e E (ou Y/Triangulo) para
+  editar nome, foto, senha individual e protecao contra exclusao.
 - Menu de Pausa: opcoes integradas para "Menu AndCity" (Tela Cheia),
   "Mapa de Leonida" (Atlas em TELA CHEIA em alta resolucao Dia/Noite,
   busca, GPS, teleporte com duplo clique ou pelo controle: analogicos
   movem/cursor, LT/RT zoom, LB/RB categorias, setas no HUD), "Conquistas"
   (reconhecimento de conquistas em saves pre-existentes), "Homestead"
   (v0.5.2) e "Sair" (aba Jogo). Feche com Esc / B para voltar a pausa.
+- Trainer (Opcional): fica oculto por padrao; para ligar/desligar, acesse
+  "Menu AndCity > Jogo > Mostrar aba Trainer".
 - F1 / F10: abre a sobreposicao rapida completa sobre o jogo (ajustes
-  finos de iluminacao, sombras, texturas, efeitos, Trainer, Online e
-  aba Mapa). F3 alterna estatisticas na tela.
-- Graficos, Upscaling & Frame Gen: presets unificados Console / Qualidade
-  (Xbox Series S, Series X, PS5, PS5 Pro e perfis PC) sem prender sua
-  resolucao ou aspecto Ultrawide; Modo VRAM (Ligado/Desligado em Graficos
-  para encerrar explorer.exe e shell UI do Windows durante o jogo e
-  restaurar ao sair); DLSS / FSR 3.1 / FSR 4 / Intel XeSS e
-  XeSS Frame Generation; DLSS 5 Neural Rendering (DLSSNR5 com estilo,
-  passagens e escala de 15% a 100%); HDR exibido conforme disponibilidade
-  do monitor; geracao de quadros 2x/3x/4x com MFG-Unlocker v1.8.2 e DLSS
-  embutidos; NVIDIA Reflex + Frame Warp, Beer RR e V-Sync. Alteracoes que
-  exigem reinicio abrem confirmacao com recarregamento automatico do
-  ultimo save.
-- Importar Save: disponivel durante a instalacao (de VODKA <= 0.9.2 ou
-  larp-more-better) e dentro do jogo em "Menu AndCity > Saves >
-  Importar save..." (pela Tela Inicial aplica sem reiniciar o executavel)
-  ou "F1 / F10 > Saves > Importar save..." (tambem exporta backup .zip).
+  finos de iluminacao, sombras, texturas, efeitos, Trainer quando
+  habilitado, Online e aba Mapa). F3 alterna estatisticas na tela.
+- Graficos, Tela & Avancados: aba Tela dividida em Saida, Latency, HDR e
+  Imagem; aba Graficos com secao propria para DLSS 5 (estilo, passagens e
+  escala de 15% a 100%), Modo VRAM e subpagina Graficos >> Avancados com
+  distancias de objetos/LOD, tesselacao/geometria/renderizacao, agua e
+  iluminacao/texturas. Presets unificados Console / Qualidade (Xbox
+  Series S, Series X, PS5, PS5 Pro e perfis PC) sem prender resolucao ou
+  aspecto Ultrawide; geracao de quadros 2x/3x/4x com protecao contra
+  cortes de camera/teleportes, NVIDIA Reflex + Frame Warp e V-Sync.
+- Importar Save: disponivel durante a instalacao, na Criacao de Perfil e
+  dentro do jogo em "Menu AndCity > Saves > Importar save..." (de Clancy,
+  Tequila, VODKA <= 0.9.2, larp-more-better ou ZIP em Saves; pela Tela
+  Inicial aplica sem reiniciar o executavel).
 - Homestead (v0.5.2): compre casas, apartamentos, garagens, docas e
   oficinas abrindo pelo Menu de Pausa > "Homestead", botao rapido no F1
   (View + Menu), tecla H a pe no modo livre ou segurando L3 + R3 no
@@ -75,7 +75,8 @@ Este pacote utiliza como base principal o projeto Darner e suas
 atualizacoes, somado a contribuicoes, codigos e referencias de varios
 projetos da comunidade:
 - Darner (TrustNo1, GPL-3.0-or-later) -- base principal
-- Hustler (CoinTosser), LarpCity, larp (CNF), tequila (v0.7.2), VIctory
+- Hustler (CoinTosser), clancy-larp (ka1qux, mandy, coroq), tequila (v0.7.2)
+- LarpCity, larp (CNF), VIctory & VIctory Bogdy
 - TrueKeys (FiveNine v0.6.3; icones Kenney CC0 e DejaVu Sans Bold)
 - Meritline (SumoNoir / iamdopamine -- Conquistas e integracao na Pausa)
 - WorldSmith Trainer VI ("worldsmith by worldsmithh"; arte Cavs; VISE)

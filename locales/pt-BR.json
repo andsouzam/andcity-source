@@ -2401,7 +2401,7 @@
     "look.import_save.external_files": "{0} arquivos · backup + conquistas",
     "look.import_save.external_again": "Pressione de novo para importar de {0} (backup + conquistas) e reiniciar.",
     "look.import_save.external_done": "Save importado de {0} ({1} arquivo(s), {2} conquista(s)).",
-    "look.import_save.external_none": "Nenhum save encontrado em VODKA, larp-more-better ou ZIP em Saves.",
+    "look.import_save.external_none": "Nenhum save encontrado em Clancy, Tequila, VODKA, larp-more-better ou ZIP em Saves.",
     "dialog.yes": "Sim",
     "dialog.no": "Não",
     "dialog.ok": "OK",
@@ -2526,6 +2526,14 @@
     "look.import_save.external_done_live": "Save de {0} importado ({1} arquivos, {2} conquistas). Volte ao menu inicial e clique em Continuar.",
     "look.import_save.zip_done_live": "Save '{0}' importado ({1} conquistas sincronizadas). Volte ao menu inicial e clique em Continuar.",
     "look.start.vram_mode.about": "Encerra processos nativos da área de trabalho do Windows (explorer.exe, Iniciar, Pesquisa, Widgets) enquanto você joga para liberar VRAM em placas de 8 GB. O explorer.exe volta automaticamente ao sair.",
-    "look.start.vram_mode.label": "Modo VRAM"
+    "look.start.vram_mode.label": "Modo VRAM",
+    "look.section.dlss5": "DLSS 5",
+    "look.section.hdr": "HDR",
+    "look.section.world_distance": "Distância de objetos e LOD",
+    "look.section.geometry_render": "Geometria, tesselação e renderização",
+    "look.section.water": "Água",
+    "look.section.gameplay": "Jogabilidade e Trainer",
+    "look.show_trainer.label": "Mostrar aba Trainer",
+    "look.show_trainer.about": "Mostra ou oculta a aba Trainer (cheats, spawner de veículos/armas e atalhos) no Menu AndCity. Oculta por padrão e salva em trainer.ini."
   }
 }

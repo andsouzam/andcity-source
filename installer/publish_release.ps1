@@ -1,4 +1,4 @@
-param(
+﻿param(
     [Parameter(Mandatory=$true)][string]$ReleaseTag,
     [string]$Title = "",
     [string]$Notes = "",
@@ -20,23 +20,16 @@ if (-not $Title) { $Title = "GTAVI (AndCity) $ReleaseTag" }
 if (-not $Notes) {
     $Notes = @"
 Atualizacao $ReleaseTag do GTAVI (AndCity):
-- **Modo VRAM (Graficos) & Ajustes de Interface:**
-  - Adicionada a opcao **Modo VRAM** (`Ligado` / `Desligado`) em **Graficos** (encerrando `explorer.exe` e shell UI do Windows durante o jogo para liberar VRAM extra em GPUs de 8 GB, com restauracao automatica ao desligar, sair, reiniciar ou encerrar).
-  - Adicionados badges circulares ao redor das teclas **`A`** e **`B`** no modal de confirmacao de reinicio (`REINICIAR AGORA` / `MAIS TARDE`) e adicionadas capturas reais das telas iniciais e opcoes ao `README.md`.
-- **Intel XeSS Frame Generation + Base Atualizada:**
-  - Suporte a **Intel XeSS Frame Generation**, melhorias de **Ultrawide** (`21:9` / `32:9`), 1a pessoa nativa com FOV independente a pe e em veiculos, melhorias de Ray Tracing / Ray Reconstruction (Beer RR) e estabilidade no carregamento/teleporte.
-- **Telas Nativas, Perfis & Mapa:**
-  - **Tela Inicial Nativa** com criacao guiada de perfil, escolha de avatar de personagens de GTA VI (ou foto propria), senha individual e protecao contra exclusao.
-  - **Menu AndCity (Tela Cheia)** em **Pausa > Menu AndCity** e **Tela Inicial > Opcoes** com presets unificados **Xbox Series S / Series X / PS5 / PS5 Pro** (mantendo resolucao e proporcao livres), DLSS 5 Neural Rendering com **estilo, passagens (1-10) e escala (15%-100%)**, opcoes de **HDR exibidas conforme disponibilidade**, **confirmacao de reinicio recarregando o ultimo save automaticamente**, **importacao de save sem reiniciar pela Tela Inicial**, **complementos Ultimate/Pacote Vintage ativos por padrao** e preparacao de shaders com contagem correta de etapas.
-  - **Atlas Interativo de Leonida** em Tela Cheia com mais de 11.000 pontos, modo Dia/Noite, GPS ao vivo, teleporte por duplo clique ou controle completo.
-- **Otimizacoes de Engine & Controles (Tequila v0.7.2 & TrueKeys v0.6.3):**
-  - Melhor compatibilidade Streamline/MFG, pacing de texturas/shaders, limite de FPS em telas de carregamento, deteccao aprimorada de controle PlayStation, escala proporcional do medidor em Ultrawide e ajustes finos em combates/minigames.
-- **Addons & Runtimes Atualizados:**
-  - **Homestead `v0.5.2`**, **MFG-Unlocker `v1.8.2`** (tambem no pacote incremental) e **SDL3 `3.4.22.0`**, alem de pacote DLSS completo embutido e **Importar save** disponivel no Instalador, em `Menu AndCity > Saves > Importar save...` e em `F1 > Saves > Importar save...`.
-- **Correcao no Instalador (`GTAVI-ClickAndPlay-Setup.exe`):**
-  - Corrigido travamento ao abrir a interface do instalador e adicionada indicacao de progresso em tempo real durante a instalacao.
-
-Consulte `README.md` e `CREDITS.md` no repositorio para todos os recursos, atalhos e creditos completos da comunidade.
+- **Organizacao dos Menus (`Tela`, `Graficos`, `Avancados` & `Trainer`):**
+  - **Graficos:** recursos do **DLSS 5 Neural Rendering** agrupados em sua propria secao (**DLSS 5**), mantendo `Console / Qualidade`, `Modo VRAM`, `Upscaler`, `Geracao de quadros`, `Ray Tracing` e `Efeitos de tela` bem separados.
+  - **Tela:** opcoes divididas em **Saida**, **Latencia**, **HDR** (visivel quando suportado) e **Imagem**.
+  - **Graficos >> Avancados:** expandido em grupos organizados para **Distancia de objetos e LOD**, **Geometria, tesselacao e renderizacao**, **Agua** (simulacao, ondas, tesselacao, iluminacao e reflexos), alem de **Sombras RT**, **Iluminacao** e **Texturas**.
+  - **Trainer Oculto por Padrao:** a aba **Trainer** agora inicia oculta (`trainer.ini` protegido em atualizacoes) e pode ser ligada/desligada a qualquer momento pela chave **`Mostrar aba Trainer`** em **Menu AndCity > Jogo**.
+- **Importacao de Saves `Clancy` e `Tequila` + Criacao de Perfil:**
+  - Deteccao e importacao automatica de saves e conquistas de **Clancy (`clancy-larp`)** e **Tequila (`recompdev/tequila`)** alem de VODKA, `larp-more-better` e backups ZIP — tanto pelo instalador **`GTAVI-ClickAndPlay-Setup.exe`** quanto dentro do jogo em **Menu AndCity > Saves**.
+  - Adicionada a opcao **`Importar save`** diretamente na tela **Criar seu perfil**, permitindo importar de fontes detectadas ou escolher qualquer pasta no PC logo ao criar o perfil.
+- **Correcoes de Engine & Frame Generation (`clancy-larp` / `mandy` / `coroq` / `tequila`):**
+  - Protecoes contra falhas de esqueletos (`DARNER_BROKEN_HALVES`), sentinelas de busca em tabelas (`DARNER_LIST_SEARCH`) e acessos vazios (`DARNER_END_STOP`), limpeza do pool de quadros (`frame_pools.rs`), correcao de sombra RT no primeiro movimento e transparencia da camera submersa (`DARNER_FIRST_MOVE`, `DARNER_WATER_GLASS`), estabilizacao de frustum em `f64` (`DARNER_STEADY_NEAR_DETAIL`) e reset automatico de historico optico em cortes de camera/pausas para Frame Generation (`DARNER_FG_HISTORY_BREAKS`).
 "@
 }
 

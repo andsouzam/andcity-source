@@ -813,7 +813,14 @@ pub fn parse_config(text: &str, parse_key: impl Fn(&str) -> Option<u8>) -> (u128
 }
 
 /// Whether `trainer.ini`'s text has Don't tempt me on.
+/// Returns `false` if `dont_tempt_me` is absent under `[trainer]`.
 pub fn parse_locked(text: &str) -> bool {
+    parse_locked_or(text, false)
+}
+
+/// Whether `trainer.ini`'s text has Don't tempt me on, falling back to `default`
+/// when `dont_tempt_me` is absent under `[trainer]`.
+pub fn parse_locked_or(text: &str, default: bool) -> bool {
     let mut in_trainer = false;
     for line in text.trim_start_matches('\u{FEFF}').lines() {
         let line = line.split([';', '#']).next().unwrap_or("").trim();
@@ -826,7 +833,7 @@ pub fn parse_locked(text: &str) -> bool {
             return matches!(v.trim().to_ascii_lowercase().as_str(), "on" | "1" | "true" | "yes");
         }
     }
-    false
+    default
 }
 
 /// Puts a read `trainer.ini` in place.
@@ -3030,6 +3037,8 @@ mod tests {
         assert!(!parse_locked("[trainer]\ndont_tempt_me = off\n"));
         assert!(!parse_locked("[switches]\ndont_tempt_me = on\n"), "only under [trainer]");
         assert!(!parse_locked(""));
+        assert!(parse_locked_or("", true));
+        assert!(!parse_locked_or("[trainer]\ndont_tempt_me = off\n", true));
         // The written file reads back the same, and its [trainer] lines are no switch.
         let text = config_text(0, &[], |_| String::new());
         assert!(text.contains("[trainer]") && text.contains("dont_tempt_me = off"));

@@ -142,6 +142,12 @@ pub fn create_profile_with_avatar(name: &str, avatar_key: &str, custom_bgra_512:
     Ok(profile)
 }
 
+/// Imports saves and syncs achievements from `source` directly into the currently active profile.
+pub fn import_save_into_active_profile(source: &saves_import::SaveSource) -> Result<saves_import::ImportSummary, String> {
+    let dst_data = save_share::data().ok_or_else(|| "pasta de saves do perfil ainda nao iniciada".to_owned())?;
+    saves_import::import_from_source(source, &dst_data).map_err(|e| format!("falha ao importar saves: {e}"))
+}
+
 pub fn pick_custom_avatar_preview() -> Result<Option<(Vec<u8>, Vec<u8>)>, String> {
     let Some(bytes_512) = profiles::pick_and_decode_custom_avatar()? else {
         return Ok(None);

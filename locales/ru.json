@@ -2392,7 +2392,7 @@
     "look.import_save.external_files": "{0} files · backup + achievements",
     "look.import_save.external_again": "Press again to import from {0} (auto backup + achievements) and restart.",
     "look.import_save.external_done": "Imported save from {0} ({1} file(s), {2} achievement(s)).",
-    "look.import_save.external_none": "No saves found in VODKA, larp-more-better, or ZIP files in Saves.",
+    "look.import_save.external_none": "Сохранения не найдены ни в Clancy, Tequila, VODKA, larp-more-better, ни в ZIP-файлах в Saves.",
     "dialog.yes": "Да",
     "dialog.no": "Нет",
     "dialog.ok": "OK",
@@ -2529,6 +2529,14 @@
     "look.import_save.external_done_live": "Imported save from {0} ({1} files, {2} achievements). Return to the start screen and click Continue.",
     "look.import_save.zip_done_live": "Imported save '{0}' ({1} synced achievements). Return to the start screen and click Continue.",
     "look.start.vram_mode.about": "Закрывает процессы оболочки Windows (explorer.exe, Пуск, Поиск, Виджеты) во время игры для освобождения видеопамяти на картах 8 ГБ. Автоматически восстанавливает explorer.exe при выходе.",
-    "look.start.vram_mode.label": "Режим VRAM"
+    "look.start.vram_mode.label": "Режим VRAM",
+    "look.section.dlss5": "DLSS 5",
+    "look.section.hdr": "HDR",
+    "look.section.world_distance": "Дальность прорисовки и LOD",
+    "look.section.geometry_render": "Геометрия, тесселяция и рендеринг",
+    "look.section.water": "Вода",
+    "look.section.gameplay": "Игровой процесс и Трейнер",
+    "look.show_trainer.label": "Показывать вкладку Трейнера",
+    "look.show_trainer.about": "Показывает или скрывает вкладку Трейнера (читы, спавнер транспорта/оружия и горячие клавиши) в меню AndCity. По умолчанию скрыта; сохраняется в trainer.ini."
   }
 }

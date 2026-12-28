@@ -361,7 +361,7 @@ fn perform_install(
             indeterminate: false,
             phase: "Etapa 3/4 • Importando saves e conquistas selecionados...".to_owned(),
             stats: "96%".to_owned(),
-            detail: "Verificando VODKA / larp-more-better...".to_owned(),
+            detail: "Verificando Clancy / Tequila / VODKA / larp-more-better...".to_owned(),
         });
         let mut extra_roots = vec![job.dest_dir.clone()];
         if let Some(ref gd) = resolved_game {
@@ -662,7 +662,7 @@ fn init_controls(hwnd: HWND) {
     let lbl_chk_startmenu = "Criar atalhos no Menu Iniciar (Jogar + Configurar + Atualizacoes)".to_owned();
     let lbl_chk_saves = "Configurar controles de teclado/mouse TrueKeys padrao".to_owned();
     let lbl_chk_homestead = "Incluir mod Homestead v0.5.2 (casas, garagens, decoracao e pets)".to_owned();
-    let lbl_chk_import_saves = "Importar saves e conquistas de VODKA / larp-more-better (buscando...)".to_owned();
+    let lbl_chk_import_saves = "Importar saves e conquistas de Clancy / Tequila / VODKA / LMB (buscando...)".to_owned();
     let lbl_chk_vcredist = "Verificar / instalar Microsoft Visual C++ 2015-2022 x64 (se faltar)".to_owned();
 
     let mk_chk = |text: &str, y: i32, id: isize| {
@@ -1352,7 +1352,7 @@ unsafe extern "system" fn wnd_proc(
                         ui.opt_import_saves = true;
                     } else {
                         ui.lbl_chk_import_saves =
-                            "Importar saves e conquistas de VODKA / larp-more-better (nenhum encontrado)"
+                            "Importar saves e conquistas de Clancy / Tequila / VODKA / LMB (nenhum encontrado)"
                                 .to_owned();
                         ui.opt_import_saves = false;
                     }

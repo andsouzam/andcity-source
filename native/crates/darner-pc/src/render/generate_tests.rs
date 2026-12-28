@@ -203,3 +203,32 @@ fn a_point_is_where_the_other_camera_sees_it() {
     assert!(View::of(&camera_at([0.0; 3], 0.0), [900.0, 0.2], fov * 1.1, true).is_none());
     assert!(View::of(&camera_at([f32::NAN; 3], 0.0), [900.0, 0.2], fov, true).is_none());
 }
+
+#[test]
+fn history_watch_flags_camera_cuts_and_long_frame_gaps() {
+    let start = Instant::now();
+    let mut watch = HistoryWatch::new();
+    let cam_a = View::of(&camera_at([0.0, 0.0, 0.0], 0.0), [900.0, 0.2], 60f32.to_radians(), true).unwrap();
+    let cam_step = View::of(&camera_at([1.0, 0.0, 0.0], 0.05), [900.0, 0.2], 60f32.to_radians(), true).unwrap();
+    let cam_teleport = View::of(&camera_at([40.0, 0.0, 0.0], 0.0), [900.0, 0.2], 60f32.to_radians(), true).unwrap();
+    let cam_turn = View::of(&camera_at([1.0, 0.0, 0.0], 1.6), [900.0, 0.2], 60f32.to_radians(), true).unwrap();
+    let cam_fov = View::of(
+        &Camera { degrees: 95.0, ..camera_at([1.0, 0.0, 0.0], 0.05) },
+        [900.0, 0.2],
+        95f32.to_radians(),
+        true,
+    )
+    .unwrap();
+
+    // Normal 60 fps sequence keeps history continuous.
+    assert!(!watch.check_with(true, None, &cam_a, start));
+    assert!(!watch.check_with(true, Some(&cam_a), &cam_step, start + ms(16)));
+    assert!(!watch.check_with(true, Some(&cam_step), &cam_step, start + ms(32)));
+    // Teleport, >60 deg turn, sharp FOV jump, or >100 ms & >3x gap break history.
+    assert!(watch.check_with(true, Some(&cam_step), &cam_teleport, start + ms(48)));
+    assert!(watch.check_with(true, Some(&cam_step), &cam_turn, start + ms(64)));
+    assert!(watch.check_with(true, Some(&cam_step), &cam_fov, start + ms(80)));
+    assert!(watch.check_with(true, Some(&cam_step), &cam_step, start + ms(220)));
+    // Disabled switch suppresses breaks cleanly.
+    assert!(!watch.check_with(false, Some(&cam_a), &cam_teleport, start + ms(500)));
+}

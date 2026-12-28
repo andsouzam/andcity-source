@@ -326,6 +326,8 @@ pub(super) enum Item {
     Homestead,
     /// Expands/collapses curated advanced graphics options under Fullscreen Graphics.
     GraphicsAdvanced,
+    /// Shows or hides the Trainer tab (`trainer.ini`'s `dont_tempt_me`) from Game tab / Tools.
+    ShowTrainer,
     /// Darner's MOUSE AND KEYBOARD: `enabled` in `controls.ini`, at once.
     Mnk,
     /// One of Darner's KEY BINDINGS: a control of `mouse::CONTROLS`; Enter,
@@ -573,7 +575,7 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
         // every tab ([`entries`]), not here.
         &[
             ("look.section.mods", &["*homestead"]),
-            ("look.section.menu", &["*benchmark", "*see", "*text", "+menu_layout", "+menu_graphs"]),
+            ("look.section.menu", &["*benchmark", "*see", "*text", "+menu_layout", "+menu_graphs", "*show_trainer"]),
             ("look.section.folders", &["*home_folder", "*cache_folder", "*zip_logs"]),
             ("look.section.shaders", &["+preload_workers"]),
         ],
@@ -621,21 +623,17 @@ const FULLSCREEN_LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
                     "+ultrawide",
                     "+ultrawide_scale",
                     "+display_mode",
-                    "+vsync",
-                    "sync_interval",
-                    "frame_rate",
-                    "reflex",
-                    "frame_warp",
-                    "frame_warp_reach",
-                    "+hdr",
-                    "+hdr_paper_white",
-                    "+hdr_max_nits",
                     "+supersampling",
                     "+stretch",
                     "+pause_bars",
                     "+cutscene_bars",
                 ],
             ),
+            (
+                "look.section.latency",
+                &["+vsync", "sync_interval", "frame_rate", "reflex", "frame_warp", "frame_warp_reach"],
+            ),
+            ("look.section.hdr", &["+hdr", "+hdr_paper_white", "+hdr_max_nits"]),
             ("look.section.image", &["exposure", "gamma", "color_temperature", "hud_placement", "hud_scale"]),
         ],
     ),
@@ -652,6 +650,11 @@ const FULLSCREEN_LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
                     "+dlss_preset",
                     "upscaler_sharpening",
                     "+sharpener",
+                ],
+            ),
+            (
+                "look.section.dlss5",
+                &[
                     "*neural_enabled",
                     "*neural_style",
                     "*neural_passes",
@@ -726,6 +729,7 @@ const FULLSCREEN_LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
         "look.tab.game",
         &[
             ("look.section.language", &["language", "+skip_intro", "+skip_start", "*benchmark", "*auto_detect"]),
+            ("look.section.gameplay", &["*show_trainer"]),
             ("look.section.power", &["+cores"]),
             ("look.section.game_exit", &["*reset_all", "*restart", "*save_quit"]),
         ],
@@ -852,6 +856,18 @@ fn set_pad_binding(s: &mut State, i: usize, to: usize) {
             s.path.display()
         ),
         Err(e) => s.menu.note = Some(crate::panels::f1::base::core::i18n::format("look.padbind.not_saved", &[&e])),
+    }
+}
+
+/// Keeps `tab` pointed at the same named tab after toggling dynamic tabs like Trainer.
+fn keep_tab_by_name(s: &mut State, name: Option<&'static str>, row: usize) {
+    let updated = tabs(s);
+    if let Some(name) = name
+        && let Some(idx) = updated.iter().position(|t| t.name == name)
+    {
+        s.menu.look.tab = idx;
+        s.menu.look.row.resize(updated.len(), 0);
+        s.menu.look.row[idx] = row;
     }
 }
 
@@ -1352,7 +1368,53 @@ const FULLSCREEN_GRAPHICS_ADVANCED: &[(&str, &[&str])] = &[
             "+reflection_estimate",
             "+light_estimate",
             "shadow_soft_shadows",
+            "directional_shadow_quality",
+            "local_shadow_quality",
             "volumetrics_quality",
+            "volumetrics_lighting_quality",
+        ],
+    ),
+    (
+        "look.section.world_distance",
+        &[
+            "object_detail_distance",
+            "grass_lod",
+            "imposter_quality",
+            "small_cull_threshold",
+            "vehicle_lod_bias",
+            "vehicle_hd_count",
+        ],
+    ),
+    (
+        "look.section.geometry_render",
+        &[
+            "tessellation",
+            "tree_tessellation_enabled",
+            "tree_quality",
+            "pom_quality",
+            "deepsurface_quality",
+            "particle_quality",
+            "decal_quality",
+            "damage_models_enabled",
+            "subsurface_scatter_quality",
+            "alpha_transmission",
+            "bvh_quality",
+            "vrs_enabled",
+            "async_compute_enabled",
+            "transfer_queues_enabled",
+        ],
+    ),
+    (
+        "look.section.water",
+        &[
+            "water_quality",
+            "water_simulation_quality",
+            "water_surface_wave_sim_quality",
+            "water_tessellation_quality",
+            "water_lighting_quality",
+            "water_reflection_ssr",
+            "water_reflection_res_x",
+            "water_reflection_res_y",
         ],
     ),
     (
@@ -1364,6 +1426,7 @@ const FULLSCREEN_GRAPHICS_ADVANCED: &[(&str, &[&str])] = &[
             "texture_streaming_quality",
             "+aniso",
             "+mip_bias",
+            "texture_level_bias",
         ],
     ),
 ];
@@ -1732,6 +1795,7 @@ fn label_of(s: &State, item: Item) -> String {
         Item::Bind(i) => t(&format!("look.bind.{}", mouse::CONTROLS[i].key)).to_owned(),
         Item::Text => t("look.text.label").to_owned(),
         Item::GraphicsAdvanced => t("look.graphics_advanced.label").to_owned(),
+        Item::ShowTrainer => t("look.show_trainer.label").to_owned(),
         Item::Neural(k) => neural::label(k),
         Item::Online(r) => online::label(&s.path, r),
         Item::Map(r) => crate::map::label(r),
@@ -1926,6 +1990,7 @@ fn tools_item(key: &str) -> Option<Item> {
         "*neural_style" => Item::Neural("style"),
         "*neural_passes" => Item::Neural("passes"),
         "*graphics_advanced" => Item::GraphicsAdvanced,
+        "*show_trainer" => Item::ShowTrainer,
         // (Else only behind T, Tools, where nobody looks for it and the search does not go.)
         "*benchmark" => Item::Benchmark,
         _ => return None,
@@ -2405,6 +2470,7 @@ fn values_of(s: &State, item: &Item) -> Option<(usize, usize)> {
         Item::Start(i) if !super::extra::fixed(i) && waiting(s, i).is_none() => {
             Some((super::extra::STARTS[i].values.len(), super::picture::current(s, i)))
         }
+        Item::ShowTrainer => Some((2, usize::from(!crate::panels::f1::base::trainer::locked()))),
         Item::See => Some((menu::SEES.len(), menu::SEES.iter().position(|&v| v == menu::see(s)).unwrap_or(0))),
         Item::Console if !menu::console_fixed() => Some((2, usize::from(menu::series_s(s)))),
         Item::KeyboardDriving => Some((2, usize::from(mouse::keyboard_driving_wanted()))),
@@ -2499,8 +2565,16 @@ fn set_to(s: &mut State, item: Item, to: usize) {
         | Item::Close
         | Item::SaveQuit
         | Item::SaveNow
-        | Item::Homestead
-        | Item::GraphicsAdvanced
+        | Item::Homestead => {}
+        Item::ShowTrainer => {
+            let cur_tab_name = tabs(s).get(s.menu.look.tab).map(|t| t.name);
+            let cur_row = s.menu.look.row.get(s.menu.look.tab).copied().unwrap_or(0);
+            if let Some(msg) = super::trainer::set_shown(&s.path, to == 1) {
+                s.menu.note = Some(msg);
+            }
+            keep_tab_by_name(s, cur_tab_name, cur_row);
+        }
+        Item::GraphicsAdvanced
         | Item::Bind(_)
         | Item::TrainerFold(_)
         | Item::TrainerTempt
@@ -3348,6 +3422,16 @@ pub(super) fn act_on(s: &mut State, act: u32) {
                     s.menu.look.graphics_advanced = !s.menu.look.graphics_advanced;
                 }
             }
+            Some(Item::ShowTrainer) => {
+                let now_shown = !crate::panels::f1::base::trainer::locked();
+                let next_shown = if act & RESET != 0 { false } else { !now_shown };
+                let cur_tab_name = tabs.get(tab).map(|t| t.name);
+                let cur_row = s.menu.look.row.get(tab).copied().unwrap_or(0);
+                if let Some(msg) = super::trainer::set_shown(&s.path, next_shown) {
+                    s.menu.note = Some(msg);
+                }
+                keep_tab_by_name(s, cur_tab_name, cur_row);
+            }
             Some(&Item::Neural(k)) => {
                 let r = neural::row(k);
                 let n = r.values.len();
@@ -3903,6 +3987,17 @@ fn view(s: &State) -> View {
                     dim: false,
                     pending: false,
                 },
+                Item::ShowTrainer => {
+                    let shown = !crate::panels::f1::base::trainer::locked();
+                    Line::Row {
+                        label: t("look.show_trainer.label").to_owned(),
+                        value: t(if shown { "menu.choice.on" } else { "menu.choice.off" }).to_owned(),
+                        values: vec![t("menu.choice.off").to_owned(), t("menu.choice.on").to_owned()],
+                        control: Control::Switch(shown),
+                        dim: false,
+                        pending: false,
+                    }
+                }
                 Item::Heap => {
                     let read = super::extra::heap();
                     let pending = super::extra::asked().is_some_and(|a| Some(Some(a)) != read);
@@ -4191,6 +4286,15 @@ fn view(s: &State) -> View {
             t("look.graphics_advanced.label").to_owned(),
             t("look.graphics_advanced.about").to_owned(),
             Vec::new(),
+            Vec::new(),
+        ),
+        Some(Item::ShowTrainer) => (
+            t("look.show_trainer.label").to_owned(),
+            t("look.show_trainer.about").to_owned(),
+            vec![
+                (t("menu.choice.off").to_owned(), crate::panels::f1::base::trainer::locked()),
+                (t("menu.choice.on").to_owned(), !crate::panels::f1::base::trainer::locked()),
+            ],
             Vec::new(),
         ),
         Some(Item::Heap) => {
@@ -5247,6 +5351,7 @@ mod memory_tests {
         assert!(!all_keys.contains(&"*homestead"));
         assert_eq!(tools_item("*import_save"), Some(Item::ImportSave));
         assert_eq!(tools_item("*graphics_advanced"), Some(Item::GraphicsAdvanced));
+        assert_eq!(tools_item("*show_trainer"), Some(Item::ShowTrainer));
         assert!(tab_names.contains(&"look.tab.saves"));
         assert!(tab_names.contains(&"look.tab.game"));
         assert!(!tab_names.contains(&"look.tab.game_saves"));
@@ -5263,6 +5368,9 @@ mod memory_tests {
 
     #[test]
     fn fullscreen_view_surfaces_unified_console_and_ps5_presets_under_graphics() {
+        let _g = crate::panels::TEST_OPEN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev_lang = crate::panels::f1::base::core::i18n::language();
+        crate::panels::f1::base::core::i18n::set_language(Some("en"));
         let mut s = super::super::State {
             file: super::super::file::File::parse(""),
             path: std::path::PathBuf::from("settings.ini"),
@@ -5311,7 +5419,16 @@ mod memory_tests {
             .collect();
         assert!(adv_labels.iter().any(|l| l.contains("Distant RT shadows")));
         assert!(adv_labels.iter().any(|l| l.contains("Lighting quality")));
+        assert!(adv_labels.iter().any(|l| l.contains("Object detail distance")));
+        assert!(adv_labels.iter().any(|l| l.contains("Tessellation")));
+        assert!(adv_labels.iter().any(|l| l.contains("Water simulation quality")));
         assert!(adv_labels.iter().any(|l| l.contains("Texture quality")));
+        let gfx_sections: Vec<&str> = super::tabs(&s)[1].sections.iter().map(|sec| sec.title).collect();
+        assert!(gfx_sections.contains(&"look.section.dlss5"), "DLSS 5 options must sit in their own section");
+        s.menu.look.tab = 0;
+        let disp_sections: Vec<&str> = super::tabs(&s)[0].sections.iter().map(|sec| sec.title).collect();
+        assert!(disp_sections.contains(&"look.section.output") && disp_sections.contains(&"look.section.latency") && disp_sections.contains(&"look.section.image"));
+        s.menu.look.tab = 1;
         let nr_row = rows.iter().find(|(_, vals)| vals.iter().any(|v| v == "15%") && vals.iter().any(|v| v == "100%"));
         let (_, nr_vals) = nr_row.expect("fullscreen graphics tab should offer 15%..100% for neural_rendering_scale");
         assert_eq!(&nr_vals[1..], ["15%", "25%", "35%", "50%", "75%", "100%"]);
@@ -5353,6 +5470,7 @@ mod memory_tests {
             prev_frac = frac;
         }
         assert_eq!(prev_frac, 1.0);
+        crate::panels::f1::base::core::i18n::set_language(Some(prev_lang));
     }
 
     #[test]
@@ -5376,6 +5494,8 @@ mod memory_tests {
     #[test]
     fn fullscreen_trainer_navigates_as_vertical_list() {
         let _guard = super::super::trainer::test_page_lock();
+        let was_locked = crate::panels::f1::base::trainer::locked();
+        crate::trainer::set_locked(false);
         super::super::trainer::set_page(None);
         let mut s = super::super::State {
             file: super::super::file::File::parse(""),
@@ -5421,6 +5541,60 @@ mod memory_tests {
         super::act_on(&mut s, super::BACK);
         assert_eq!(super::super::trainer::page(), None);
         super::super::trainer::set_page(None);
+        crate::trainer::set_locked(was_locked);
+    }
+
+    #[test]
+    fn show_trainer_defaults_locked_and_toggles_from_game_tab() {
+        let _guard = super::super::trainer::test_page_lock();
+        let was_locked = crate::trainer::locked();
+        let dir = std::env::temp_dir().join(format!("andcity-show-trainer-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let settings = dir.join("settings.ini");
+
+        // Missing trainer.ini -> Trainer hidden by default.
+        crate::trainer::rows::load(&settings);
+        assert!(crate::trainer::locked());
+        let mut s = super::super::State {
+            file: super::super::file::File::parse(""),
+            path: settings.clone(),
+            opts: super::super::SETTINGS
+                .iter()
+                .map(|def| super::super::Opt { def, wanted: None, running: None, title: None, env: None, ready: true })
+                .collect(),
+            menu: super::super::menu::Menu::default(),
+            live: true,
+        };
+        s.menu.look.fullscreen = true;
+        let tabs = super::tabs(&s);
+        assert!(!tabs.iter().any(|t| t.name == super::TRAINER));
+        let game_idx = tabs.iter().position(|t| t.name == "look.tab.game").unwrap();
+        s.menu.look.tab = game_idx;
+        let game_rows = super::rows(&tabs[game_idx]);
+        let show_row = game_rows.iter().position(|i| matches!(i, Item::ShowTrainer)).unwrap();
+        s.menu.look.row.resize(tabs.len(), 0);
+        s.menu.look.row[game_idx] = show_row;
+
+        // Toggling ShowTrainer turns Trainer on, keeps focus on Game tab, and persists dont_tempt_me = off.
+        super::act_on(&mut s, super::RIGHT);
+        assert!(!crate::trainer::locked());
+        let tabs_after = super::tabs(&s);
+        assert!(tabs_after.iter().any(|t| t.name == super::TRAINER));
+        assert_eq!(tabs_after[s.menu.look.tab].name, "look.tab.game");
+        let saved_ini = std::fs::read_to_string(dir.join("trainer.ini")).unwrap();
+        assert!(saved_ini.contains("dont_tempt_me = off"));
+
+        // Reloading with that trainer.ini keeps it unlocked, and toggling back off hides & persists on.
+        crate::trainer::rows::load(&settings);
+        assert!(!crate::trainer::locked());
+        super::act_on(&mut s, super::RIGHT);
+        assert!(crate::trainer::locked());
+        let saved_ini = std::fs::read_to_string(dir.join("trainer.ini")).unwrap();
+        assert!(saved_ini.contains("dont_tempt_me = on"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+        crate::trainer::set_locked(was_locked);
     }
 
     #[test]
@@ -5661,6 +5835,10 @@ mod memory_tests {
         let Some(out_dir) = std::env::var_os("ANDCITY_CAPTURE_DOCS_DIR").filter(|v| !v.is_empty()).map(std::path::PathBuf::from) else {
             return;
         };
+        let _g = crate::panels::TEST_OPEN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _pg = super::super::trainer::test_page_lock();
+        let prev_lang = crate::panels::f1::base::core::i18n::language();
+        let was_locked = crate::trainer::locked();
         std::fs::create_dir_all(&out_dir).unwrap();
         crate::panels::f1::base::core::i18n::set_language(Some("pt-BR"));
         let tmp = std::env::temp_dir().join(format!("andcity-docs-cap-{}", std::process::id()));
@@ -5670,6 +5848,7 @@ mod memory_tests {
         std::fs::create_dir_all(&data).unwrap();
         std::fs::create_dir_all(&game).unwrap();
         crate::player::begins(&data, &game);
+        crate::trainer::rows::load(&data.join("settings.ini"));
 
         // 1. First-use onboarding / profile creation screen.
         crate::panels::start_menu::set_docs_capture_mode(true, true);
@@ -5731,5 +5910,7 @@ mod memory_tests {
         write_png(&out_dir.join("modal-reiniciar-preview.png"), mw, mh, &mpix);
 
         let _ = std::fs::remove_dir_all(&tmp);
+        crate::trainer::set_locked(was_locked);
+        crate::panels::f1::base::core::i18n::set_language(Some(prev_lang));
     }
 }

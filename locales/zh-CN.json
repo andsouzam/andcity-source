@@ -2393,7 +2393,7 @@
     "look.import_save.external_files": "{0} files · backup + achievements",
     "look.import_save.external_again": "Press again to import from {0} (auto backup + achievements) and restart.",
     "look.import_save.external_done": "Imported save from {0} ({1} file(s), {2} achievement(s)).",
-    "look.import_save.external_none": "No saves found in VODKA, larp-more-better, or ZIP files in Saves.",
+    "look.import_save.external_none": "在 Clancy、Tequila、VODKA、larp-more-better 或 Saves 的 ZIP 文件中未找到存档。",
     "dialog.yes": "是",
     "dialog.no": "否",
     "dialog.ok": "确定",
@@ -2530,6 +2530,14 @@
     "look.import_save.external_done_live": "Imported save from {0} ({1} files, {2} achievements). Return to the start screen and click Continue.",
     "look.import_save.zip_done_live": "Imported save '{0}' ({1} synced achievements). Return to the start screen and click Continue.",
     "look.start.vram_mode.about": "在游戏期间关闭 Windows 桌面进程（explorer.exe、开始菜单、搜索、小组件）以在 8 GB 显卡上释放显存。退出时自动恢复 explorer.exe。",
-    "look.start.vram_mode.label": "显存模式 (VRAM Mode)"
+    "look.start.vram_mode.label": "显存模式 (VRAM Mode)",
+    "look.section.dlss5": "DLSS 5",
+    "look.section.hdr": "HDR",
+    "look.section.world_distance": "世界视距与细节层次",
+    "look.section.geometry_render": "几何、曲面细分与渲染",
+    "look.section.water": "水面",
+    "look.section.gameplay": "游戏玩法与修改器",
+    "look.show_trainer.label": "显示修改器标签页",
+    "look.show_trainer.about": "在 AndCity 菜单中显示或隐藏修改器（作弊、载具/武器生成与快捷键）标签页。默认隐藏，保存于 trainer.ini。"
   }
 }

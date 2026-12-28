@@ -143,6 +143,16 @@ pub(crate) fn lock(settings: &Path) -> Option<String> {
     save(settings).err()
 }
 
+/// Shows or hides the Trainer tab and persists the setting in `trainer.ini`.
+pub(crate) fn set_shown(settings: &Path, shown: bool) -> Option<String> {
+    if !shown {
+        return lock(settings);
+    }
+    trainer::set_locked(false);
+    set_page(None);
+    save(settings).err()
+}
+
 /// The fold after the sections: the options that have a hotkey.
 pub(crate) const BOUND: usize = Section::ALL.len();
 
@@ -216,7 +226,9 @@ pub(crate) fn load(settings: &Path) {
     if let Ok(text) = darner_core::text::read(&path) {
         let (on, keys) = at_start(&text);
         trainer::apply_config(on, &keys);
-        trainer::set_locked(trainer::parse_locked(&text));
+        trainer::set_locked(trainer::parse_locked_or(&text, true));
+    } else {
+        trainer::set_locked(true);
     }
 }
 

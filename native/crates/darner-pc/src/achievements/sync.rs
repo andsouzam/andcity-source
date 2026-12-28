@@ -461,6 +461,11 @@ pub(super) fn discover_external_files(primary: &Path) -> Vec<PathBuf> {
             "darner-native",
             "AndCity",
             "GTAVI",
+            "clancy",
+            "clancy-larp",
+            "tequila",
+            "tequila-launcher",
+            "app.tequila.launcher",
             "larp",
             "larp-more-better",
             "LarpMoreBetter",
@@ -480,16 +485,19 @@ pub(super) fn discover_external_files(primary: &Path) -> Vec<PathBuf> {
             push_if_file(&mut out, &mut seen, base.join("data").join("7952987A").join("achievements.txt"));
             scan_ach_dir(&mut out, &mut seen, &base.join("data").join("7952987A").join("Achievements"), 1);
             scan_ach_dir(&mut out, &mut seen, &base, 0);
-            if let Ok(text) = fs::read_to_string(base.join("lmb.toml"))
-                && let Some(data_dir) = parse_lmb_toml_data_dir(&text)
-            {
-                let d = PathBuf::from(data_dir);
-                scan_ach_dir(&mut out, &mut seen, &d.join("Achievements"), 1);
-                scan_ach_dir(&mut out, &mut seen, &d.join("7952987A"), 1);
-                scan_ach_dir(&mut out, &mut seen, &d, 0);
+            for toml_name in ["lmb.toml", "clancy.toml"] {
+                if let Ok(text) = fs::read_to_string(base.join(toml_name))
+                    && let Some(data_dir) = parse_lmb_toml_data_dir(&text)
+                {
+                    let d = PathBuf::from(data_dir);
+                    scan_ach_dir(&mut out, &mut seen, &d.join("Achievements"), 1);
+                    scan_ach_dir(&mut out, &mut seen, &d.join("7952987A"), 1);
+                    scan_ach_dir(&mut out, &mut seen, &d, 0);
+                }
             }
         }
         scan_ach_dir(&mut out, &mut seen, &local.join("larp").join("mods"), 1);
+        scan_ach_dir(&mut out, &mut seen, &local.join("clancy").join("mods"), 1);
     }
 
     if let Some(roaming) = std::env::var_os("APPDATA").filter(|v| !v.is_empty()).map(PathBuf::from) {
@@ -498,6 +506,11 @@ pub(super) fn discover_external_files(primary: &Path) -> Vec<PathBuf> {
         push_if_file(&mut out, &mut seen, vodka.join("data").join("7952987A").join("achievements.txt"));
         push_if_file(&mut out, &mut seen, vodka.join("data").join("7952987A").join("progress.txt"));
         scan_ach_dir(&mut out, &mut seen, &vodka.join("Achievements"), 1);
+        for teq in ["app.tequila.launcher", "tequila-launcher", "tequila"] {
+            let dir = roaming.join(teq);
+            push_if_file(&mut out, &mut seen, dir.join("data").join("7952987A").join("achievements.json"));
+            scan_ach_dir(&mut out, &mut seen, &dir.join("data").join("7952987A").join("Achievements"), 1);
+        }
     }
 
     if let Some(home) = std::env::var_os("DARNER_HOME").filter(|v| !v.is_empty()).map(PathBuf::from) {

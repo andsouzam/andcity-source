@@ -23,7 +23,10 @@ pub(crate) mod jobs;
 pub mod map_cursor;
 pub(crate) mod order;
 mod patch_pair;
+mod dead_ends;
+mod near_detail;
 mod phone_exposure;
+mod picture_fixes;
 pub mod rain;
 mod rain_range;
 mod ranges;
@@ -128,6 +131,12 @@ pub unsafe fn install(base: usize) -> Result<(), String> {
     record_guard::install(crate::title::BUILD, base);
     record_room::install(crate::title::BUILD, base);
     instance_list::install(crate::title::BUILD, base);
+    // SAFETY: image at `base` matches `crate::title::BUILD` and title code is not running yet.
+    unsafe {
+        dead_ends::install(crate::title::BUILD, base);
+        picture_fixes::install(crate::title::BUILD, base);
+        near_detail::install(crate::title::BUILD, base);
+    }
     // (These two only if they are asked for: `DARNER_WEATHER_FIX=1`, `DARNER_RAIN_FIX=1` or the setting.)
     weather::install(base);
     rain::install(base, weather::installed());

@@ -1100,6 +1100,7 @@ struct State {
     retained: bool,
     /// The frame before, if it was generated from.
     earlier: Option<(View, Sizes)>,
+    history: generate::HistoryWatch,
     /// The last frame that was tagged.
     had: Had,
     field_refused: Option<[u32; 2]>,
@@ -1128,6 +1129,7 @@ static STATE: Mutex<State> = Mutex::new(State {
     can_wait: false,
     retained: false,
     earlier: None,
+    history: generate::HistoryWatch::new(),
     had: Had { plain: false, field: None, bars: false },
     field_refused: None,
     kept: Vec::new(),
@@ -1274,7 +1276,9 @@ pub(super) fn before_present(shows: &Shows) {
         }
         let (sl, token) = token(shows.frame)?;
         let viewport = abi::ViewportHandle::new(0);
-        let before = earlier.filter(|e| e.1 == sizes).map(|e| e.0);
+        let raw_before = earlier.filter(|e| e.1 == sizes).map(|e| e.0);
+        let history_cut = s.history.check(raw_before.as_ref(), &view, Instant::now());
+        let before = raw_before.filter(|_| !history_cut);
         let constants = constants(&inputs.said, &view, before.as_ref());
         // SAFETY: the frame's number, and a description that lives for the call.
         well(unsafe { (sl.set_constants)(&constants, token, &viewport) }, "slSetConstants")?;

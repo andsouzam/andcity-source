@@ -2389,7 +2389,7 @@
     "look.import_save.external_files": "{0} files · backup + achievements",
     "look.import_save.external_again": "Press again to import from {0} (auto backup + achievements) and restart.",
     "look.import_save.external_done": "Imported save from {0} ({1} file(s), {2} achievement(s)).",
-    "look.import_save.external_none": "No saves found in VODKA, larp-more-better, or ZIP files in Saves.",
+    "look.import_save.external_none": "Nie znaleziono zapisów w Clancy, Tequila, VODKA, larp-more-better ani plików ZIP w Saves.",
     "dialog.yes": "Tak",
     "dialog.no": "Nie",
     "dialog.ok": "OK",
@@ -2526,6 +2526,14 @@
     "look.import_save.external_done_live": "Imported save from {0} ({1} files, {2} achievements). Return to the start screen and click Continue.",
     "look.import_save.zip_done_live": "Imported save '{0}' ({1} synced achievements). Return to the start screen and click Continue.",
     "look.start.vram_mode.about": "Zamyka procesy powłoki Windows (explorer.exe, Start, Wyszukiwanie, Widżety) podczas gry, aby zwolnić pamięć VRAM na kartach 8 GB. Automatycznie przywraca explorer.exe po wyjściu.",
-    "look.start.vram_mode.label": "Tryb VRAM"
+    "look.start.vram_mode.label": "Tryb VRAM",
+    "look.section.dlss5": "DLSS 5",
+    "look.section.hdr": "HDR",
+    "look.section.world_distance": "Zasięg rysowania i LOD",
+    "look.section.geometry_render": "Geometria, teselacja i renderowanie",
+    "look.section.water": "Woda",
+    "look.section.gameplay": "Rozgrywka i Trainer",
+    "look.show_trainer.label": "Pokaż kartę Trainer",
+    "look.show_trainer.about": "Pokazuje lub ukrywa kartę Trainer (kody, spawner pojazdów/broni i skróty) w Menu AndCity. Domyślnie ukryta; zapisywana w trainer.ini."
   }
 }

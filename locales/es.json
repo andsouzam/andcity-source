@@ -2391,7 +2391,7 @@
     "look.import_save.external_files": "{0} files · backup + achievements",
     "look.import_save.external_again": "Press again to import from {0} (auto backup + achievements) and restart.",
     "look.import_save.external_done": "Imported save from {0} ({1} file(s), {2} achievement(s)).",
-    "look.import_save.external_none": "No saves found in VODKA, larp-more-better, or ZIP files in Saves.",
+    "look.import_save.external_none": "No se encontraron partidas en Clancy, Tequila, VODKA, larp-more-better ni archivos ZIP en Saves.",
     "dialog.yes": "Sí",
     "dialog.no": "No",
     "dialog.ok": "OK",
@@ -2528,6 +2528,14 @@
     "look.import_save.external_done_live": "Imported save from {0} ({1} files, {2} achievements). Return to the start screen and click Continue.",
     "look.import_save.zip_done_live": "Imported save '{0}' ({1} synced achievements). Return to the start screen and click Continue.",
     "look.start.vram_mode.about": "Cierra procesos del escritorio de Windows (explorer.exe, Inicio, Búsqueda, Widgets) mientras juegas para liberar VRAM en GPU de 8 GB. Restaura explorer.exe automáticamente al salir.",
-    "look.start.vram_mode.label": "Modo VRAM"
+    "look.start.vram_mode.label": "Modo VRAM",
+    "look.section.dlss5": "DLSS 5",
+    "look.section.hdr": "HDR",
+    "look.section.world_distance": "Distancias de mundo y LOD",
+    "look.section.geometry_render": "Geometría, teselado y renderizado",
+    "look.section.water": "Agua",
+    "look.section.gameplay": "Jugabilidad y Trainer",
+    "look.show_trainer.label": "Mostrar pestaña Trainer",
+    "look.show_trainer.about": "Muestra u oculta la pestaña Trainer (trucos, generación de vehículos/armas y atajos) en el Menú AndCity. Oculta por defecto; se guarda en trainer.ini."
   }
 }

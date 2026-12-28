@@ -13,8 +13,11 @@ Darner is free software under the **GNU General Public License, version 3 or lat
   and builds it under Darner's names. One of the effect switches in `native/crates/darner-game/src/hooks.rs` is of ZiZc3's VI-Patch
   (`github.com/ZiZc3/VI-Patch`), by way of VIda.
 - **Earlier Darner:** the Darner `main` line on git.gtahub.st/TrustNo1/Darner (GPL-3.0-or-later). Its features are ported onto the new base as listed in [CARRY.md](CARRY.md).
-- **Earlier forks named by commit in code comments:**
+  - **Earlier forks named by commit in code comments:**
+  - `clancy-larp` by ka1qux (<https://github.com/ka1qux/clancy-larp>, GPL-3.0-or-later) and fixes by **mandy** (`MandyFR`) and **coroq** (`native`: `frame_pools.rs` lock cleanup, `dead_ends.rs`, `picture_fixes.rs`, `near_detail.rs`, and `DARNER_FG_HISTORY_BREAKS` camera-cut / frame-gap optical-flow resets).
+  - `tequila` by recompdev (<https://github.com/recompdev/tequila>, v0.7.2, GPL-3.0).
   - VIctory by Marvisak and contributors, `github.com/Marvisak/VIctory` (GPL-3.0-or-later), and these forks of it:
+    - VIctory Bogdy
     - VIctory-xmem (lobomfz)
     - victory-8gb (CuteBooty)
     - VIctory-Hydra (ToLIManl)

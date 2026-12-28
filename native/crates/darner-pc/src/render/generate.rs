@@ -393,6 +393,66 @@ impl View {
     }
 }
 
+/// Tracks camera continuity and frame-time gaps between generated frames to reset optical flow
+/// history (`DARNER_FG_HISTORY_BREAKS`) on teleport/cutscene cuts and multi-frame pauses.
+#[derive(Default)]
+pub(super) struct HistoryWatch {
+    usual: Option<Duration>,
+    last: Option<Instant>,
+}
+
+const HISTORY_BREAKS_ENV: &str = "DARNER_FG_HISTORY_BREAKS";
+const HISTORY_GAP_MIN: Duration = Duration::from_millis(100);
+const CAMERA_CUT_DISTANCE_SQ: f64 = 25.0 * 25.0;
+const CAMERA_CUT_ROTATION_TRACE: f64 = 2.0; // cos(60 deg) = 0.5 -> 1 + 2*cos(theta) < 2.0
+const CAMERA_CUT_FOV: f32 = 0.35;
+
+pub(super) fn history_breaks() -> bool {
+    std::env::var(HISTORY_BREAKS_ENV)
+        .ok()
+        .is_none_or(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
+}
+
+fn camera_cut(before: &View, now: &View) -> bool {
+    let delta = [0, 1, 2].map(|i| now.to_world[3][i] - before.to_world[3][i]);
+    let moved_sq = delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2];
+    if moved_sq > CAMERA_CUT_DISTANCE_SQ {
+        return true;
+    }
+    let trace: f64 = (0..3)
+        .map(|r| (0..3).map(|c| now.to_world[r][c] * before.to_world[r][c]).sum::<f64>())
+        .sum();
+    if trace < CAMERA_CUT_ROTATION_TRACE {
+        return true;
+    }
+    (now.fov - before.fov).abs() > CAMERA_CUT_FOV
+}
+
+impl HistoryWatch {
+    pub(super) const fn new() -> Self {
+        Self { usual: None, last: None }
+    }
+
+    pub(super) fn check(&mut self, earlier: Option<&View>, now: &View, at: Instant) -> bool {
+        self.check_with(history_breaks(), earlier, now, at)
+    }
+
+    fn check_with(&mut self, enabled: bool, earlier: Option<&View>, now: &View, at: Instant) -> bool {
+        let gap = self.last.replace(at).map(|prev| at.saturating_duration_since(prev));
+        let long_gap = gap.is_some_and(|g| g > HISTORY_GAP_MIN && self.usual.is_none_or(|u| g > u.saturating_mul(3)));
+        if let Some(g) = gap
+            && !long_gap
+        {
+            let clamped = g.clamp(Duration::from_millis(4), Duration::from_millis(160));
+            self.usual = Some(self.usual.map_or(clamped, |u| (u * 3 + clamped) / 4));
+        }
+        if !enabled {
+            return false;
+        }
+        long_gap || earlier.is_some_and(|prev| camera_cut(prev, now))
+    }
+}
+
 // ---- What a frame gives --------------------------------------------------------------------------------------------------------------------
 
 /// What the engine says to its upscaler of a frame.

@@ -521,6 +521,7 @@ pub fn is_user_state_entry(rel_lower: &str) -> bool {
         || rel_lower.starts_with("home/logs/")
         || rel_lower == "home/data/7952987a/menu_style.ini"
         || rel_lower == "home/data/7952987a/settings.ini"
+        || rel_lower == "home/data/7952987a/trainer.ini"
         || rel_lower == "home/data/7952987a/profiles.txt"
         || rel_lower == "home/data/7952987a/profiles-meta.ini"
         || rel_lower == "home/data/7952987a/active-profile.txt"
@@ -901,8 +902,8 @@ fn push_ach_file(out: &mut Vec<PathBuf>, p: PathBuf) {
     }
 }
 
-fn parse_lmb_toml_data_dir(text: &str) -> Option<String> {
-    let mut in_overrides = false;
+fn parse_toml_data_dir(text: &str) -> Option<String> {
+    let mut in_section = false;
     let mut top_level = true;
     for raw in text.lines() {
         let line = raw.trim().trim_start_matches('\u{feff}');
@@ -912,15 +913,18 @@ fn parse_lmb_toml_data_dir(text: &str) -> Option<String> {
         if let Some(sec) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
             let s = sec.trim().to_ascii_lowercase();
             top_level = false;
-            in_overrides = s == "overrides" || s == "meta";
+            in_section = matches!(s.as_str(), "overrides" | "meta" | "paths" | "clancy" | "data");
             continue;
         }
-        if !(in_overrides || top_level) {
+        if !(in_section || top_level) {
             continue;
         }
         let Some((k, v)) = line.split_once('=') else { continue };
         let kt = k.trim();
-        if !kt.eq_ignore_ascii_case("LARP_DATA_DIR") && !kt.eq_ignore_ascii_case("data_dir") {
+        if !kt.eq_ignore_ascii_case("LARP_DATA_DIR")
+            && !kt.eq_ignore_ascii_case("CLANCY_DATA_DIR")
+            && !kt.eq_ignore_ascii_case("data_dir")
+        {
             continue;
         }
         let v = v.trim();
@@ -938,6 +942,80 @@ fn parse_lmb_toml_data_dir(text: &str) -> Option<String> {
     None
 }
 
+fn has_clancy_marker(dir: &Path) -> bool {
+    dir.join("clancy.toml").is_file()
+        || dir.join("clancy.exe").is_file()
+        || dir.join("Clancy Launcher.exe").is_file()
+        || dir.join("bin").join("clancy.exe").is_file()
+}
+
+fn has_tequila_marker(dir: &Path) -> bool {
+    dir.join("tequila-portable.txt").is_file()
+        || dir.join("tequila.exe").is_file()
+        || dir.join("Tequila.exe").is_file()
+}
+
+fn resolve_rel_path(base: &Path, raw: &str) -> PathBuf {
+    let p = PathBuf::from(raw);
+    if p.is_absolute() { p } else { base.join(p) }
+}
+
+fn probe_clancy_dir(raw: &mut Vec<(&'static str, PathBuf)>, ach_files: &mut Vec<PathBuf>, dir: &Path) {
+    if let Ok(text) = fs::read_to_string(dir.join("clancy.toml"))
+        && let Some(data_dir) = parse_toml_data_dir(&text)
+    {
+        let p = resolve_rel_path(dir, &data_dir);
+        scan_ach_dir(ach_files, &p);
+        push_candidate_root(raw, "Clancy", p);
+    }
+    for ini in [dir.join("launcher.ini"), dir.join("bin").join("launcher.ini")] {
+        if let Ok(text) = fs::read_to_string(ini)
+            && let Some(dir_val) = parse_ini_key(&text, &["data_dir", "dataDir", "save_dir"])
+        {
+            let p = resolve_rel_path(dir, &dir_val);
+            scan_ach_dir(ach_files, &p);
+            push_candidate_root(raw, "Clancy", p);
+        }
+    }
+    scan_ach_dir(ach_files, dir);
+    scan_ach_dir(ach_files, &dir.join("mods"));
+    push_candidate_root(raw, "Clancy", dir.to_path_buf());
+}
+
+fn probe_tequila_dir(raw: &mut Vec<(&'static str, PathBuf)>, ach_files: &mut Vec<PathBuf>, dir: &Path) {
+    for cfg_name in ["launcher-config.json", "config.json"] {
+        if let Ok(text) = fs::read_to_string(dir.join(cfg_name)) {
+            for key in ["dataDirectory", "dataDir", "savePath"] {
+                if let Some(val) = extract_json_string_field(&text, key) {
+                    let p = resolve_rel_path(dir, &val);
+                    scan_ach_dir(ach_files, &p);
+                    if let Some(parent) = p.parent() {
+                        scan_ach_dir(ach_files, parent);
+                    }
+                    push_candidate_root(raw, "Tequila", p);
+                }
+            }
+        }
+    }
+    if dir.join("tequila-portable.txt").is_file() {
+        scan_ach_dir(ach_files, &dir.join("data"));
+        push_candidate_root(raw, "Tequila", dir.join("data"));
+    }
+    let folders_txt = dir.join(TITLE_DATA_ID).join("folders.txt");
+    if let Ok(text) = fs::read_to_string(folders_txt) {
+        for line in text.lines() {
+            let t = line.trim().trim_matches('"');
+            if !t.is_empty() && !t.starts_with('#') {
+                let p = PathBuf::from(t);
+                scan_ach_dir(ach_files, &p);
+                push_candidate_root(raw, "Tequila", p);
+            }
+        }
+    }
+    scan_ach_dir(ach_files, dir);
+    push_candidate_root(raw, "Tequila", dir.to_path_buf());
+}
+
 fn has_lmb_marker(dir: &Path) -> bool {
     dir.join("lmb.toml").is_file()
         || dir.join("larp.exe").is_file()
@@ -951,8 +1029,8 @@ fn probe_lmb_toml(
 ) {
     let toml = dir.join("lmb.toml");
     let Ok(text) = fs::read_to_string(&toml) else { return };
-    if let Some(data_dir) = parse_lmb_toml_data_dir(&text) {
-        let p = PathBuf::from(data_dir);
+    if let Some(data_dir) = parse_toml_data_dir(&text) {
+        let p = resolve_rel_path(dir, &data_dir);
         scan_ach_dir(ach_files, &p);
         if let Some(parent) = p.parent() {
             scan_ach_dir(ach_files, parent);
@@ -1167,8 +1245,22 @@ fn discover_external_report_inner(
 ) -> ExternalImportReport {
     let mut raw: Vec<(&'static str, PathBuf)> = Vec::new();
     let mut ach_files: Vec<PathBuf> = Vec::new();
+    let mut tequila_active = false;
 
     if let Some(roam) = roaming {
+        for sub in ["app.tequila.launcher", "tequila-launcher", "tequila"] {
+            let sub_dir = roam.join(sub);
+            if sub_dir.exists() {
+                tequila_active = true;
+                probe_tequila_dir(&mut raw, &mut ach_files, &sub_dir);
+            }
+        }
+        for sub in ["clancy", "clancy-larp"] {
+            let sub_dir = roam.join(sub);
+            if sub_dir.exists() {
+                probe_clancy_dir(&mut raw, &mut ach_files, &sub_dir);
+            }
+        }
         let vodka_user = roam.join("app.skuza.vodka").join("userdata.json");
         if let Ok(text) = fs::read_to_string(&vodka_user)
             && let Some(dir) = extract_json_string_field(&text, "dataDirectory")
@@ -1194,6 +1286,15 @@ fn discover_external_report_inner(
     }
 
     if let Some(loc) = local {
+        for sub in ["clancy", "clancy-larp"] {
+            probe_clancy_dir(&mut raw, &mut ach_files, &loc.join(sub));
+        }
+        for sub in ["tequila", "app.tequila.launcher", "tequila-launcher"] {
+            probe_tequila_dir(&mut raw, &mut ach_files, &loc.join(sub));
+        }
+        if tequila_active {
+            probe_tequila_dir(&mut raw, &mut ach_files, &loc.join("larp").join("data"));
+        }
         let lmb_ini = loc.join("larp-launcher").join("launcher.ini");
         if let Ok(text) = fs::read_to_string(&lmb_ini)
             && let Some(dir) = parse_ini_key(&text, &["data_dir", "dataDir", "save_dir"])
@@ -1209,8 +1310,13 @@ fn discover_external_report_inner(
             let sub_dir = loc.join(sub);
             probe_lmb_toml(&mut raw, &mut ach_files, &sub_dir);
             scan_ach_dir(&mut ach_files, &sub_dir);
-            push_candidate_root(&mut raw, "larp-more-better", sub_dir.clone());
-            push_candidate_root(&mut raw, "larp-more-better", sub_dir.join("data"));
+            let fallback = if tequila_active && sub == "larp" && !sub_dir.join("lmb.toml").is_file() {
+                "Tequila"
+            } else {
+                "larp-more-better"
+            };
+            push_candidate_root(&mut raw, fallback, sub_dir.clone());
+            push_candidate_root(&mut raw, fallback, sub_dir.join("data"));
         }
         for sub in [
             "victory",
@@ -1226,7 +1332,11 @@ fn discover_external_report_inner(
             for ent in rd.flatten() {
                 let p = ent.path();
                 let nm = ent.file_name().to_string_lossy().to_ascii_lowercase();
-                if nm.contains("larp") || has_lmb_marker(&p) {
+                if nm.contains("clancy") || has_clancy_marker(&p) {
+                    probe_clancy_dir(&mut raw, &mut ach_files, &p);
+                } else if nm.contains("tequila") || has_tequila_marker(&p) {
+                    probe_tequila_dir(&mut raw, &mut ach_files, &p);
+                } else if nm.contains("larp") || has_lmb_marker(&p) {
                     probe_lmb_toml(&mut raw, &mut ach_files, &p);
                     scan_ach_dir(&mut ach_files, &p);
                     push_candidate_root(&mut raw, "larp-more-better", p);
@@ -1269,6 +1379,10 @@ fn discover_external_report_inner(
             if g.is_dir() {
                 scan_roots.push(g);
             }
+            let tu = PathBuf::from(format!("{letter}:\\UserData\\tequila-launcher"));
+            if tu.is_dir() {
+                probe_tequila_dir(&mut raw, &mut ach_files, &tu);
+            }
         }
     }
     for root in scan_roots {
@@ -1279,7 +1393,11 @@ fn discover_external_report_inner(
                 continue;
             }
             let nm = ent.file_name().to_string_lossy().to_ascii_lowercase();
-            if nm.contains("vodka") {
+            if nm.contains("clancy") || has_clancy_marker(&p) {
+                probe_clancy_dir(&mut raw, &mut ach_files, &p);
+            } else if nm.contains("tequila") || has_tequila_marker(&p) {
+                probe_tequila_dir(&mut raw, &mut ach_files, &p);
+            } else if nm.contains("vodka") {
                 scan_ach_dir(&mut ach_files, &p);
                 push_candidate_root(&mut raw, "VODKA", p);
             } else if nm.contains("larp") || has_lmb_marker(&p) {
@@ -1596,6 +1714,7 @@ mod tests {
     fn user_state_entry_guards_all_personal_profiles_configs_and_saves() {
         for protected in [
             "home/data/7952987a/settings.ini",
+            "home/data/7952987a/trainer.ini",
             "home/data/7952987a/menu_style.ini",
             "home/data/7952987a/profiles.txt",
             "home/data/7952987a/profiles-meta.ini",
@@ -1802,6 +1921,69 @@ mod tests {
         assert_eq!(report.total_save_files, 1);
         assert_eq!(report.achievement_entries, 1);
 
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn discovers_and_imports_clancy_and_tequila_saves_and_achievements() {
+        let root = scratch_dir("clancy-tequila");
+        let loc = root.join("Local");
+        let roam = root.join("Roaming");
+        let games = root.join("Games");
+
+        // Clancy with versioned container `0009000000000001\<config>\<container>~<hash>\v1`
+        let clancy_root = games.join("clancy-larp");
+        let clancy_data = root.join("ClancyData");
+        let clancy_slot = clancy_data
+            .join(TITLE_DATA_ID)
+            .join("saves")
+            .join("0009000000000001")
+            .join("cfg1")
+            .join("Player~1234567890abcdef")
+            .join("v1");
+        fs::create_dir_all(&clancy_root).unwrap();
+        fs::create_dir_all(&clancy_slot).unwrap();
+        fs::write(
+            clancy_root.join("clancy.toml"),
+            format!("CLANCY_DATA_DIR = '{}'\n", clancy_data.display()),
+        )
+        .unwrap();
+        fs::write(clancy_slot.join("SARC0000"), b"CLANCY_DATA").unwrap();
+        fs::write(
+            clancy_data.join(TITLE_DATA_ID).join("achievements.json"),
+            r#"{"12":{"percent":100,"unlocked_at":1700001234}}"#,
+        )
+        .unwrap();
+
+        // Tequila launcher-config.json pointing to custom dataDirectory
+        let teq_cfg = roam.join("app.tequila.launcher");
+        let teq_data = root.join("TequilaData");
+        let teq_slot = teq_data
+            .join(TITLE_DATA_ID)
+            .join("saves")
+            .join("0009000000000001")
+            .join(SAVE_SCID_DIR)
+            .join("Player~abcdef0123456789");
+        fs::create_dir_all(&teq_cfg).unwrap();
+        fs::create_dir_all(&teq_slot).unwrap();
+        fs::write(
+            teq_cfg.join("launcher-config.json"),
+            format!("{{\"dataDirectory\":\"{}\"}}", teq_data.display().to_string().replace('\\', "\\\\")),
+        )
+        .unwrap();
+        fs::write(teq_slot.join("SARC0002"), b"TEQUILA_DATA").unwrap();
+
+        let report = discover_external_report_in(Some(&roam), Some(&loc), &[games], None);
+        assert!(report.sources.iter().any(|s| s.source_label == "Clancy"));
+        assert!(report.sources.iter().any(|s| s.source_label == "Tequila"));
+        assert_eq!(report.total_save_files, 2);
+        assert_eq!(report.achievement_entries, 1);
+
+        let home = root.join("Home");
+        fs::create_dir_all(&home).unwrap();
+        let outcome = import_external_report(&report, &home, Some(&loc)).unwrap();
+        assert!(outcome.files_copied >= 1);
+        assert_eq!(outcome.achievements_merged, 1);
         let _ = fs::remove_dir_all(&root);
     }
 }
