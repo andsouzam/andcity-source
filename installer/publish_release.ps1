@@ -20,16 +20,27 @@ if (-not $Title) { $Title = "GTAVI (AndCity) $ReleaseTag" }
 if (-not $Notes) {
     $Notes = @"
 Atualizacao $ReleaseTag do GTAVI (AndCity):
-- **Organizacao dos Menus (`Tela`, `Graficos`, `Avancados` & `Trainer`):**
-  - **Graficos:** recursos do **DLSS 5 Neural Rendering** agrupados em sua propria secao (**DLSS 5**), mantendo `Console / Qualidade`, `Modo VRAM`, `Upscaler`, `Geracao de quadros`, `Ray Tracing` e `Efeitos de tela` bem separados.
-  - **Tela:** opcoes divididas em **Saida**, **Latencia**, **HDR** (visivel quando suportado) e **Imagem**.
-  - **Graficos >> Avancados:** expandido em grupos organizados para **Distancia de objetos e LOD**, **Geometria, tesselacao e renderizacao**, **Agua** (simulacao, ondas, tesselacao, iluminacao e reflexos), alem de **Sombras RT**, **Iluminacao** e **Texturas**.
-  - **Trainer Oculto por Padrao:** a aba **Trainer** agora inicia oculta (`trainer.ini` protegido em atualizacoes) e pode ser ligada/desligada a qualquer momento pela chave **`Mostrar aba Trainer`** em **Menu AndCity > Jogo**.
-- **Importacao de Saves `Clancy` e `Tequila` + Criacao de Perfil:**
-  - Deteccao e importacao automatica de saves e conquistas de **Clancy (`clancy-larp`)** e **Tequila (`recompdev/tequila`)** alem de VODKA, `larp-more-better` e backups ZIP — tanto pelo instalador **`GTAVI-ClickAndPlay-Setup.exe`** quanto dentro do jogo em **Menu AndCity > Saves**.
-  - Adicionada a opcao **`Importar save`** diretamente na tela **Criar seu perfil**, permitindo importar de fontes detectadas ou escolher qualquer pasta no PC logo ao criar o perfil.
-- **Correcoes de Engine & Frame Generation (`clancy-larp` / `mandy` / `coroq` / `tequila`):**
-  - Protecoes contra falhas de esqueletos (`DARNER_BROKEN_HALVES`), sentinelas de busca em tabelas (`DARNER_LIST_SEARCH`) e acessos vazios (`DARNER_END_STOP`), limpeza do pool de quadros (`frame_pools.rs`), correcao de sombra RT no primeiro movimento e transparencia da camera submersa (`DARNER_FIRST_MOVE`, `DARNER_WATER_GLASS`), estabilizacao de frustum em `f64` (`DARNER_STEADY_NEAR_DETAIL`) e reset automatico de historico optico em cortes de camera/pausas para Frame Generation (`DARNER_FG_HISTORY_BREAKS`).
+- **Modal Unificado de Atualizacao (Tema AndCity):**
+  - A deteccao de nova versao, o download com verificacao SHA-256 e progresso em tempo real, eventuais avisos/erros e a tela final de conclusao agora acontecem dentro do mesmo modal estilizado do **GTAVI (AndCity)**, sem caixas de dialogo genericas do Windows.
+- **Correcoes de Fantasmas em Alta Velocidade & Renderizacao (Darner upstream):**
+  - Eliminados rastros e aneis fantasmas em veiculos/rodas em alta velocidade no **Ray Tracing**, **Ray Reconstruction** e sombras no **FSR Frame Generation**.
+  - Correcao do nivel de textura (**LOD / mip bias**) para upscalers (DLSS, FSR e XeSS), recuperando nitidez de vidros e entrada de luz natural nos reflexos.
+  - Adicionada a opcao **`Preservar brilho das luzes` (`NR Keep Lights`)** no **DLSS 5 Neural Rendering**, nitidez preservando cores do sol e bordas coloridas mesmo com vinheta desligada (`render.pack` atualizado).
+- **Novos Recursos & Correcoes (Tequila v0.8.0):**
+  - **Modo RenoDX HDR:** nova opcao em **Tela > HDR (`Desligado / HDR10 / RenoDX HDR`)**, suavizando realces de brilho em direção ao pico do monitor sem estourar cores (requer HDR do Windows).
+  - **Veiculos e NPCs no Ray Tracing mais distantes:** reflexos de carros e pedestres surgem bem mais cedo (~150 m) em pistas molhadas em todas as qualidades de RT.
+  - **Sombras Solares e Noturnas Nitidas (opcional):** nova opcao em **Graficos > Avancados > Iluminacao** para quem quiser ativar o preset de alta definicao de sombras CSM + luzes noturnas.
+  - **Audio Surround 5.1/7.1 Real:** detecta automaticamente caixas de som, HDMI/DisplayPort e multicanal sem forcar estereo de fone (`DARNER_AUDIO_HEADPHONES`).
+  - **Controles, Clima e Cache:** gatilhos DualSense liberados ao dar zoom no mapa, watchdog climatico funcional mesmo apos cheats, protecao de cache para texturas ainda nao carregadas e mouse nativo livre de conflito com TrueKeys.
+- **Estabilidade do Motor, Agua & Suporte VISE (Clancy v3.0.0):**
+  - **5 Guardas Nativos Anti-Crash/Travamento:** protecao contra pool de elementos vazia (`0xC32580`), correcao de mascara de 64 bits em pools de jobs (`SLOT_POOLS`), validacao contra loop infinito no pool de GPU de veiculos, liberacao cooperativa de nucleos ao enfileirar tarefas (`QUEUE_PUT_YIELD`) e espera segura na fila de fases de renderizacao (`PHASE_QUEUE_WAIT`).
+  - **Agua sem Cintilacao:** sincronizacao das ondas e espumas em piscinas, fontes e banheiras (`WATER_DISTURBER_ORDER`).
+  - **Suporte ao Script Host VISE (`mods\vise`):** inicializacao nativa automatica para plugins e scripts Luau do VISE 1.2.0+, alem de limite inteligente do cache DirectStorage em discos menores (maximo de 20 GB ou 1/4 do espaco livre) e novas resolucoes `1600x900` / `3840x1080`.
+- **Estabilidade, Desempenho & TrueKeys:**
+  - Mensagens no celular com zero queda de FPS em **TrueKeys**, tecla dedicada **`U`** para porta-malas e reparo inteligente contra amassados nas opcoes de veiculo.
+  - Mais espaco de objetos/descritores (`60.000` entradas), reutilizacao mais rapida de recursos e compilacao imediata de PSOs.
+- **Aviso de GPU:**
+  - Este projeto tem foco exclusivo em **PLACAS DE VIDEO NVIDIA**; nao oferecemos melhorias dedicadas nem garantias de funcionamento em GPUs AMD.
 "@
 }
 

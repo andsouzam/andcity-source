@@ -107,7 +107,7 @@ pub enum Target {
     /// How the presentation window is shown (`darner_gpu::ask_display_mode`):
     /// 0 windowed, 1 borderless fullscreen (default; Alt+Enter toggles).
     DisplayMode,
-    /// HDR10 output (`darner_gpu::hdr::ask_hdr`): 0 off (SDR), 1 on (HDR10).
+    /// HDR output (`darner_pc::render::hdr::Mode`): 0 off (SDR), 1 HDR10, 2 RenoDX HDR.
     Hdr,
     /// Composite draw distance scale (`object_detail_distance`, `grass_lod`, and inverse
     /// `small_cull_threshold` for `< 100%`) applied dynamically to un-overridden fields.
@@ -353,6 +353,8 @@ impl Light {
 /// [`Target::MipBias`]: by how much smaller than the output the scene is drawn for the upscaler, less one level; and without that level.
 pub const MIP_AUTO: f64 = 100.0;
 pub const MIP_AUTO_SOFT: f64 = 101.0;
+/// The same: nothing, not even what the engine itself adds for its upscaler ("off" leaves that as it is).
+pub const MIP_NONE: f64 = 102.0;
 
 /// A size as one number, a [`Choice`]'s value for [`Target::OutputSize`]:
 /// width x 65536 + height. Both sides are below 65536, so the number is
@@ -572,6 +574,7 @@ const MIP_BIASES: &[Choice] = &[
     c("off", 0.0),
     c("auto", MIP_AUTO),
     c("auto-soft", MIP_AUTO_SOFT),
+    c("0", MIP_NONE),
     c("-3", -3.0),
     c("-2.75", -2.75),
     c("-2.5", -2.5),
@@ -710,6 +713,7 @@ pub const SETTINGS: &[Setting] = &[
             c("3840x2400", size(3840, 2400)),
             c("3840x2160", size(3840, 2160)),
             c("3840x1600", size(3840, 1600)),
+            c("3840x1080", size(3840, 1080)),
             c("3440x1440", size(3440, 1440)),
             c("2560x1600", size(2560, 1600)),
             c("2560x1440", size(2560, 1440)),
@@ -718,6 +722,7 @@ pub const SETTINGS: &[Setting] = &[
             c("1920x1080", size(1920, 1080)),
             c("1680x1050", size(1680, 1050)),
             c("1664x936", size(1664, 936)),
+            c("1600x900", size(1600, 900)),
             c("1280x800", size(1280, 800)),
             c("1280x720", size(1280, 720)),
         ],
@@ -737,10 +742,10 @@ pub const SETTINGS: &[Setting] = &[
     Setting {
         key: "hdr",
         page: Page::Picture,
-        label: "HDR10",
-        about: "HDR10 output (BT.2020 PQ). Requires Windows HDR turned on for your display; falls back cleanly to SDR otherwise.",
+        label: "HDR",
+        about: "High dynamic range output (BT.2020 PQ). HDR10 keeps the game's tone curve; RenoDX rolls highlights toward your screen's peak luminance while preserving hue. Requires Windows HDR turned on.",
         target: Target::Hdr,
-        choices: &[c("off", 0.0), c("on", 1.0)],
+        choices: &[c("off", 0.0), c("hdr10", 1.0), c("renodx", 2.0)],
         when: When::Start("the title queries HDR capability once at startup"),
         env: Some("DARNER_HDR"),
     },
@@ -1757,7 +1762,7 @@ mod tests {
             assert_eq!(output_choice(&c.text.to_uppercase()), Some((w, h)));
             // Only offer unlisted sizes covered by the hosted patches.
             if !title_lists(w, h) {
-                assert!(w * 10 == h * 16 || [(2560, 1080), (3440, 1440), (3840, 1600), (5120, 1440), (5120, 2160)].contains(&(w, h)), "{w}x{h}");
+                assert!(w * 10 == h * 16 || [(1600, 900), (2560, 1080), (3440, 1440), (3840, 1080), (3840, 1600), (5120, 1440), (5120, 2160)].contains(&(w, h)), "{w}x{h}");
                 assert!((640..=7680).contains(&w) && (360..=4320).contains(&h));
             }
         }

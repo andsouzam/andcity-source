@@ -196,11 +196,7 @@ fn main() {
     }
 
     if let Some(tag) = updated_to {
-        win::msg_info(
-            0,
-            TITLE,
-            &format!("Atualizacao concluida!\n\nO GTAVI foi atualizado para a versao {tag} e sera iniciado agora."),
-        );
+        andcity_nativo_pkg::update_ui::show_updated_modal(&tag);
     } else if !no_update && !force_config {
         if let Some(new_tag) = updater::maybe_update_interactive(&install_dir, TITLE, check_update) {
             if let Err(e) = updater::relaunch_updated(&install_dir, &new_tag) {

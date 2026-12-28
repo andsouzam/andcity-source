@@ -262,8 +262,11 @@ fn rays_hit_what_was_described() {
 
     // Instances the card's builder must not see (it may never come back from them): of a structure that was given back, of memory nothing was
     // built in, of an address that is not ours or in the middle of ours, and one that lies nowhere. The good one behind them is hit.
+    // (`s.top` above may have reused `a_at` after 8 frames, so give `b_at` back only after reserving `unbuilt`.)
     let unbuilt = s.d.r.rays.take(0x1000).unwrap();
-    s.top(&[(0.0, 1, a_at), (0.0, 2, unbuilt), (0.0, 3, HIGH), (0.0, 4, small + 8), (f32::NAN, 5, small), (2.0, 6, small)]);
+    assert!(s.d.r.rays.given_back(b_at, ""));
+    (0..8).for_each(|_| s.d.r.frame());
+    s.top(&[(0.0, 1, b_at), (0.0, 2, unbuilt), (0.0, 3, HIGH), (0.0, 4, small + 8), (f32::NAN, 5, small), (2.0, 6, small)]);
     let got = s.hits();
     assert_eq!((got[0], got[1]), (MISS, hit(60000, 2.0, 3, 0.0)));
     s.d.rec.segment();

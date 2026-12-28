@@ -1820,6 +1820,54 @@ const PED_DENSITY: [N; 3] = [N::SetPedDensityMultiplierThisFrame, N::SetAmbientP
 const TRAFFIC_DENSITY: [N; 3] = [N::SetVehicleDensityMultiplierThisFrame, N::SetRandomVehicleDensityMultiplierThisFrame, N::SetVehicleDensityMultiplierOnRoadsThisFrame];
 const DIRT: [N; 4] = [N::SetVehicleDirtLevel, N::SetVehicleMudLevel, N::SetInteriorDirtLevel, N::SetVehicleWetLevel];
 
+/// Auto-repair: what is known of the vehicle. It was repaired every two seconds before, needed or not, and each time what the driver holds jumped
+/// away for a picture or two.
+static MENDING: std::sync::Mutex<Option<Mending>> = std::sync::Mutex::new(None);
+
+struct Mending {
+    vehicle: [u64; 2],
+    /// Its velocity, and when it was asked.
+    before: Option<([f32; 3], Instant)>,
+    /// Its health and its engine's, the most since the last repair.
+    whole: [f32; 2],
+    /// To be repaired then.
+    at: Option<Instant>,
+    last: Option<Instant>,
+}
+
+impl Mending {
+    /// A change of velocity no brake and no bend makes, in m/s^2: a knock.
+    const KNOCK: f32 = 30.0;
+    /// So long after it the vehicle is repaired: a crash is more than one knock.
+    const AFTER: Duration = Duration::from_millis(400);
+
+    /// One just got into, or the switch just turned on: repaired once.
+    fn new(vehicle: [u64; 2], now: Instant) -> Self {
+        Self { vehicle, before: None, whole: [0.0; 2], at: Some(now), last: None }
+    }
+
+    /// Whether to repair it now.
+    fn due(&mut self, velocity: [f32; 3], health: [f32; 2], now: Instant) -> bool {
+        let knocked = self.before.is_some_and(|(before, then)| {
+            let change = (0..3).map(|i| (velocity[i] - before[i]).powi(2)).sum::<f32>().sqrt();
+            // (Several updates can share a frame: one of them has all its change.)
+            change > Self::KNOCK * now.duration_since(then).as_secs_f32().clamp(0.05, 0.25)
+        });
+        self.before = Some((velocity, now));
+        let hurt = (0..2).any(|i| health[i] < self.whole[i] - 0.5);
+        self.whole = [0, 1].map(|i| self.whole[i].max(health[i]));
+        if (knocked || hurt) && self.at.is_none() {
+            self.at = Some(now + Self::AFTER);
+        }
+        if self.at.is_none_or(|at| now < at) || self.last.is_some_and(|last| now.duration_since(last) < STICKY) {
+            return false;
+        }
+        // (What it has after the repair counts as whole, however much that is.)
+        (self.at, self.last, self.whole) = (None, Some(now), [f32::MIN; 2]);
+        true
+    }
+}
+
 /// A switch, on: `first` when it was just turned on, `slow` every [`STICKY`].
 fn apply(key: &str, c: &Ctx, first: bool, slow: bool, on: u128) {
     let sticky = first || slow;
@@ -1863,8 +1911,23 @@ fn apply(key: &str, c: &Ctx, first: bool, slow: bool, on: u128) {
                 ent(N::SetVehicleTyresCanBurst, v, &[0]);
             }
         }
-        "auto_repair" if slow => {
-            if let Some(v) = c.veh {
+        "auto_repair" => {
+            let mut mending = MENDING.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(v) = c.veh else {
+                *mending = None;
+                return;
+            };
+            let velocity = ent(N::GetEntitySpeedVector, v, &[0]).map_or([0.0; 3], |r| to_v3(&r));
+            let health = [
+                ent(N::GetEntityHealth, v, &[]).map_or(0.0, |r| r[0] as u32 as i32 as f32),
+                ent(N::GetVehicleEngineHealth, v, &[]).map_or(0.0, |r| f32::from_bits(r[0] as u32)),
+            ];
+            let now = Instant::now();
+            let of_it = match mending.as_mut() {
+                Some(m) if m.vehicle == v && !first => m,
+                _ => mending.insert(Mending::new(v, now)),
+            };
+            if of_it.due(velocity, health, now) {
                 ent(N::SetVehicleFixed, v, &[]);
             }
         }
@@ -2571,9 +2634,11 @@ enum N {
     SetVehicleIsStolen,
     SetVehicleHasBeenOwnedByPlayer,
     SetVehicleInfluencesWantedLevel,
+    GetEntitySpeedVector,
+    GetVehicleEngineHealth,
 }
 
-const COUNT: usize = 164;
+const COUNT: usize = 166;
 
 /// Each [`N`]'s RVA in b99f876b and the hash its guard names, in [`N`]'s order.
 const TABLE: [Native; COUNT] = [
@@ -2741,6 +2806,8 @@ const TABLE: [Native; COUNT] = [
     Native { rva: 0x4a93af0, hash: 0x200da36593cd037e }, // SetVehicleIsStolen
     Native { rva: 0x4a935a0, hash: 0x12c6863a44a5c057 }, // SetVehicleHasBeenOwnedByPlayer
     Native { rva: 0x4a93970, hash: 0x02afe25d3e7bd0bf }, // SetVehicleInfluencesWantedLevel
+    Native { rva: 0x3c0a880, hash: 0x95be623a0d24f67e }, // GetEntitySpeedVector
+    Native { rva: 0x4a865d0, hash: 0xbc4ddf7e6f240053 }, // GetVehicleEngineHealth
 ];
 
 
@@ -3069,9 +3136,36 @@ mod tests {
     }
 
     #[test]
+    fn a_vehicle_is_repaired_after_a_knock_and_not_for_nothing() {
+        let begun = Instant::now();
+        let at = |ms: u64| begun + Duration::from_millis(ms);
+        let mut m = Mending::new([1, 2], begun);
+        assert!(m.due([20.0, 0.0, 0.0], [1000.0, 1000.0], at(0)), "once at first");
+        // A minute's drive, braking hard and in bends, 30 frames a second with two updates each: nothing.
+        for i in 1..3600u64 {
+            let t = (i / 2) as f32 / 30.0;
+            let v = [20.0 * (0.6 * t).cos(), 20.0 * (0.6 * t).sin(), 0.0];
+            assert!(!m.due(v, [1000.0, 1000.0], at(i * 16)), "{i}");
+        }
+        // Into a wall.
+        let end = 3600 * 16;
+        assert!(!m.due([0.0; 3], [1000.0, 1000.0], at(end)));
+        assert!(!m.due([0.0; 3], [1000.0, 1000.0], at(end + 300)));
+        assert!(m.due([0.0; 3], [1000.0, 1000.0], at(end + 400)));
+        assert!(!m.due([0.0; 3], [1000.0, 1000.0], at(end + 5000)));
+        // Shot at: its health falls, and is as it was after the repair; not twice within two seconds.
+        assert!(!m.due([0.0; 3], [1000.0, 940.0], at(end + 6000)));
+        assert!(m.due([0.0; 3], [1000.0, 930.0], at(end + 6400)));
+        assert!(!m.due([0.0; 3], [1000.0, 1000.0], at(end + 6416)));
+        assert!(!m.due([0.0; 3], [990.0, 1000.0], at(end + 6500)));
+        assert!(!m.due([0.0; 3], [990.0, 1000.0], at(end + 8000)));
+        assert!(m.due([0.0; 3], [990.0, 1000.0], at(end + 8400)));
+    }
+
+    #[test]
     fn script_functions_are_distinct_and_match_the_impulse_ones() {
         assert_eq!(TABLE.len(), COUNT);
-        assert_eq!(N::SetVehicleInfluencesWantedLevel as usize, COUNT - 1);
+        assert_eq!(N::GetVehicleEngineHealth as usize, COUNT - 1);
         for (i, a) in TABLE.iter().enumerate() {
             for b in &TABLE[i + 1..] {
                 assert_ne!(a.rva, b.rva);

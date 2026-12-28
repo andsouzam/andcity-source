@@ -181,7 +181,7 @@ fn a_model_that_changes_nothing_leaves_the_picture() {
         // SAFETY: an open list; all live until it has run.
         gpu.run(|l| unsafe {
             encode(&bridge, l, (&picture, seen), &shown, key, white);
-            resolve(&bridge, l, (&picture, seen), [&shown, &shown], &out, key, white, colour);
+            resolve(&bridge, l, (&picture, seen), [&shown, &shown], &out, key, white, colour, 0.95);
         });
         let (before, after) = (read(&gpu, &picture, SIZE), read(&gpu, &out, SIZE));
         assert!(apart(&before, &after, bits) <= 1, "format {format}, {work:?}, {colour} of the colour: {} apart", apart(&before, &after, bits));
@@ -202,7 +202,7 @@ fn the_model_s_change_is_laid_on_the_picture() {
     // SAFETY: as above.
     gpu.run(|l| unsafe {
         encode(&bridge, l, (&picture, PROXY), &shown, key, None);
-        resolve(&bridge, l, (&picture, PROXY), [&shown, &given], &out, key, None, 1.0);
+        resolve(&bridge, l, (&picture, PROXY), [&shown, &given], &out, key, None, 1.0, 0.0);
     });
     let want = vec![0xff40_4040; (SIZE[0] * SIZE[1]) as usize];
     assert!(apart(&read(&gpu, &out, SIZE), &want, 8) <= 1);
@@ -222,7 +222,7 @@ fn the_picture_keeps_its_colours_if_they_are_to_stay() {
         // SAFETY: as above.
         gpu.run(|l| unsafe {
             encode(&bridge, l, (&picture, PROXY), &shown, key(SIZE, 28, false), None);
-            resolve(&bridge, l, (&picture, PROXY), [&shown, &given], &out, key(SIZE, 28, false), None, colour);
+            resolve(&bridge, l, (&picture, PROXY), [&shown, &given], &out, key(SIZE, 28, false), None, colour, 0.0);
         });
         read(&gpu, &out, SIZE)[0]
     };
@@ -440,4 +440,28 @@ impl Shown {
         // SAFETY: a plain wait.
         unsafe { self.fence.SetEventOnCompletion(self.n, Default::default()) }.expect("a wait");
     }
+}
+
+/// A light the model turned grey gets its brightness and its colours back; what is darker stays as the model made it, and so does what it made brighter.
+#[test]
+fn a_light_keeps_its_brightness_where_that_is_asked_for() {
+    let Some(gpu) = Gpu::get() else { return };
+    let bridge = Bridge::new(&gpu.device).expect("our passes");
+    let texel = |r: u32, g: u32, b: u32| r | g << 8 | b << 16 | 0xff00_0000;
+    let laid = |was: u32, model: u32, lights: f32| {
+        let [picture, shown, given] = [was, was, model].map(|t| filled(&gpu, SIZE, PROXY, move |_, _| t));
+        let out = written(&gpu.device, SIZE, PROXY).unwrap();
+        // SAFETY: an open list; all live until it has run.
+        gpu.run(|l| unsafe { resolve(&bridge, l, (&picture, PROXY), [&shown, &given], &out, key(SIZE, 28, false), None, 1.0, lights) });
+        read(&gpu, &out, SIZE)[0]
+    };
+    let (lamp, grey) = (texel(255, 230, 160), texel(160, 160, 150));
+    assert!(apart(&[laid(lamp, grey, 0.0)], &[grey], 8) <= 1, "it is not asked for");
+    // (95 % of the light is 97.7 % of the coded value and more.)
+    assert!(apart(&[laid(lamp, grey, 0.95)], &[lamp], 8) <= 7, "{:x}", laid(lamp, grey, 0.95));
+    let (wall, darker) = (texel(120, 110, 100), texel(80, 75, 70));
+    assert!(apart(&[laid(wall, darker, 0.95)], &[darker], 8) <= 1, "what is no light stays the model's");
+    let (dim, brighter) = (texel(200, 200, 200), texel(240, 235, 230));
+    assert!(apart(&[laid(dim, brighter, 0.95)], &[brighter], 8) <= 1, "what it made brighter stays");
+    assert_eq!(gpu.complaints(), Vec::<String>::new());
 }

@@ -120,7 +120,11 @@ fn held<T>(lock: &'static Mutex<T>) -> std::sync::MutexGuard<'static, T> {
 }
 
 fn taken() -> Choice {
-    *held(&TAKEN).get_or_insert_with(asked)
+    *held(&TAKEN).get_or_insert_with(|| {
+        let first = asked();
+        super::rr::made_by(first.who == Who::Dlss);
+        first
+    })
 }
 
 /// How much of the output's width and height the engine draws for its own upscaler, as the bits of a number.
@@ -248,6 +252,7 @@ extern "system" fn size(fsr: usize, width: *mut i32, height: *mut i32, of_width:
 extern "system" fn resetting() {
     let wish = asked();
     let was = held(&TAKEN).replace(wish);
+    super::rr::made_by(wish.who == Who::Dlss);
     if was != Some(wish) {
         tracing::info!("upscaler: from now on {wish}");
     }
@@ -278,7 +283,7 @@ pub unsafe fn install(base: usize, hooks: &'static Hooks, kept: bool) -> Result<
         unsafe { darner_loader::detour(base + f.rva, f.entry, f.rip_relative, ours, original) }.map_err(|e| format!("the engine: {what} at +{:#x}: {e}", f.rva))?;
     }
     tracing::info!("upscaler: {}", asked());
-    if asked().who == Who::Dlss && super::rr::on() && super::light::rays_wanted() {
+    if asked().who == Who::Dlss && super::rr::on() && super::light::rays() {
         // SAFETY: by contract.
         unsafe { super::rr::filters_off(base) };
     }

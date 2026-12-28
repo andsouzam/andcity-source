@@ -377,7 +377,7 @@ pub(super) fn triggers() -> Triggers {
     if left == super::ps5_trigger::Intensity::OFF && right == super::ps5_trigger::Intensity::OFF && stiffness == 0 {
         return Triggers::default();
     }
-    let raw = lock_triggers(&HOOKED);
+    let raw = off_the_map(lock_triggers(&HOOKED), crate::mouselook::map_active());
     let scaled = Triggers {
         left: super::ps5_trigger::scale_encoded(raw.left, left),
         right: super::ps5_trigger::scale_encoded(raw.right, right),
@@ -386,6 +386,13 @@ pub(super) fn triggers() -> Triggers {
         return scaled;
     }
     with_stiffness(raw, scaled, stiffness)
+}
+
+/// No trigger effect while the title's map is open: the triggers zoom it, and the
+/// title leaves the last gun's or pedal's effect on them. The effect is kept, so
+/// it is back when the map closes.
+fn off_the_map(effects: Triggers, map_open: bool) -> Triggers {
+    if map_open { Triggers::default() } else { effects }
 }
 
 /// Whether the touchpads of a Steam Controller play what the triggers of a DualSense would.
@@ -2922,6 +2929,16 @@ mod host {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_open_map_releases_the_last_trigger_effect_and_gives_it_back() {
+        use super::{Triggers, effect_off, off_the_map, resolve_trigger_transition, zone_effect};
+        let gun = Triggers { left: [0; 11], right: zone_effect(0x26, 5, 40) };
+        let on_map = off_the_map(gun, true);
+        assert_eq!(on_map, Triggers::default());
+        assert_eq!(resolve_trigger_transition(gun, on_map).right, effect_off());
+        assert_eq!(off_the_map(gun, false), gun);
+    }
+
     #[test]
     fn a_touchpad_plays_a_triggers_vibration_where_that_is() {
         use super::super::ps5_trigger::{Trigger, encode};

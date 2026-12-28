@@ -91,10 +91,23 @@ fn state() -> MutexGuard<'static, Option<State>> {
 
 // ---- The file and the environment ---------------------------------------------------------------------------------------------------------
 
+/// The value of `hdr` that a word means, in `settings.ini` and in `DARNER_HDR` alike.
+fn hdr_mode(text: &str) -> Option<f64> {
+    match text.trim().to_ascii_lowercase().as_str() {
+        "0" | "off" | "false" | "no" => Some(0.0),
+        "1" | "on" | "true" | "yes" | "hdr10" => Some(1.0),
+        "2" | "renodx" | "reno" => Some(2.0),
+        _ => None,
+    }
+}
+
 /// The choice of `of` with this text, or with this number; `Some(None)`: `default`; none: it has no such choice.
 fn choice(of: &Setting, text: &str) -> Option<Option<usize>> {
     if text.eq_ignore_ascii_case("default") {
         return Some(None);
+    }
+    if of.target == Target::Hdr {
+        return hdr_mode(text).map(|n| Some(n as usize));
     }
     let by_text = of.choices.iter().position(|c| c.text.eq_ignore_ascii_case(text));
     let by_number = || text.parse::<f64>().ok().and_then(|n| of.choices.iter().position(|c| (c.value - n).abs() < 1e-4));
@@ -150,6 +163,7 @@ fn meant(of: &Setting, text: &str) -> Option<f64> {
             "borderless" | "borderless-fullscreen" | "borderless_fullscreen" | "fullscreen" | "exclusive" | "1" => Some(1.0),
             _ => None,
         },
+        Target::Hdr => hdr_mode(text),
         _ => match (choice(of, text).flatten(), word.as_str()) {
             (Some(i), _) => Some(of.choices[i].value),
             (None, "off" | "false" | "no") => Some(0.0),
@@ -406,7 +420,7 @@ fn tell(o: &Opt) {
         Target::CrowdDensity => engine::crowds::set_people(value.map(|v| v as f32)),
         Target::TrafficDensity => engine::crowds::set_cars(value.map(|v| v as f32)),
         Target::CarDetailDistance => engine::car_detail::set(value.map(|v| v as f32)),
-        Target::Hdr => crate::render::hdr::set(value == Some(1.0)),
+        Target::Hdr => crate::render::hdr::set(crate::render::hdr::Mode::of(value)),
         Target::Reflex => crate::render::reflex::set(value),
         Target::FrameWarp => crate::render::warp::ask(value == Some(1.0)),
         Target::FrameWarpReach => crate::render::warp::ask_reach(value),
@@ -1203,7 +1217,12 @@ mod tests {
             ("display_mode", "fullscreen", Some(1.0)),
             ("resolution", "2560x1440", Some(size(2560, 1440))),
             ("resolution", "2560x1441", None),
+            ("hdr", "off", Some(0.0)),
             ("hdr", "true", Some(1.0)),
+            ("hdr", "hdr10", Some(1.0)),
+            ("hdr", "RenoDX", Some(2.0)),
+            ("hdr", "2", Some(2.0)),
+            ("hdr", "3", None),
             ("upscaler", "off", Some(0.0)),
             ("first_person", "1", Some(1.0)),
             ("exposure", "-0.3", Some(-0.3)),

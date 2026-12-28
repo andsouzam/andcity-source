@@ -85,6 +85,8 @@ pub(crate) struct Options {
     pub(crate) tone: f32,
     /// How much of its change in colour counts. (The library has no such say: our own pass does it.)
     pub(crate) color: f32,
+    /// Whether bright lights keep at least [`LIGHT_KEPT`] of their own brightness.
+    pub(crate) lights: bool,
     pub(crate) structure: f32,
     pub(crate) skin: f32,
     pub(crate) mask: bool,
@@ -95,7 +97,7 @@ pub(crate) struct Options {
 
 pub(crate) const MOST_PASSES: u32 = 10;
 
-pub(crate) const DEFAULTS: Options = Options { preset: 0, style: 1, intensity: 1.0, tone: 1.0, color: 1.0, structure: 1.0, skin: -1.0, mask: false, ui: false, passes: 1 };
+pub(crate) const DEFAULTS: Options = Options { preset: 0, style: 1, intensity: 1.0, tone: 1.0, color: 1.0, lights: false, structure: 1.0, skin: -1.0, mask: false, ui: false, passes: 1 };
 static OPTIONS: Mutex<Options> = Mutex::new(DEFAULTS);
 
 /// They count from the next frame on. (With another preset or number of passes the model is made anew.)
@@ -222,7 +224,10 @@ struct Constants {
     white: f32,
     most: f32,
     colour: f32,
+    lights: f32,
 }
+/// So much of a light's own brightness stays at least, where that is asked for.
+const LIGHT_KEPT: f32 = 0.95;
 const WORDS: u32 = (size_of::<Constants>() / 4) as u32;
 
 /// Three views a pass reads through and one it writes through.
@@ -577,7 +582,7 @@ struct Key {
     format: u32,
     hdr: bool,
     passes: u32,
-    /// Our own pass lays its answer on the picture, for the colours' sake.
+    /// Our own pass lays its answer on the picture, for the sake of the colours or the lights.
     laid: bool,
 }
 
@@ -828,7 +833,7 @@ pub(super) unsafe fn over(
     // SAFETY: a plain question about a live texture.
     let desc = unsafe { picture.GetDesc() };
     let size = [desc.Width as u32, desc.Height];
-    let Options { passes, color, .. } = *held(&OPTIONS);
+    let Options { passes, color, lights, .. } = *held(&OPTIONS);
     let key = Key {
         epoch: EPOCH.load(Relaxed),
         size,
@@ -836,7 +841,7 @@ pub(super) unsafe fn over(
         format: desc.Format.0 as u32,
         hdr: white.is_some(),
         passes: passes.clamp(1, MOST_PASSES),
-        laid: color < 1.0,
+        laid: color < 1.0 || lights,
     };
     if s.refused == Some(key) {
         s.count(Frame::Failed, key.hdr, color);
@@ -920,8 +925,8 @@ impl Made {
         unsafe {
             encode(bridge, list, (picture, seen), shown, self.key, white);
             passes(&self.features, list, shown, [given, self.aside.as_ref().unwrap_or(given)], work, inputs, reset)?;
-            let color = held(&OPTIONS).color;
-            resolve(bridge, list, (picture, seen), [shown, given], &self.out, self.key, white, color);
+            let Options { color, lights, .. } = *held(&OPTIONS);
+            resolve(bridge, list, (picture, seen), [shown, given], &self.out, self.key, white, color, if lights { LIGHT_KEPT } else { 0.0 });
         }
         Ok(())
     }
@@ -953,7 +958,7 @@ unsafe fn passes(features: &[Feature], list: &ID3D12GraphicsCommandList7, pictur
     Ok(())
 }
 
-fn constants(key: Key, white: Option<f32>, resolve: bool, colour: f32) -> Constants {
+fn constants(key: Key, white: Option<f32>, resolve: bool, colour: f32, lights: f32) -> Constants {
     Constants {
         resolve: resolve.into(),
         hdr: key.hdr.into(),
@@ -964,6 +969,7 @@ fn constants(key: Key, white: Option<f32>, resolve: bool, colour: f32) -> Consta
         white: white.unwrap_or(1.0).max(80.0),
         most: MOST,
         colour: colour.clamp(0.0, 1.0),
+        lights,
     }
 }
 
@@ -975,21 +981,22 @@ unsafe fn encode(bridge: &Bridge, list: &ID3D12GraphicsCommandList7, picture: (&
     // SAFETY: the caller's.
     unsafe {
         turn(list, &[shown], Lie::Home, Lie::Written);
-        bridge.pass(list, &[picture], (shown, PROXY), key.work, constants(key, white, false, 1.0));
+        bridge.pass(list, &[picture], (shown, PROXY), key.work, constants(key, white, false, 1.0, 0.0));
         turn(list, &[shown], Lie::Written, Lie::Home);
     }
 }
 
-/// The model's change, laid on the picture; `colour`: how much of what it does to the colours counts.
+/// The model's change, laid on the picture; `colour`: how much of what it does to the colours counts; `lights`: the least of a light's own brightness
+/// that stays.
 ///
 /// # Safety
 /// As for [`encode`].
 #[allow(clippy::too_many_arguments)]
-unsafe fn resolve(bridge: &Bridge, list: &ID3D12GraphicsCommandList7, picture: (&ID3D12Resource, DXGI_FORMAT), [shown, given]: [&ID3D12Resource; 2], out: &ID3D12Resource, key: Key, white: Option<f32>, colour: f32) {
+unsafe fn resolve(bridge: &Bridge, list: &ID3D12GraphicsCommandList7, picture: (&ID3D12Resource, DXGI_FORMAT), [shown, given]: [&ID3D12Resource; 2], out: &ID3D12Resource, key: Key, white: Option<f32>, colour: f32, lights: f32) {
     // SAFETY: the caller's.
     unsafe {
         turn(list, &[out], Lie::Home, Lie::Written);
-        bridge.pass(list, &[picture, (shown, PROXY), (given, PROXY)], (out, picture.1), key.size, constants(key, white, true, colour));
+        bridge.pass(list, &[picture, (shown, PROXY), (given, PROXY)], (out, picture.1), key.size, constants(key, white, true, colour, lights));
         turn(list, &[out], Lie::Written, Lie::Home);
     }
 }

@@ -1308,6 +1308,7 @@ impl Pass {
         const COVERED: u32 = 1;
         const UNDER_IS_PLAIN: u32 = 2;
         const OVER_IS_PLAIN: u32 = 4;
+        const RENODX: u32 = 64;
         let pipeline = self.pipeline(device, format, false)?;
         let slot = 2 * (n % IN_THE_AIR as u32);
         // SAFETY: the caller's; the slots are this list's alone.
@@ -1329,6 +1330,9 @@ impl Pass {
             let mut what = 0;
             if bright && !laid.under.bright {
                 what |= UNDER_IS_PLAIN;
+            }
+            if bright && hdr::is_renodx() {
+                what |= RENODX;
             }
             if let Some(over) = &laid.over {
                 what |= COVERED | if bright && !over.bright { OVER_IS_PLAIN } else { 0 };
@@ -1362,7 +1366,7 @@ impl Pass {
                 slot, slot + 1, what, laid.white.to_bits(),
                 width, height, wanted.times().to_bits(), fit,
                 radar, edge, left, top,
-                by.to_bits(), beside.to_bits(), lift, 0,
+                by.to_bits(), beside.to_bits(), lift, hdr::peak().to_bits(),
                 red, green, blue,
             ];
             list.SetDescriptorHeaps(&[Some(self.views.clone())]);

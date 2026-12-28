@@ -287,8 +287,28 @@ pub unsafe fn take(target: usize, entry: &[u8], hook: usize) -> Result<Option<[u
 /// `target` is a direct call in mapped code whose bytes are `old`; `hook`
 /// may be called there and lives as long as the process; no thread is
 /// executing those bytes (they go in before the title runs).
-pub unsafe fn call_site(target: usize, old: &[u8; 5], hook: usize) -> Result<(), DetourError> {
-    if old[0] != 0xE8 {
+/// Makes the direct jump at `target` (the five bytes `old`: `E9` and a
+/// 32-bit displacement) go to `hook`. It is for a tail jump: `hook` has the
+/// signature of the function it went to and returns to that one's caller.
+/// On an error the code is as it was.
+///
+/// # Safety
+/// `target` is such a jump in mapped code, to a function's entry with
+/// nothing of the jumping function left on the stack; `hook` may run there
+/// and lives as long as the process; no thread is executing those bytes
+/// (they go in before the title runs).
+pub unsafe fn jmp_site(target: usize, old: &[u8; 5], hook: usize) -> Result<(), DetourError> {
+    // SAFETY: this function's contract.
+    unsafe { retarget(target, old, 0xE9, hook) }
+}
+
+/// Has the five-byte branch `old` at `target`, which must begin with
+/// `opcode`, reach `hook`.
+///
+/// # Safety
+/// As [`call_site`] or [`jmp_site`], by the opcode.
+unsafe fn retarget(target: usize, old: &[u8; 5], opcode: u8, hook: usize) -> Result<(), DetourError> {
+    if old[0] != opcode {
         return Err(DetourError::OtherCode(target));
     }
     // SAFETY: mapped code, by contract.
@@ -296,10 +316,15 @@ pub unsafe fn call_site(target: usize, old: &[u8; 5], hook: usize) -> Result<(),
         return Err(DetourError::OtherCode(target));
     }
     let to = reach(target, hook)?;
-    let mut new = [0xE8u8; 5];
+    let mut new = [opcode; 5];
     new[1..].copy_from_slice(&to.to_le_bytes());
     // SAFETY: as this function's contract.
     unsafe { patch(target, old, &new) }
+}
+
+pub unsafe fn call_site(target: usize, old: &[u8; 5], hook: usize) -> Result<(), DetourError> {
+    // SAFETY: this function's contract.
+    unsafe { retarget(target, old, 0xE8, hook) }
 }
 
 /// Makes the conditional jump `old` (`0F 8x` and a 32-bit displacement, six

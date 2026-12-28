@@ -17,6 +17,7 @@ const ROWS: &[(&str, &str, &[(&str, &str)])] = &[
     ("record_guard", "DARNER_RECORD_GUARD", &[]),
     ("recording_threads", "DARNER_SUBRENDER_WORKERS", &[("title", "5")]),
     ("stream_budget", "DARNER_STREAM_BUDGET_MB", &[]),
+    ("sharp_shadows", "DARNER_SHADOW_FIX", &[]),
     ("prompts", "DARNER_PROMPTS", &[]),
     ("pc_controls", "DARNER_PC_CONTROLS", &[]),
     ("dualsense", "DARNER_DUALSENSE", &[]),

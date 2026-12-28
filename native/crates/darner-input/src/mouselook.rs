@@ -919,7 +919,12 @@ pub fn window_message(hwnd: *mut std::ffi::c_void, message: u32, lparam: isize) 
     // SAFETY: a plain query.
     let foreground = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
     if foreground == hwnd && RAW_WINDOW.swap(hwnd as usize, Ordering::Relaxed) != hwnd as usize {
-        register_raw(hwnd);
+        // Another component (TrueKeys, say) that holds the raw mouse keeps it: taking it back would start a registration fight.
+        // (After Tequila 0.8.0, `ec8af2ab`, GPL-3.0-or-later.)
+        let already_owned = registered_raw_devices().is_some_and(|devices| devices.iter().any(|d| d.usUsagePage == 0x01 && d.usUsage == 0x02));
+        if !already_owned {
+            register_raw(hwnd);
+        }
     }
     if message == WM_INPUT && CAPTURED.load(Ordering::Relaxed) {
         raw_input(lparam);

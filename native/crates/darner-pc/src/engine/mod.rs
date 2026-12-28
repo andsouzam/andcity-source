@@ -12,21 +12,27 @@ pub mod budget;
 mod buffer_deadline;
 mod bvh_pool;
 pub mod car_detail;
+mod csm_tuning;
 pub mod crowds;
 pub mod cutscene_bars;
 pub mod finer;
 pub mod effects;
+mod far_objects;
 pub mod first_person;
 mod image;
 mod instance_list;
 pub(crate) mod jobs;
 pub mod map_cursor;
+pub(crate) mod object_room;
 pub(crate) mod order;
 mod patch_pair;
 mod dead_ends;
 mod near_detail;
+mod phase_room;
 mod phone_exposure;
 mod picture_fixes;
+mod pool_empty;
+mod queue_put;
 pub mod rain;
 mod rain_range;
 mod ranges;
@@ -36,12 +42,15 @@ mod reflection_tiles;
 mod requests;
 pub mod shapes;
 mod shared_shader;
+mod slot_pools;
 mod small;
 mod tables;
 mod textures;
 pub mod threads;
 mod uploads;
+mod vehicle_pool;
 pub mod view_angle;
+pub mod water_order;
 mod weather;
 mod weathers;
 pub mod wide_interface;
@@ -52,6 +61,11 @@ pub use small::leave_out_levels;
 /// vocabulary and diagnostics as the rest of Native.
 fn enabled(name: &str) -> bool {
     std::env::var_os(name).is_none() || darner_core::switch::on(name)
+}
+
+/// Whether `name` leaves what it switches on: all but `0`, `off`, `false` and `no` do.
+fn stays_on(name: &str) -> bool {
+    !std::env::var(name).is_ok_and(|v| ["0", "off", "false", "no"].iter().any(|no| v.trim().eq_ignore_ascii_case(no)))
 }
 
 /// Where the engine has its functions and data.
@@ -82,6 +96,22 @@ unsafe fn change(base: usize, rva: usize, old: &[u8], new: &[u8], what: &str) ->
     unsafe { darner_loader::patch(base + rva, old, new) }.map_err(|e| format!("the engine: {what} at +{rva:#x}: {e}"))
 }
 
+/// The same for what only keeps the engine from an error of its own, and on which nothing else of ours rests. Where a mod has changed the place already
+/// (some mend the same errors), its change stays, and the game starts.
+///
+/// # Safety
+/// As [`change`].
+unsafe fn mend(base: usize, rva: usize, old: &[u8], new: &[u8], what: &str) -> Result<(), String> {
+    // SAFETY: by contract; the bytes are compared.
+    match unsafe { darner_loader::patch(base + rva, old, new) } {
+        Err(darner_loader::DetourError::OtherCode(_)) => {
+            tracing::warn!("the engine: {what}: something, a mod perhaps, has changed the place at +{rva:#x} before us; that stays, ours is left out");
+            Ok(())
+        }
+        done => done.map_err(|e| format!("the engine: {what} at +{rva:#x}: {e}")),
+    }
+}
+
 /// The calling thread's block of the program's thread-local data (nought: it has none).
 pub(crate) fn thread_block() -> usize {
     let array: usize;
@@ -105,6 +135,7 @@ pub unsafe fn install(base: usize) -> Result<(), String> {
         audio_cmd_ring::start(crate::title::BUILD, base)?;
         buffer_deadline::install(crate::title::BUILD, base)?;
         bvh_pool::install(crate::title::BUILD, base, crate::render::card_memory());
+        far_objects::install(crate::title::BUILD, base);
         phone_exposure::install(crate::title::BUILD, base)?;
         ranges::install(base, hooks)?;
         tables::install(base, hooks)?;
@@ -122,6 +153,7 @@ pub unsafe fn install(base: usize) -> Result<(), String> {
         weathers::install(base)?;
         requests::install(base)?;
         uploads::install(base)?;
+        object_room::install(base)?;
         shared_shader::install(base)?;
     }
     cutscene_bars::install(base);
@@ -131,12 +163,18 @@ pub unsafe fn install(base: usize) -> Result<(), String> {
     record_guard::install(crate::title::BUILD, base);
     record_room::install(crate::title::BUILD, base);
     instance_list::install(crate::title::BUILD, base);
+    csm_tuning::install(crate::title::BUILD, base);
     // SAFETY: image at `base` matches `crate::title::BUILD` and title code is not running yet.
     unsafe {
         dead_ends::install(crate::title::BUILD, base);
         picture_fixes::install(crate::title::BUILD, base);
         near_detail::install(crate::title::BUILD, base);
     }
+    pool_empty::install(crate::title::BUILD, base);
+    slot_pools::install(crate::title::BUILD, base);
+    vehicle_pool::install(crate::title::BUILD, base);
+    queue_put::install(crate::title::BUILD, base);
+    phase_room::install(crate::title::BUILD, base);
     // (These two only if they are asked for: `DARNER_WEATHER_FIX=1`, `DARNER_RAIN_FIX=1` or the setting.)
     weather::install(base);
     rain::install(base, weather::installed());

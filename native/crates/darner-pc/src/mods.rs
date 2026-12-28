@@ -20,6 +20,7 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 pub(crate) mod file_reads;
 pub(crate) mod host_name;
+mod vise;
 
 /// Plugin hosts that load the `.asi` files beside them themselves.
 const ASI_HOSTS: &[&str] = &["vicehook.dll"];
@@ -361,10 +362,27 @@ fn misplaced(program: &Path, is_file: impl Fn(&Path) -> bool) -> Vec<&'static st
     NOT_FROM_THERE.into_iter().filter(|name| is_file(&above.join(name)) && !is_file(&program.join(name))).collect()
 }
 
+fn none_wanted() -> bool {
+    std::env::var("DARNER_NO_MODS").is_ok_and(|v| v.trim() == "1")
+}
+
+/// [`dirs_of`], for this player.
+fn folders() -> Vec<PathBuf> {
+    let program = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.to_owned()));
+    let folder = |variable: &str| std::env::var_os(variable).filter(|value| !value.is_empty()).map(PathBuf::from);
+    dirs_of(folder("DARNER_MODS_DIR"), program.as_deref(), folder("LOCALAPPDATA").as_deref())
+}
+
+/// The script host in one of those folders, for the game at `base` ([`vise`]).
+pub(crate) fn script_host(base: usize, size: u32) {
+    if !none_wanted() {
+        vise::start(&folders(), base, size);
+    }
+}
+
 /// Loads the [`PROXIES`], then the `.dll` and `.asi` mods ([`dirs_of`], [`load_folders`]), the mods unless `DARNER_NO_MODS=1`.
 pub fn load_mods() {
     let program = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.to_owned()));
-    let folder = |variable: &str| std::env::var_os(variable).filter(|value| !value.is_empty()).map(PathBuf::from);
     let darners = program.as_deref().and_then(darners).map(Path::to_owned);
     let _name = host_name::apply(darners.as_deref());
     if let Some(program) = &program {
@@ -374,11 +392,11 @@ pub fn load_mods() {
             tracing::warn!("mods: {} beside darner.exe: the game does not load it from there, it runs from the folder native", misplaced.join(", "));
         }
     }
-    if std::env::var("DARNER_NO_MODS").is_ok_and(|v| v.trim() == "1") {
+    if none_wanted() {
         tracing::info!("mods: off (DARNER_NO_MODS=1)");
         return;
     }
-    let dirs = dirs_of(folder("DARNER_MODS_DIR"), program.as_deref(), folder("LOCALAPPDATA").as_deref());
+    let dirs = folders();
     let there: Vec<String> = dirs.iter().filter(|dir| dir.is_dir()).map(|dir| dir.display().to_string()).collect();
     tracing::info!("mods: folders read: {}", if there.is_empty() { "none is there".to_owned() } else { there.join(", ") });
     // (Files a mod names without a folder are beside `darner.exe` too, where a start without this program looks for them. Nothing of ours is named so.)

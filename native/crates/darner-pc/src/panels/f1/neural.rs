@@ -41,6 +41,11 @@ const ROWS: &[(&str, &str, &str)] = &[
         "How much of DLSS 5's own change to the colors you get. 100% is the model's full color look. Lower it if skin, sky or lights turn too warm, too cold or too strong in color. At 0% the game's own colors stay and DLSS 5 only changes light and fine detail. It does not make DLSS 5 cheaper. Below 100% the picture takes one more small step on the card, and going to or from 100% reloads the model, so expect a short hitch. Default: 100%.",
     ),
     (
+        "lights",
+        "NR Keep Lights",
+        "DLSS 5 can turn bright lamps, signs and HDR highlights dimmer and greyer. On: what is bright keeps at least 95% of its own brightness and its color; the rest of the picture stays as DLSS 5 made it. Off: DLSS 5's result is shown as it is. Default: Off.",
+    ),
+    (
         "structure",
         "NR Local Structure",
         "How much the model may restore and sharpen fine detail such as textures, edges, hair and fabric. Higher is crisper; too high can look crunchy or over-sharpened. Lower is softer and closer to plain DLSS. At 0% no detail changes are made. Skin has its own row below. Default: 100%.",
@@ -78,6 +83,7 @@ pub(super) fn label(k: &str) -> String {
             "intensity" => "Intensidade do DLSS 5 (NR)",
             "tone" => "Tom local do DLSS 5 (NR)",
             "color" => "Tom de cor do DLSS 5 (NR)",
+            "lights" => "Manter brilho das luzes (DLSS 5)",
             "structure" => "Nitidez estrutural do DLSS 5 (NR)",
             "skin" => "Detalhes de pele do DLSS 5 (NR)",
             "mask" => "Máscara automática do DLSS 5 (NR)",
@@ -100,6 +106,7 @@ fn help_text(k: &str) -> String {
             "intensity" => "O quanto do resultado do DLSS 5 é misturado à imagem final (0% a 100%). Reduza se o visual ficar processado demais. Padrão: 100%.",
             "tone" => "Quanto o modelo pode equilibrar áreas claras e escuras localmente na cena (0% a 100%). Padrão: 100%.",
             "color" => "Quanto da alteração de cor própria do DLSS 5 entra na cena (0% a 100%). Em 0% mantém exatamente as cores originais do jogo. Padrão: 100%.",
+            "lights" => "O DLSS 5 pode escurecer ou acinzentar faróis, letreiros, postes e luzes HDR. Ligado: pontos muito brilhantes mantêm pelo menos 95% do brilho e da cor originais; o restante segue o modelo neural. Padrão: Off.",
             "structure" => "Nível de realce de texturas, bordas, cabelos e tecidos pelo DLSS 5 (0% a 100%). Padrão: 100%.",
             "skin" => "Controle de microdetalhes específico para pele (Auto ou 0% a 100%). Padrão: Auto.",
             "mask" => "Pede ao modelo para decidir automaticamente onde aplicar mais efeito na imagem. Desligue se notar áreas cintilando. Padrão: Off.",
@@ -114,7 +121,7 @@ fn choices(k: &str) -> Vec<String> {
     match k {
         "preset" | "style" => (0..4).map(|i| i.to_string()).collect(),
         "passes" => (1..=nr::MOST_PASSES).map(|i| i.to_string()).collect(),
-        "enabled" | "mask" | "ui" => vec!["Off".into(), "On".into()],
+        "enabled" | "lights" | "mask" | "ui" => vec!["Off".into(), "On".into()],
         _ => {
             let mut result = Vec::new();
             if k == "skin" {
@@ -142,6 +149,7 @@ fn get(o: Options, k: &str) -> usize {
         "intensity" => level(o.intensity),
         "tone" => level(o.tone),
         "color" => level(o.color),
+        "lights" => o.lights as usize,
         "structure" => level(o.structure),
         "skin" => {
             if o.skin < 0. {
@@ -168,6 +176,7 @@ fn put(o: &mut Options, k: &str, i: usize) -> bool {
         "intensity" => o.intensity = v,
         "tone" => o.tone = v,
         "color" => o.color = v,
+        "lights" => o.lights = i == 1,
         "structure" => o.structure = v,
         "skin" => o.skin = if i == 0 { -1. } else { (i - 1) as f32 / 20. },
         "mask" => o.mask = i == 1,

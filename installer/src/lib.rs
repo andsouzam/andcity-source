@@ -1,4 +1,4 @@
-pub(crate) mod update_ui;
+pub mod update_ui;
 pub mod updater;
 pub mod win;
 

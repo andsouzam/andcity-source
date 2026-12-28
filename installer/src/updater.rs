@@ -8,14 +8,16 @@ use std::time::{Duration, Instant};
 
 use crate::{
     CHECKSUM_ASSET_NAME, LAUNCHER_EXE_NAME, RELEASE_API_URL, UPDATE_ASSET_NAME, VERSION_FILE,
-    is_homestead_file, update_ui::ProgressDialog, win,
+    is_homestead_file,
+    update_ui::{self, NoticeTone, ProgressDialog},
+    win,
 };
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const USER_AGENT: &str = "GTAVI-Launcher/1.0";
 
 pub fn compiled_release_tag() -> &'static str {
-    option_env!("GTAVI_RELEASE_TAG").unwrap_or("v2026.12.26.01")
+    option_env!("GTAVI_RELEASE_TAG").unwrap_or("v2026.12.27.05")
 }
 
 /// Reads `<install_dir>\version.txt` if present and non-empty, falling back to [`compiled_release_tag`].
@@ -727,7 +729,7 @@ pub fn apply_update_zip_with_progress(
 
 /// Checks GitHub Releases for a newer version of GTAVI. When found and accepted by the user,
 /// downloads, verifies SHA-256 (if provided), applies the update cleanly, and returns `Some(new_tag)`.
-pub fn maybe_update_interactive(install_dir: &Path, title: &str, explicit: bool) -> Option<String> {
+pub fn maybe_update_interactive(install_dir: &Path, _title: &str, explicit: bool) -> Option<String> {
     if !explicit && std::env::var("GTAVI_NO_UPDATE").is_ok_and(|v| v.trim() == "1") {
         return None;
     }
@@ -737,10 +739,12 @@ pub fn maybe_update_interactive(install_dir: &Path, title: &str, explicit: bool)
         Ok(s) => s,
         Err(e) => {
             if explicit {
-                win::msg_warn(
-                    0,
-                    title,
-                    &format!("Nao foi possivel verificar atualizacoes no GitHub:\n{e}"),
+                update_ui::show_notice_modal(
+                    "AndCity • Verificação de atualização",
+                    "Não foi possível verificar atualizações",
+                    &format!("Erro ao consultar o GitHub:\n{e}"),
+                    "Fechar",
+                    NoticeTone::Warn,
                 );
             }
             return None;
@@ -749,10 +753,15 @@ pub fn maybe_update_interactive(install_dir: &Path, title: &str, explicit: bool)
 
     let Some(rel) = parse_release_json(&json) else {
         if explicit {
-            win::msg_info(
-                0,
-                title,
-                &format!("Nenhuma release valida encontrada em github.com/{}.", crate::RELEASES_REPO),
+            update_ui::show_notice_modal(
+                "AndCity • Verificação de atualização",
+                "Nenhuma versão encontrada",
+                &format!(
+                    "Nenhuma release válida foi encontrada em github.com/{}.",
+                    crate::RELEASES_REPO
+                ),
+                "Fechar",
+                NoticeTone::Info,
             );
         }
         return None;
@@ -760,10 +769,12 @@ pub fn maybe_update_interactive(install_dir: &Path, title: &str, explicit: bool)
 
     if !is_newer(&current, &rel.tag_name) {
         if explicit {
-            win::msg_info(
-                0,
-                title,
-                &format!("O GTAVI ja esta na versao mais recente ({current})."),
+            update_ui::show_notice_modal(
+                "AndCity • Atualizações",
+                "Você já está na versão mais recente",
+                &format!("Versão instalada atualmente: {current}"),
+                "OK",
+                NoticeTone::Success,
             );
         }
         return None;
@@ -773,24 +784,35 @@ pub fn maybe_update_interactive(install_dir: &Path, title: &str, explicit: bool)
         .asset_size
         .map(|b| format!("{:.1} MB", b as f64 / (1024.0 * 1024.0)))
         .unwrap_or_else(|| "desconhecido".to_owned());
-    let notes_block = if rel.notes.is_empty() {
-        String::new()
-    } else {
-        format!("\n\nNovidades:\n{}", rel.notes)
-    };
-    let prompt = format!(
-        "Nova atualizacao do GTAVI disponivel!\n\nVersao atual: {current}\nNova versao: {}\nTamanho: {size_text}{notes_block}\n\nDeseja baixar e instalar agora? (Seus saves e configuracoes em home\\ serao preservados.)",
-        rel.tag_name
-    );
 
-    if !win::msg_yes_no(0, title, &prompt, false) {
-        return None;
-    }
+    let dialog = match ProgressDialog::spawn_prompt(&current, &rel.tag_name, &size_text, &rel.notes)
+    {
+        Some(mut dlg) => {
+            if !dlg.wait_for_decision() {
+                return None;
+            }
+            Some(dlg)
+        }
+        None => {
+            let notes_block = if rel.notes.is_empty() {
+                String::new()
+            } else {
+                format!("\n\nNovidades:\n{}", rel.notes)
+            };
+            let prompt = format!(
+                "Nova atualização do GTAVI disponível!\n\nVersão atual: {current}\nNova versão: {}\nTamanho: {size_text}{notes_block}\n\nDeseja baixar e instalar agora? (Seus saves e configurações em home\\ serão preservados.)",
+                rel.tag_name
+            );
+            if !win::msg_yes_no(0, _title, &prompt, false) {
+                return None;
+            }
+            ProgressDialog::spawn(&current, &rel.tag_name)
+        }
+    };
 
     let tmp_zip = std::env::temp_dir().join(format!("gtavi_update_{}.zip", std::process::id()));
     let _ = fs::remove_file(&tmp_zip);
 
-    let dialog = ProgressDialog::spawn(&current, &rel.tag_name);
     let fallback_cancel = AtomicBool::new(false);
     let cancel_flag: &AtomicBool = dialog
         .as_ref()
@@ -822,7 +844,7 @@ pub fn maybe_update_interactive(install_dir: &Path, title: &str, explicit: bool)
             d.set_progress(
                 permille,
                 true,
-                "Etapa 1/3 • Baixando atualizacao do GitHub...",
+                "Etapa 1/3 • Baixando atualização do GitHub...",
                 stats,
                 detail,
                 false,
@@ -831,22 +853,41 @@ pub fn maybe_update_interactive(install_dir: &Path, title: &str, explicit: bool)
     );
 
     if let Err(err) = dl_res {
-        if let Some(d) = dialog {
-            d.close();
-        }
         let _ = fs::remove_file(&tmp_zip);
         match err {
             DownloadError::Cancelled => {
-                if explicit {
-                    win::msg_info(
-                        0,
-                        title,
-                        "Atualizacao cancelada. O jogo continuara usando a versao atual.",
-                    );
+                if let Some(d) = dialog {
+                    if explicit {
+                        d.finish_with_notice_and_wait(
+                            "AndCity • Atualização cancelada",
+                            "Atualização cancelada",
+                            "O download foi cancelado. O GTA VI continuará usando a versão atual.",
+                            "OK",
+                            NoticeTone::Info,
+                        );
+                    } else {
+                        d.close();
+                    }
                 }
             }
             DownloadError::Failed(msg) => {
-                win::msg_error(0, title, &format!("Erro ao baixar atualizacao:\n{msg}"));
+                if let Some(d) = dialog {
+                    d.finish_with_notice_and_wait(
+                        "AndCity • Erro na atualização",
+                        "Falha ao baixar atualização",
+                        &msg,
+                        "Fechar",
+                        NoticeTone::Error,
+                    );
+                } else {
+                    update_ui::show_notice_modal(
+                        "AndCity • Erro na atualização",
+                        "Falha ao baixar atualização",
+                        &msg,
+                        "Fechar",
+                        NoticeTone::Error,
+                    );
+                }
             }
         }
         return None;
@@ -856,19 +897,29 @@ pub fn maybe_update_interactive(install_dir: &Path, title: &str, explicit: bool)
         && let Ok(meta) = fs::metadata(&tmp_zip)
         && meta.len() != expected_len
     {
-        if let Some(d) = dialog {
-            d.close();
-        }
         let _ = fs::remove_file(&tmp_zip);
-        win::msg_error(
-            0,
-            title,
-            &format!(
-                "Download incompleto ({} bytes de {} esperados). Tente novamente.",
-                meta.len(),
-                expected_len
-            ),
+        let msg = format!(
+            "Download incompleto ({} bytes de {} esperados). Tente novamente em instantes.",
+            meta.len(),
+            expected_len
         );
+        if let Some(d) = dialog {
+            d.finish_with_notice_and_wait(
+                "AndCity • Erro na atualização",
+                "Download incompleto",
+                &msg,
+                "Fechar",
+                NoticeTone::Error,
+            );
+        } else {
+            update_ui::show_notice_modal(
+                "AndCity • Erro na atualização",
+                "Download incompleto",
+                &msg,
+                "Fechar",
+                NoticeTone::Error,
+            );
+        }
         return None;
     }
 
@@ -906,16 +957,19 @@ pub fn maybe_update_interactive(install_dir: &Path, title: &str, explicit: bool)
         });
 
         if cancel_flag.load(Ordering::SeqCst) {
-            if let Some(d) = dialog {
-                d.close();
-            }
             let _ = fs::remove_file(&tmp_zip);
-            if explicit {
-                win::msg_info(
-                    0,
-                    title,
-                    "Atualizacao cancelada. O jogo continuara usando a versao atual.",
-                );
+            if let Some(d) = dialog {
+                if explicit {
+                    d.finish_with_notice_and_wait(
+                        "AndCity • Atualização cancelada",
+                        "Atualização cancelada",
+                        "A verificação foi cancelada. O GTA VI continuará usando a versão atual.",
+                        "OK",
+                        NoticeTone::Info,
+                    );
+                } else {
+                    d.close();
+                }
             }
             return None;
         }
@@ -923,23 +977,49 @@ pub fn maybe_update_interactive(install_dir: &Path, title: &str, explicit: bool)
         match actual_res {
             Ok(actual) if actual == expected_hex => {}
             Ok(actual) => {
-                if let Some(d) = dialog {
-                    d.close();
-                }
                 let _ = fs::remove_file(&tmp_zip);
-                win::msg_error(
-                    0,
-                    title,
-                    &format!("Falha na verificacao SHA-256 do pacote.\nEsperado: {expected_hex}\nObtido: {actual}"),
+                let msg = format!(
+                    "O arquivo baixado não corresponde ao checksum SHA-256.\nEsperado: {expected_hex}\nObtido: {actual}"
                 );
+                if let Some(d) = dialog {
+                    d.finish_with_notice_and_wait(
+                        "AndCity • Erro de integridade",
+                        "Falha na verificação SHA-256",
+                        &msg,
+                        "Fechar",
+                        NoticeTone::Error,
+                    );
+                } else {
+                    update_ui::show_notice_modal(
+                        "AndCity • Erro de integridade",
+                        "Falha na verificação SHA-256",
+                        &msg,
+                        "Fechar",
+                        NoticeTone::Error,
+                    );
+                }
                 return None;
             }
             Err(e) => {
-                if let Some(d) = dialog {
-                    d.close();
-                }
                 let _ = fs::remove_file(&tmp_zip);
-                win::msg_error(0, title, &format!("Erro ao conferir SHA-256: {e}"));
+                let msg = format!("Erro ao conferir SHA-256: {e}");
+                if let Some(d) = dialog {
+                    d.finish_with_notice_and_wait(
+                        "AndCity • Erro de integridade",
+                        "Erro na verificação SHA-256",
+                        &msg,
+                        "Fechar",
+                        NoticeTone::Error,
+                    );
+                } else {
+                    update_ui::show_notice_modal(
+                        "AndCity • Erro de integridade",
+                        "Erro na verificação SHA-256",
+                        &msg,
+                        "Fechar",
+                        NoticeTone::Error,
+                    );
+                }
                 return None;
             }
         }
@@ -951,7 +1031,7 @@ pub fn maybe_update_interactive(install_dir: &Path, title: &str, explicit: bool)
             false,
             "Etapa 3/3 • Instalando arquivos (saves preservados)...",
             "75%",
-            "Preparando extracao...",
+            "Preparando extração...",
             true,
         );
     }
@@ -983,21 +1063,35 @@ pub fn maybe_update_interactive(install_dir: &Path, title: &str, explicit: bool)
                 d.set_progress(
                     1000,
                     false,
-                    "Atualizacao concluida com sucesso!",
+                    "Atualização concluída com sucesso!",
                     format!("100%  •  {written} arquivo(s)"),
-                    format!("Reiniciando GTAVI ({})...", rel.tag_name),
+                    format!("Preparando inicialização ({})...", rel.tag_name),
                     true,
                 );
-                std::thread::sleep(Duration::from_millis(350));
+                std::thread::sleep(Duration::from_millis(250));
                 d.close();
             }
             Some(rel.tag_name)
         }
         Err(e) => {
+            let msg = format!("Erro ao aplicar atualização:\n{e}");
             if let Some(d) = dialog {
-                d.close();
+                d.finish_with_notice_and_wait(
+                    "AndCity • Erro na atualização",
+                    "Erro ao instalar atualização",
+                    &msg,
+                    "Fechar",
+                    NoticeTone::Error,
+                );
+            } else {
+                update_ui::show_notice_modal(
+                    "AndCity • Erro na atualização",
+                    "Erro ao instalar atualização",
+                    &msg,
+                    "Fechar",
+                    NoticeTone::Error,
+                );
             }
-            win::msg_error(0, title, &format!("Erro ao aplicar atualizacao:\n{e}"));
             None
         }
     }

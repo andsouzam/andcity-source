@@ -5,7 +5,7 @@
 //! buffers have ten bits a colour in PQ over BT.2020, for as long as the program runs: what the engine makes for an ordinary screen is brought there by
 //! the present's shader. From Darner's `hdr.rs` (GPL-3.0-or-later).
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU8, AtomicU32, Ordering::Relaxed};
 
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Dxgi::Common::*;
@@ -15,19 +15,59 @@ use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect;
 
 use crate::system::window;
 
-static WANTED: AtomicBool = AtomicBool::new(false);
+/// What the player wants of it. Both kinds of HDR have the same window: HDR10, BT.2020 with PQ.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Off,
+    /// The picture as the game grades it.
+    Hdr10,
+    /// The same, with the highlights rolled off toward the screen's peak as RenoDX does it (`screen.hlsl`).
+    RenoDx,
+}
+
+impl Mode {
+    /// The one that a value of the setting `hdr` stands for.
+    pub(crate) fn of(value: Option<f64>) -> Self {
+        match value {
+            Some(1.0) => Self::Hdr10,
+            Some(2.0) => Self::RenoDx,
+            _ => Self::Off,
+        }
+    }
+}
+
+static MODE: AtomicU8 = AtomicU8::new(Mode::Off as u8);
 /// What the engine was told: the screen's darkest, its brightest, and that all over, in nits; none: an ordinary screen.
 static TOLD: OnceLock<Option<[f32; 3]>> = OnceLock::new();
 
 /// What the player wants. It counts if it comes before the engine asks.
-pub(crate) fn set(on: bool) {
-    WANTED.store(on, Relaxed);
+pub(crate) fn set(mode: Mode) {
+    MODE.store(mode as u8, Relaxed);
+}
+
+pub fn mode() -> Mode {
+    Mode::of(Some(f64::from(MODE.load(Relaxed))))
+}
+
+/// Whether the window should have HDR10, whichever way the picture is graded.
+fn wanted() -> bool {
+    mode() != Mode::Off
+}
+
+/// Whether the picture gets RenoDX's curve.
+pub fn is_renodx() -> bool {
+    mode() == Mode::RenoDx
+}
+
+/// The brightest that the engine was told of, in nits.
+pub(super) fn peak() -> f32 {
+    told().map_or(1000.0, |[_, most, _]| most)
 }
 
 /// The engine asks. The first answer stays.
 pub(crate) fn asked() -> Option<[f32; 3]> {
     *TOLD.get_or_init(|| {
-        if !WANTED.load(Relaxed) {
+        if !wanted() {
             tracing::info!("HDR: off (the setting `hdr`)");
             return None;
         }
@@ -107,7 +147,8 @@ pub(super) fn dress(swap: &IDXGISwapChain3) -> f32 {
         }
     }
     let white = white();
-    tracing::info!("HDR: the window shows HDR10 (PQ, BT.2020), white of the interface at {white} nits");
+    let kind = if is_renodx() { "RenoDX HDR" } else { "HDR10" };
+    tracing::info!("HDR: the window shows {kind} (PQ, BT.2020), white of the interface at {white} nits");
     white
 }
 
@@ -223,6 +264,17 @@ fn pick(window: Place, screens: &[Place]) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_value_of_the_setting_is_a_mode() {
+        assert_eq!(
+            [None, Some(0.0), Some(1.0), Some(2.0), Some(3.0)].map(Mode::of),
+            [Mode::Off, Mode::Off, Mode::Hdr10, Mode::RenoDx, Mode::Off]
+        );
+        for mode in [Mode::Off, Mode::Hdr10, Mode::RenoDx] {
+            assert_eq!(Mode::of(Some(f64::from(mode as u8))), mode);
+        }
+    }
 
     #[test]
     fn the_window_is_on_the_screen_that_has_most_of_it() {

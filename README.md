@@ -5,6 +5,9 @@
 > - **Releases Binárias & Instalador (`Click-and-Play`):** [`andsouzam/gtavi-releases`](https://github.com/andsouzam/gtavi-releases)
 > - **Licença & Créditos:** **GNU GPL-3.0-or-later** ([LICENSE](LICENSE)) — veja todas as atribuições completas em [NOTICE.md](NOTICE.md), [CREDITS.md](CREDITS.md) e no repositório de releases.
 > - **Sem arquivos proprietários:** Este repositório **não contém** arquivos, código ou assets originais do jogo.
+>
+> > [!WARNING]
+> > **Foco em GPUs NVIDIA:** O **GTAVI (AndCity)** tem como foco principal placas de vídeo **NVIDIA** (DLSS, DLSS 5 Neural Rendering, Reflex/Frame Warp, Ray Reconstruction). Não portamos melhorias específicas nem oferecemos garantias de funcionamento ou suporte para placas **AMD**.
 
 ### Capturas de Tela (`Menu Inicial` e `Menu de Opções`)
 

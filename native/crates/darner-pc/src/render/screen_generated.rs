@@ -85,7 +85,6 @@ pub(super) struct Generated {
     shown: Option<Instant>,
     /// The camera of the frame before, if pictures can be made between it and the next.
     earlier: Option<View>,
-    history: generate::HistoryWatch,
     pace: generate::Pace<Arc<Frame>>,
     /// What the window's next buffer has already, and the signal behind the list that draws it.
     drawn: Option<(Arc<Frame>, One, u64)>,
@@ -217,7 +216,6 @@ impl State {
             g.each = each;
             g.earlier = None;
             if each == 0 {
-                super::super::fgpace::interrupt();
                 // (Lists that still use them have them.)
                 (g.pictures, g.feature, g.refused) = (Vec::new(), None, None);
                 generate::refused(false);
@@ -285,8 +283,6 @@ impl State {
                 return Ok(false);
             }
         };
-        let history_break = self.generated.history.check(earlier.as_ref(), &view, now);
-        let earlier = earlier.filter(|_| !history_break);
         let reset = inputs.said.reset || earlier.is_none();
         let bright_white = self.chain.as_ref().filter(|_| of.bright).map(|c| c.white);
         let n = self.air.open(&self.device)?;
@@ -386,14 +382,6 @@ impl State {
         }
         g.made += u64::from(each);
         self.turn(frame, each);
-        if generate::is_adaptive() && let Some(chain) = &self.chain {
-            let cap = match by {
-                Generator::Fsr => fsrg::MOST,
-                Generator::Dlss => generate::max_offered_dlss(),
-                Generator::Xess => 1,
-            };
-            super::super::fgpace::frame(&chain.swap, cap);
-        }
         Ok(true)
     }
 

@@ -67,7 +67,7 @@ The rows players change most (each is in its own tab too), then the pinned rows 
 
 | Row | Setting key | Native program |
 | --- | --- | --- |
-| Texture LOD bias | menu `mip_bias` | works |
+| Texture LOD bias | menu `mip_bias` | works; Off keeps what the engine adds for its upscaler, any other choice stands in its place (0.00: nothing is added) |
 | Anisotropic filtering | menu `aniso` | nat-menu (the native program reads `DARNER_ANISO` at its start; the row has to hand it over) |
 | Temporal anti-aliasing | `taa` | works |
 | Draw distance | `draw_distance` | works |
@@ -211,6 +211,7 @@ The rows players change most (each is in its own tab too), then the pinned rows 
 | Row | Setting key | Native program |
 | --- | --- | --- |
 | Distant RT shadows | menu `distant_rt_shadows` | works |
+| Sharp sun & night shadows | menu `sharp_shadows` | works, from the next start (`DARNER_SHADOW_FIX=1` via `begin::rows`) |
 
 ### The game's own options of unknown effect (tag UNTESTED)
 

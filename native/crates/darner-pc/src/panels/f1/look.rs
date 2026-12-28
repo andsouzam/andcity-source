@@ -104,8 +104,10 @@ fn hdr_visible(s: &State, key: &str) -> bool {
     let avail = crate::render::hdr::available();
     let hdr_on_here = crate::render::hdr::on();
     let hdr_wanted = super::extra::start("hdr")
-        .is_some_and(|i| super::extra::current(s, i) == 1)
-        || std::env::var_os("DARNER_HDR").is_some_and(|v| v == "1");
+        .is_some_and(|i| super::extra::current(s, i) != 0)
+        || std::env::var_os("DARNER_HDR").is_some_and(|v| {
+            !matches!(v.to_string_lossy().trim().to_ascii_lowercase().as_str(), "" | "0" | "off" | "false" | "no")
+        });
     match key {
         "hdr" => avail || hdr_wanted || hdr_on_here,
         _ => (avail && hdr_wanted) || hdr_on_here,
@@ -433,7 +435,7 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
         )],
     ),
     // Shadows: the ray-traced ones here, the title's own shadow settings (untested) under them.
-    ("look.tab.shadows", &[("look.section.rt_shadows", &["+distant_rt_shadows"])]),
+    ("look.tab.shadows", &[("look.section.rt_shadows", &["+distant_rt_shadows"]), ("look.section.lighting", &["+sharp_shadows"])]),
     (
         "look.tab.memory",
         &[
@@ -1370,6 +1372,7 @@ const FULLSCREEN_GRAPHICS_ADVANCED: &[(&str, &[&str])] = &[
             "shadow_soft_shadows",
             "directional_shadow_quality",
             "local_shadow_quality",
+            "+sharp_shadows",
             "volumetrics_quality",
             "volumetrics_lighting_quality",
         ],
@@ -5649,6 +5652,11 @@ mod memory_tests {
         let items_hdr_on = super::rows(&super::tabs(&s_hdr)[0]);
         assert!(items_hdr_on.contains(&Item::Start(white_idx)));
         assert!(items_hdr_on.contains(&Item::Start(nits_idx)));
+
+        super::super::menu::set_value(&mut s_hdr, "hdr", Some("2"));
+        let items_hdr_renodx = super::rows(&super::tabs(&s_hdr)[0]);
+        assert!(items_hdr_renodx.contains(&Item::Start(white_idx)));
+        assert!(items_hdr_renodx.contains(&Item::Start(nits_idx)));
 
         let gfx_items = super::rows(&super::tabs(&s_hdr)[1]);
         assert!(gfx_items.contains(&Item::Neural("enabled")));
