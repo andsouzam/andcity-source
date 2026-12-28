@@ -122,6 +122,11 @@ pub(crate) fn clear_world_drawn_for_test() {
     DRAWN.store(0, Relaxed);
 }
 
+#[cfg(test)]
+pub(crate) fn mark_world_drawn_for_test() {
+    IN_THE_WORLD.store(true, Relaxed);
+}
+
 /// How many the window has shown.
 pub(crate) fn so_far() -> u64 {
     SHOWN.all.load(Relaxed)

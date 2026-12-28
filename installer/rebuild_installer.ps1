@@ -1,5 +1,5 @@
 param(
-    [string]$ReleaseTag = "v2026.12.27.05",
+    [string]$ReleaseTag = "v2026.12.28.01",
     [string]$DarnerRepo = (Split-Path $PSScriptRoot -Parent),
     [string]$ReferenceInstall = "$env:LOCALAPPDATA\AndCity",
     [string]$HomesteadModsDir = "$env:LOCALAPPDATA\AndCity\mods",

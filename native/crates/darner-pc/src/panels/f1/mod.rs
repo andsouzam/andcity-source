@@ -179,6 +179,8 @@ pub(crate) fn load(path: PathBuf) {
     if crate::panels::auto_load_active() && !crate::player::all_profiles().is_empty() {
         crate::system::skip_films(1);
         darner_input::answer_start_screen(true);
+        crate::panels::show_restart_curtain(Some(crate::panels::SETTINGS_RESTART_GAME_MARKER));
+        crate::panels::start_menu::mark_launched();
     }
     *state() = Some(s);
 }

@@ -89,6 +89,46 @@ fn state() -> MutexGuard<'static, Option<State>> {
     STATE.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Reloads live settings in place from `text` when `STATE` is already active (returns `false` if unloaded).
+pub(crate) fn reload_from(path: &Path, text: &str) -> bool {
+    let mut guard = state();
+    let Some(s) = guard.as_mut() else {
+        return false;
+    };
+    let file = file::File::parse(text);
+    darner_input::pad_bindings::load(file.entries().map(|e| (e.key, e.value)));
+    let opts = options(path, &file);
+    opts.iter().for_each(tell);
+    s.path = path.to_path_buf();
+    s.unread = None;
+    s.turned_off = None;
+    s.changed.clear();
+    s.applied_lod = None;
+    s.opts = opts;
+    true
+}
+
+#[cfg(test)]
+pub(crate) struct TestStateGuard(Option<State>);
+
+#[cfg(test)]
+impl TestStateGuard {
+    pub(crate) fn new() -> Self {
+        Self(state().take())
+    }
+}
+
+#[cfg(test)]
+impl Drop for TestStateGuard {
+    fn drop(&mut self) {
+        let restored = self.0.take();
+        if let Some(ref s) = restored {
+            s.opts.iter().for_each(tell);
+        }
+        *state() = restored;
+    }
+}
+
 // ---- The file and the environment ---------------------------------------------------------------------------------------------------------
 
 /// The value of `hdr` that a word means, in `settings.ini` and in `DARNER_HDR` alike.

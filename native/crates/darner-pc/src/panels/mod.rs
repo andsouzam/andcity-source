@@ -593,6 +593,8 @@ impl Panels {
             && AUTO_LOAD_ONCE.swap(false, AcqRel)
         {
             f1::restore_auto_load_overrides();
+            clear_restart_curtain();
+            start_menu::mark_launched();
         }
         let packed = PICTURE.load(Relaxed);
         let picture = [(packed >> 32) as u32, packed as u32];
@@ -710,7 +712,7 @@ impl Panels {
             tracing::debug!("panels: the menu is painted in {:.1} ms", began.elapsed().as_secs_f32() * 1000.0);
         }
         if let Some(ref prof_name) = curtain {
-            if curtain_toggled || another {
+            if curtain_toggled || another || self.painted[4].is_none() {
                 let name = (!prof_name.is_empty()).then_some(prof_name.as_str());
                 self.painted[4] = start_menu::paint_restart_curtain(picture, name).map(Arc::new);
             }
@@ -960,5 +962,45 @@ mod tests {
     fn a_pad_goes_through_the_menu() {
         let of = |buttons, left_x, left_y| wanted_of_pad(&pad::PadState { buttons, left_x, left_y, ..Default::default() });
         assert_eq!([of(pad::A, 0.0, 0.9), of(0, -0.7, 0.3)], [f1::CONFIRM | f1::UP, f1::LEFT]);
+    }
+
+    #[test]
+    fn settings_restart_curtain_covers_autoload_until_world_drawn() {
+        let _g = lock(&TEST_OPEN_LOCK);
+        let _launch = start_menu::TestLaunchGuard::new();
+        let prev_figures = FIGURES.swap(0, AcqRel);
+        struct Guard(u8);
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                AUTO_LOAD_ONCE.store(false, Release);
+                clear_restart_curtain();
+                crate::render::frames::clear_world_drawn_for_test();
+                PICTURE.store(0, Relaxed);
+                *lock(&PANES) = Vec::new();
+                ANY.store(false, Release);
+                FIGURES.store(self.0, Release);
+            }
+        }
+        let _reset = Guard(prev_figures);
+
+        crate::render::frames::clear_world_drawn_for_test();
+        PICTURE.store((1280u64 << 32) | 720u64, Relaxed);
+        AUTO_LOAD_ONCE.store(true, Release);
+        show_restart_curtain(Some(SETTINGS_RESTART_GAME_MARKER));
+
+        let mut panels = Panels::default();
+        // Non-zero swapchain size paints the fullscreen stylized curtain pane immediately.
+        panels.turn(None, Instant::now());
+        assert!(panels.painted[4].is_some(), "stylized restart curtain pane must be painted");
+        assert!(ANY.load(Acquire), "stylized restart curtain should cover the auto-load screen before world_drawn");
+        assert!(!open(), "restart curtain must not hold panel input so darner_input can auto-confirm start screen");
+        assert!(restart_curtain_target().as_deref() == Some(SETTINGS_RESTART_GAME_MARKER));
+
+        // Once Leonida renders a world frame (>= WORLD draws), the curtain and auto-load flag clear cleanly.
+        crate::render::frames::mark_world_drawn_for_test();
+        panels.turn(None, Instant::now());
+        assert!(!AUTO_LOAD_ONCE.load(Relaxed));
+        assert!(restart_curtain_target().is_none());
+        assert!(panels.painted[4].is_none());
     }
 }

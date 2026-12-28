@@ -3074,13 +3074,38 @@ fn page_up(s: &mut State, tab: usize, name: &str) -> bool {
     true
 }
 
+/// Resets a `+key` (`Item::Start`) setting to its default choice without altering fixed/waiting entries.
+fn reset_start_item(s: &mut State, i: usize) {
+    if super::picture::is_preset(i) {
+        super::picture::reset_preset(s);
+        return;
+    }
+    if super::extra::fixed(i) || waiting(s, i).is_some() {
+        return;
+    }
+    let to = if super::extra::STARTS[i].key == "vehicle_auto_center" && mouse::profile() == mouse::Profile::Darner { 2 } else { 0 };
+    super::extra::pick(s, i, to);
+    let o = &super::extra::STARTS[i];
+    super::picture::after_set(o.key, o.values[to].0);
+}
+
 /// The new look's share of a press: `act`, the actions pressed or repeating.
 pub(super) fn act_on(s: &mut State, act: u32) {
-    if studio::active(s){studio::act(s,act);return}
-    if act==RESET_ALL && s.menu.look.pad && s.menu.look.tab==0 && s.menu.look.bar.is_none() &&
-        !s.menu.look.asking() && !super::tools::list_open() && s.menu.look.choosing.is_none(){
-        studio::launch(s,false);
-        return
+    if studio::active(s) {
+        studio::act(s, act);
+        return;
+    }
+    if act == RESET_ALL
+        && !s.menu.look.fullscreen
+        && s.menu.look.pad
+        && s.menu.look.tab == 0
+        && s.menu.look.bar.is_none()
+        && !s.menu.look.asking()
+        && !super::tools::list_open()
+        && s.menu.look.choosing.is_none()
+    {
+        studio::launch(s, false);
+        return;
     }
     // A key (or a click) moves the selection: the list follows it again.
     if let Some((.., free)) = s.menu.look.top.as_mut() {
@@ -3145,10 +3170,11 @@ pub(super) fn act_on(s: &mut State, act: u32) {
     if s.menu.look.ask_reset {
         if act & CONFIRM != 0 {
             for item in &list {
-                if let Item::Opt(o) = *item
-                    && s.opts[o].env.is_none()
-                {
-                    menu::change(s, o, None);
+                match *item {
+                    Item::Opt(o) if s.opts[o].env.is_none() => menu::change(s, o, None),
+                    Item::Start(i) => reset_start_item(s, i),
+                    Item::Neural(k) => s.menu.note = neural::set(&s.path, k, None).err(),
+                    _ => {}
                 }
             }
             s.menu.look.ask_reset = false;
@@ -3478,14 +3504,16 @@ pub(super) fn act_on(s: &mut State, act: u32) {
                 s.menu.note = waiting(s, i).map(|n| t(n).to_owned());
             }
             Some(&Item::Start(i)) => {
-                let n = super::extra::STARTS[i].values.len();
-                let now = super::extra::current(s, i);
-                let default = if super::extra::STARTS[i].key == "vehicle_auto_center"
-                    && mouse::profile() == mouse::Profile::Darner { 2 } else { 0 };
-                let to = if act & RESET != 0 { default } else if back { (now + n - 1) % n } else { (now + 1) % n };
-                super::extra::pick(s, i, to);
-                let o = &super::extra::STARTS[i];
-                super::picture::after_set(o.key, o.values[to].0);
+                if act & RESET != 0 {
+                    reset_start_item(s, i);
+                } else {
+                    let n = super::extra::STARTS[i].values.len();
+                    let now = super::extra::current(s, i);
+                    let to = if back { (now + n - 1) % n } else { (now + 1) % n };
+                    super::extra::pick(s, i, to);
+                    let o = &super::extra::STARTS[i];
+                    super::picture::after_set(o.key, o.values[to].0);
+                }
             }
             Some(Item::See) => {
                 let now = menu::SEES.iter().position(|&v| v == menu::see(s)).unwrap_or(2);
@@ -5774,6 +5802,80 @@ mod memory_tests {
         let (pw, ph, pixels) = super::dmenu::paint(&dv, 1280, 720).expect("render modal");
         assert_eq!((pw, ph), (1280, 720));
         assert_eq!(pixels.len(), 1280 * 720);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn fullscreen_display_tab_y_opens_localized_reset_confirmation() {
+        let _lock = crate::panels::TEST_OPEN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _settings_guard = crate::settings::TestStateGuard::new();
+        let prev_lang = crate::panels::f1::base::core::i18n::language();
+        crate::panels::f1::base::core::i18n::set_language(Some("pt-BR"));
+        struct LangGuard(&'static str);
+        impl Drop for LangGuard {
+            fn drop(&mut self) {
+                crate::panels::f1::base::core::i18n::set_language(Some(self.0));
+            }
+        }
+        let _guard = LangGuard(prev_lang);
+
+        let tmp = std::env::temp_dir().join(format!("andcity-display-y-reset-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let ini = tmp.join("settings.ini");
+        crate::settings::load(ini.clone());
+        let mut s = super::super::State {
+            file: super::super::file::File::parse(""),
+            path: ini,
+            opts: super::super::SETTINGS
+                .iter()
+                .map(|def| super::super::Opt { def, wanted: None, running: None, title: None, env: None, ready: true })
+                .collect(),
+            menu: super::super::menu::Menu::default(),
+            live: true,
+        };
+        s.menu.open = true;
+        s.menu.look.fullscreen = true;
+        s.menu.look.pad = true;
+        s.menu.look.tab = 0;
+
+        let tabs = super::tabs(&s);
+        assert_eq!(tabs[0].name, "look.tab.display");
+
+        // Pressing Y (`RESET_ALL`) with pad on Display tab in fullscreen must NOT launch Studio.
+        super::act_on(&mut s, super::RESET_ALL);
+        assert!(!super::studio::active(&s), "Y on TELA in fullscreen must not open untranslated Studio menu");
+        assert!(s.menu.look.ask_reset, "Y on TELA in fullscreen must open reset-tab confirmation");
+
+        let v = super::view(&s);
+        let dv = super::darner_view(&v);
+        let q = dv.question.as_ref().expect("reset confirmation modal shown");
+        assert!(q.title.contains("PADRÃO"), "expected localized reset title, got {:?}", q.title);
+        assert_eq!(q.yes, "SIM");
+        assert_eq!(q.no, "NÃO");
+
+        // Cancelling leaves confirmation cleanly without entering Studio.
+        super::act_on(&mut s, super::BACK);
+        assert!(!s.menu.look.ask_reset);
+        assert!(!super::studio::active(&s));
+
+        // Pressing Y again and confirming resets both Item::Opt and Item::Start settings on TELA.
+        let fr_idx = s.opts.iter().position(|o| o.def.key == "frame_rate").unwrap();
+        super::super::menu::change(&mut s, fr_idx, Some(0));
+        assert_eq!(s.opts[fr_idx].wanted, Some(0));
+        let aspect_idx = super::super::extra::start("aspect_ratio").unwrap();
+        super::super::extra::pick(&mut s, aspect_idx, 1);
+        assert_eq!(super::super::extra::current(&s, aspect_idx), 1);
+
+        super::act_on(&mut s, super::RESET_ALL);
+        assert!(s.menu.look.ask_reset);
+        super::act_on(&mut s, super::CONFIRM);
+        assert!(!s.menu.look.ask_reset);
+        assert!(!super::studio::active(&s));
+        assert_eq!(s.opts[fr_idx].wanted, None);
+        assert_eq!(super::super::extra::current(&s, aspect_idx), 0);
+
+        drop(_settings_guard);
         let _ = std::fs::remove_dir_all(&tmp);
     }
 

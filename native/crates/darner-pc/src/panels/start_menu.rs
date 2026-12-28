@@ -57,6 +57,44 @@ fn finish_closing_if_due() {
     }
 }
 
+/// Prevents the interactive start menu from rising during an automatic reload into Leonida.
+pub(crate) fn mark_launched() {
+    CLOSING.store(false, Release);
+    LAUNCHED.store(true, Release);
+    OPEN.store(false, Release);
+    TYPING_OPEN.store(false, Release);
+}
+
+#[cfg(test)]
+pub(crate) struct TestLaunchGuard {
+    launched: bool,
+    closing: bool,
+    open: bool,
+    typing: bool,
+}
+
+#[cfg(test)]
+impl TestLaunchGuard {
+    pub(crate) fn new() -> Self {
+        Self {
+            launched: LAUNCHED.load(Acquire),
+            closing: CLOSING.load(Acquire),
+            open: OPEN.load(Acquire),
+            typing: TYPING_OPEN.load(Acquire),
+        }
+    }
+}
+
+#[cfg(test)]
+impl Drop for TestLaunchGuard {
+    fn drop(&mut self) {
+        LAUNCHED.store(self.launched, Release);
+        CLOSING.store(self.closing, Release);
+        OPEN.store(self.open, Release);
+        TYPING_OPEN.store(self.typing, Release);
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum RowKind {
     Play { has_save: bool },

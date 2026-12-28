@@ -376,60 +376,175 @@ pub(super) fn list_act(s: &mut State, act: u32) {
 
 // ---------------------------------------------------------------- actions
 
-/// RESET ALL TO PLAY DEFAULTS: every setting of this menu back to its default (the title's
-/// settings, the console and the start options); the game's saves, the menu's own look and the
-/// folders stay. The auto-detect mark goes too, so the next start offers its picks again (as
-/// Darner's reset, which deletes its settings file).
+/// Exact starter `menu_style.ini` written by the AndCity installer.
+const STARTER_MENU_STYLE_INI: &str = "\
+dlss_preset = auto
+engine = native
+language = pt-BR
+rebar = 1
+";
+
+/// Exact starter `settings.ini` written by the AndCity installer.
+const STARTER_SETTINGS_INI: &str = "\
+; Configuracao inicial padrao AndCity
+; Resolucao, proporcao, qualidade grafica e GPU sao detectados automaticamente no primeiro inicio.
+; Abra Opcoes no menu inicial ou pressione F1 / F10 no jogo para personalizar.
+
+[picture]
+display_mode = borderless
+sync_interval = 1
+weather = rain
+";
+
+/// Parses a clean key/value map from starter `menu_style.ini` text.
+fn starter_menu_map() -> std::collections::BTreeMap<String, String> {
+    STARTER_MENU_STYLE_INI
+        .lines()
+        .filter_map(|line| line.split_once('='))
+        .map(|(k, v)| (k.trim().to_owned(), v.trim().to_owned()))
+        .collect()
+}
+
+/// Resets every configuration INI (`settings.ini`, `menu_style.ini`, `dlss5.ini`) completely back
+/// to AndCity's clean initial starter files while keeping saves, profiles, and folders intact.
 pub(super) fn reset_all(s: &mut State) {
-    for o in 0..s.opts.len() {
-        if s.opts[o].env.is_none() {
-            let def = s.opts[o].def;
-            let texts: Vec<&str> = def.choices.iter().map(|c| c.text).collect();
-            if let Some(to) = reset_pick(def.key, &texts) {
-                menu::change(s, o, to);
-            }
+    let _ = std::fs::remove_file(s.path.with_file_name("dlss5.ini"));
+    super::neural::load(&s.path);
+    super::picture::set_pending(None);
+    darner_core::vram_mode::restore_if_suspended();
+
+    if let Err(e) = super::save(&s.path, STARTER_SETTINGS_INI) {
+        tracing::warn!("settings       menu: starter settings.ini not written ({e})");
+    }
+    let menu_file = super::menu_path(&s.path);
+    if let Err(e) = super::save(&menu_file, STARTER_MENU_STYLE_INI) {
+        tracing::warn!("settings       menu: starter menu_style.ini not written ({e})");
+    }
+
+    let menu_map = starter_menu_map();
+    s.file = super::file::File::parse(STARTER_SETTINGS_INI);
+    s.menu.values = Some(menu_map.clone());
+    super::i18n::set_language(menu_map.get("language").map(String::as_str));
+
+    if crate::settings::reload_from(&s.path, STARTER_SETTINGS_INI) {
+        super::renew(s);
+    } else {
+        for o in &mut s.opts {
+            let entry = s.file.entries().filter(|e| e.key == o.def.key).last();
+            o.wanted = entry.and_then(|e| super::parse(o.def, e.value)).flatten();
         }
     }
+
+    // Sync live start-row hooks back to starter defaults without dirtying menu_style.ini on disk.
     for (i, start) in super::extra::STARTS.iter().enumerate() {
-        if start.key == "panel_shown" || super::extra::fixed(i) {
+        if start.store != super::extra::Store::Menu || super::extra::fixed(i) {
             continue;
         }
-        let default = if start.key == "panel_scale" { start.values.iter().position(|(v, _)| *v == "100").unwrap_or(0) } else { 0 };
-        if super::extra::current(s, i) != default {
-            super::extra::set(s, i, default);
+        let target_idx = menu_map
+            .get(start.key)
+            .and_then(|val| start.values.iter().position(|(v, _)| *v == val))
+            .unwrap_or_else(|| {
+                if start.key == "panel_scale" {
+                    start.values.iter().position(|(v, _)| *v == "100").unwrap_or(0)
+                } else {
+                    0
+                }
+            });
+        let value = start.values[target_idx].0;
+        if start.key == "panel_shown" {
+            crate::panels::f1::base::gpu::overlay::perf::set_size(
+                crate::panels::f1::base::gpu::overlay::perf::Size::of(target_idx as u32),
+            );
+            continue;
         }
+        let _ = super::base::at_once::set(start.key, value);
+        let _ = super::lighting::set_live(start.key, value);
+        if start.key.starts_with("stats_")
+            && let Some(var) = start.first
+            && super::by_menu(var)
+        {
+            // SAFETY: only clears stats env vars previously set by F1 menu.
+            unsafe { std::env::remove_var(var) };
+        }
+        if start.key == "fps_line" {
+            crate::panels::f1::base::gpu::overlay::display::set_fps_line(value == "1");
+        } else if start.key == "what_limits_fps" {
+            crate::panels::f1::base::gpu::overlay::display::set_advisor(value == "1");
+        } else if start.key == "vsync" {
+            crate::render::refresh::set_vsync(None);
+        }
+        super::picture::after_set(start.key, value);
     }
-    if !menu::console_fixed() {
-        menu::set_value(s, "console", None);
-    }
-    menu::set_value(s, rig::AUTO_KEY, None);
-    menu::set_value(s, rig::OFFERED_KEY, None);
-    tracing::info!("settings       menu: every setting reset to its default");
+
+    tracing::info!("settings       menu: starter AndCity INIs restored cleanly");
     say(s, t("look.reset_all.done"));
 }
 
-/// What RESET ALL makes option `key` (its choices' texts `choices`): `None` keeps the
-/// player's value, `Some(None)` is the file's default. The frame-rate cap is kept, and so is
-/// `nvapi_cvv`: without it this version cannot start on some PCs. The
-/// upscaler goes off at native size, not to the default's DLSS at performance size and the
-/// title's 30 cap.
-fn reset_pick(key: &str, choices: &[&str]) -> Option<Option<usize>> {
-    let named = |text: &str| Some(choices.iter().position(|c| *c == text));
-    match key {
-        "frame_rate" | "nvapi_cvv" => None,
-        "upscaler" => named("off"),
-        "upscaler_mode" => named("native"),
-        _ => Some(None),
-    }
-}
-
 #[test]
-fn reset_all_keeps_the_cap_and_what_the_next_start_needs() {
-    assert_eq!(reset_pick("frame_rate", &["30", "60"]), None);
-    assert_eq!(reset_pick("nvapi_cvv", &["off", "on"]), None);
-    assert_eq!(reset_pick("upscaler", &["off", "dlss", "fsr"]), Some(Some(0)));
-    assert_eq!(reset_pick("upscaler_mode", &["quality", "native"]), Some(Some(1)));
-    assert_eq!(reset_pick("resolution", &["1920x1080"]), Some(None));
+fn reset_all_restores_initial_andcity_inis_and_preserves_saves() {
+    let _g = crate::panels::TEST_OPEN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _settings_guard = crate::settings::TestStateGuard::new();
+    let prev_lang = super::i18n::language();
+    struct LangGuard(&'static str);
+    impl Drop for LangGuard {
+        fn drop(&mut self) {
+            super::i18n::set_language(Some(self.0));
+        }
+    }
+    let _lang_guard = LangGuard(prev_lang);
+
+    let dir = std::env::temp_dir().join(format!("andcity-reset-ini-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let saves = dir.join("saves");
+    let profiles = dir.join("profiles").join("p1");
+    std::fs::create_dir_all(&saves).unwrap();
+    std::fs::create_dir_all(&profiles).unwrap();
+    std::fs::write(saves.join("slot1.bin"), b"save-data").unwrap();
+    std::fs::write(profiles.join("profile.bin"), b"profile-data").unwrap();
+
+    let ini = dir.join("settings.ini");
+    std::fs::write(
+        &ini,
+        "[picture]\nupscaler = fsr\nframe_rate = 120\nresolution = 1280x720\n\n[untested]\ntexture_quality = ultra\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("menu_style.ini"),
+        "console = series-s\nray_tracing = off\npicture_preset = ps5_pro\nlanguage = en\nsee = 80\nvram_mode = 1\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("dlss5.ini"), "passes = 3\nstyle = 2\n").unwrap();
+
+    crate::settings::load(ini.clone());
+    let mut s = super::State {
+        file: super::file::File::parse(&std::fs::read_to_string(&ini).unwrap()),
+        path: ini.clone(),
+        opts: super::SETTINGS
+            .iter()
+            .map(|def| super::Opt { def, wanted: None, running: None, title: None, env: None, ready: true })
+            .collect(),
+        menu: super::menu::Menu::default(),
+        live: true,
+    };
+    super::renew(&mut s);
+
+    reset_all(&mut s);
+
+    assert_eq!(std::fs::read_to_string(&ini).unwrap(), STARTER_SETTINGS_INI);
+    assert_eq!(std::fs::read_to_string(dir.join("menu_style.ini")).unwrap(), STARTER_MENU_STYLE_INI);
+    assert!(!dir.join("dlss5.ini").exists());
+    assert_eq!(super::i18n::language(), "pt-BR");
+    assert_eq!(std::fs::read(saves.join("slot1.bin")).unwrap(), b"save-data");
+    assert_eq!(std::fs::read(profiles.join("profile.bin")).unwrap(), b"profile-data");
+
+    let opt_wanted = |k: &str| s.opts.iter().find(|o| o.def.key == k).unwrap().wanted;
+    assert_eq!(opt_wanted("upscaler"), None);
+    assert_eq!(opt_wanted("frame_rate"), None);
+    assert_eq!(opt_wanted("resolution"), None);
+    assert!(opt_wanted("sync_interval").is_some());
+
+    drop(_settings_guard);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// The local time as a file name can hold it: `2026-11-27 23-45-10`.

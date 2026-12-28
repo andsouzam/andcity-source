@@ -17,7 +17,7 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const USER_AGENT: &str = "GTAVI-Launcher/1.0";
 
 pub fn compiled_release_tag() -> &'static str {
-    option_env!("GTAVI_RELEASE_TAG").unwrap_or("v2026.12.27.05")
+    option_env!("GTAVI_RELEASE_TAG").unwrap_or("v2026.12.28.01")
 }
 
 /// Reads `<install_dir>\version.txt` if present and non-empty, falling back to [`compiled_release_tag`].

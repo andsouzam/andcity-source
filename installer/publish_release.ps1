@@ -20,25 +20,12 @@ if (-not $Title) { $Title = "GTAVI (AndCity) $ReleaseTag" }
 if (-not $Notes) {
     $Notes = @"
 Atualizacao $ReleaseTag do GTAVI (AndCity):
-- **Modal Unificado de Atualizacao (Tema AndCity):**
-  - A deteccao de nova versao, o download com verificacao SHA-256 e progresso em tempo real, eventuais avisos/erros e a tela final de conclusao agora acontecem dentro do mesmo modal estilizado do **GTAVI (AndCity)**, sem caixas de dialogo genericas do Windows.
-- **Correcoes de Fantasmas em Alta Velocidade & Renderizacao (Darner upstream):**
-  - Eliminados rastros e aneis fantasmas em veiculos/rodas em alta velocidade no **Ray Tracing**, **Ray Reconstruction** e sombras no **FSR Frame Generation**.
-  - Correcao do nivel de textura (**LOD / mip bias**) para upscalers (DLSS, FSR e XeSS), recuperando nitidez de vidros e entrada de luz natural nos reflexos.
-  - Adicionada a opcao **`Preservar brilho das luzes` (`NR Keep Lights`)** no **DLSS 5 Neural Rendering**, nitidez preservando cores do sol e bordas coloridas mesmo com vinheta desligada (`render.pack` atualizado).
-- **Novos Recursos & Correcoes (Tequila v0.8.0):**
-  - **Modo RenoDX HDR:** nova opcao em **Tela > HDR (`Desligado / HDR10 / RenoDX HDR`)**, suavizando realces de brilho em direção ao pico do monitor sem estourar cores (requer HDR do Windows).
-  - **Veiculos e NPCs no Ray Tracing mais distantes:** reflexos de carros e pedestres surgem bem mais cedo (~150 m) em pistas molhadas em todas as qualidades de RT.
-  - **Sombras Solares e Noturnas Nitidas (opcional):** nova opcao em **Graficos > Avancados > Iluminacao** para quem quiser ativar o preset de alta definicao de sombras CSM + luzes noturnas.
-  - **Audio Surround 5.1/7.1 Real:** detecta automaticamente caixas de som, HDMI/DisplayPort e multicanal sem forcar estereo de fone (`DARNER_AUDIO_HEADPHONES`).
-  - **Controles, Clima e Cache:** gatilhos DualSense liberados ao dar zoom no mapa, watchdog climatico funcional mesmo apos cheats, protecao de cache para texturas ainda nao carregadas e mouse nativo livre de conflito com TrueKeys.
-- **Estabilidade do Motor, Agua & Suporte VISE (Clancy v3.0.0):**
-  - **5 Guardas Nativos Anti-Crash/Travamento:** protecao contra pool de elementos vazia (`0xC32580`), correcao de mascara de 64 bits em pools de jobs (`SLOT_POOLS`), validacao contra loop infinito no pool de GPU de veiculos, liberacao cooperativa de nucleos ao enfileirar tarefas (`QUEUE_PUT_YIELD`) e espera segura na fila de fases de renderizacao (`PHASE_QUEUE_WAIT`).
-  - **Agua sem Cintilacao:** sincronizacao das ondas e espumas em piscinas, fontes e banheiras (`WATER_DISTURBER_ORDER`).
-  - **Suporte ao Script Host VISE (`mods\vise`):** inicializacao nativa automatica para plugins e scripts Luau do VISE 1.2.0+, alem de limite inteligente do cache DirectStorage em discos menores (maximo de 20 GB ou 1/4 do espaco livre) e novas resolucoes `1600x900` / `3840x1080`.
-- **Estabilidade, Desempenho & TrueKeys:**
-  - Mensagens no celular com zero queda de FPS em **TrueKeys**, tecla dedicada **`U`** para porta-malas e reparo inteligente contra amassados nas opcoes de veiculo.
-  - Mais espaco de objetos/descritores (`60.000` entradas), reutilizacao mais rapida de recursos e compilacao imediata de PSOs.
+- **Correcoes de Interface e Configuracao:**
+  - **Cortina Estilizada ao Reiniciar para Aplicar Configuracoes:** ao clicar em **Reiniciar agora** apos alterar opcoes graficas ou de tela, a tela estilizada Vice-Dusk do AndCity agora cobre todo o processo de reinicializacao e recarregamento automatico do ultimo save ate a entrada efetiva em Leonida, ocultando a antiga tela de espera/auto-confirmacao do jogo base.
+  - **Atalho `[Y]` na Aba `Tela` (Modo Tela Cheia):** corrigido o atalho `Y` do joystick na aba **Tela** do menu de configuracoes em tela cheia, que agora abre corretamente a confirmacao traduzida de restaurar os padroes da aba em vez de entrar no painel `Studio` nao traduzido.
+  - **Reset Completo dos INIs Iniciais em `Jogo > Resetar configuracoes padrao`:** restaura integralmente os arquivos iniciais padrao originais do AndCity (`settings.ini`, `menu_style.ini` e opcoes `dlss5.ini`) preservando seus saves, perfis e pastas.
+- **Recursos Recentes (Base `v2026.12.27.05` inclusa):**
+  - Modal unificado de atualizacao no tema Vice-Dusk, correcoes de fantasmas em veiculos (Darner upstream), RenoDX HDR, objetos RT mais distantes e sombras nitidas (Tequila v0.8.0), guardas anti-crash e suporte automatico a `mods\vise` (Clancy v3.0.0) e **Modo VRAM**.
 - **Aviso de GPU:**
   - Este projeto tem foco exclusivo em **PLACAS DE VIDEO NVIDIA**; nao oferecemos melhorias dedicadas nem garantias de funcionamento em GPUs AMD.
 "@
