@@ -186,6 +186,8 @@ pub fn set_card(card: Card) {
     emit::set_host_nvidia(card.nvidia);
     emit::set_host_amd(card.amd);
     emit::set_radeon(card.amd.then_some(if card.rdna2 { emit::Radeon::Rdna2 } else { emit::Radeon::Later }));
+    // (Intel's Arc A series has none, and refused two programs in five for asking.)
+    emit::set_host_sparing_barycentrics(!card.nvidia && !card.amd);
     emit::set_host_max_wave(card.lanes);
     // (Compared with a ready pack's on this kind of card alone.)
     emit::set_lean(card.nvidia);
@@ -248,6 +250,30 @@ const COUNTS: [u64; 29] = [
 const AGREED: [u64; 5] =
     [0x0a5e_cfee_6b79_e13b, 0x12b0_005a_30bc_18a9, 0x2889_c213_28c6_9e58, 0x888a_f37a_584a_cf98, 0xbc76_c37f_9fa3_672b];
 
+/// The program that puts freed places of the visibility heap together, both builds of it. It goes as many rounds as the number of its lists has
+/// bits, with a wait of the whole group in each, and takes that number from the frame's constants without a look: of 0 the lowest set bit is -1,
+/// and it goes 4,294,967,295 rounds. No card gets through with that. (`emit::with_first_bits_of_nothing`: none then, and there is nothing to do.)
+const ROUNDS: [u64; 2] = [0x8bb2_72e7_63f7_6148, 0x91ca_f91c_fd11_d512];
+
+/// Programs whose converter rules or code overrides changed since pack version 6 (`HALVES_MEET`, `GROUP_FENCES`, `WHOLE_NVIDIA`,
+/// `RAY_CHECKED_TAPS`, `CODE` temporal resolves & shadow tiles, and `wave_loops`).
+const CHANGED_V7: [u64; 35] = [
+    // HALVES_MEET
+    0x038b_dace_6570_bb21, 0x1c4b_3c05_47e3_e6fa, 0x508b_d37c_5156_bbe2, 0x651c_3e09_4924_61e5, 0x6798_8243_e32a_d516, 0xa808_75c4_2562_d595,
+    // GROUP_FENCES
+    0x208e_39fa_fbdf_639d, 0x4760_8b6c_1315_2cd1, 0x5cf0_0dc3_9042_edaf, 0xb53d_d5ba_ea7a_c7da, 0xe6ac_855a_4cdd_b16d, 0xa3d1_a26a_d0c8_c2cd,
+    0xd3c3_3084_7c59_7f3c, 0xdc25_b96c_7c93_b19e, 0xecbd_c68c_0c21_db6f, 0xf3b2_feef_e387_1e15, 0x01d0_c7a8_cab9_15bd, 0x39f0_e9ae_b156_a61c,
+    0x4946_0c1d_1b5f_afa0, 0x66d8_f8f6_a74f_eddb, 0x7f61_193d_2c0e_5f22, 0xb9fd_4302_3ccb_ee2e, 0xf8dc_520b_a59c_d5ce,
+    // WHOLE_NVIDIA
+    0x89ed_0b98_1f99_573c, 0xc06a_a621_12ff_ba4c, 0xa929_1095_52ce_1e84,
+    // RAY_CHECKED_TAPS
+    0x9a33_a94e_2820_9a2f,
+    // CODE / LDS_BYTES updates
+    0x0ffd_3b91_1e35_e7d0, 0x6547_aeee_f562_cc81, 0xcdaa_46da_629c_a631, 0x2f03_a2df_1050_3cef, 0x3499_2f2b_65a7_89a5, 0x7b2c_3c1d_b229_8f44,
+    // wave_loops
+    0x6308_3c77_7948_927a, 0x4af5_fbd9_51bb_410a,
+];
+
 /// The programs that write and read the lists of lighting tiles, whose word has room for wider pictures now (the converter's own rules:
 /// `by_hash/code.rs`, "Lighting tiles"). All or none: a list of the one kind means nothing to a program of the other.
 const TILES: [u64; 34] = [
@@ -264,13 +290,15 @@ const GRID: u64 = 0x5ad3_a82b_1c3c_c63a;
 
 /// Whether the converter makes program `hash` otherwise than for the pack of the version before.
 fn anew(hash: u64) -> bool {
-    COUNTS.contains(&hash) || TILES.contains(&hash) || AGREED.contains(&hash) || hash == GRID
+    COUNTS.contains(&hash) || TILES.contains(&hash) || AGREED.contains(&hash) || ROUNDS.contains(&hash) || CHANGED_V7.contains(&hash) || hash == GRID
 }
 
 /// Runs `f` with the rules for program `hash` alone.
 fn by_program<R>(hash: u64, f: impl FnOnce() -> R) -> R {
     emit::with_idle_lds_reads(IDLE_READS.contains(&hash), || {
-        emit::with_typed_counts(COUNTS.contains(&hash), || emit::with_agreed_branches(AGREED.contains(&hash), f))
+        emit::with_typed_counts(COUNTS.contains(&hash), || {
+            emit::with_agreed_branches(AGREED.contains(&hash), || emit::with_first_bits_of_nothing(ROUNDS.contains(&hash), f))
+        })
     })
 }
 
@@ -418,7 +446,7 @@ impl Half<'_> {
 /// Which programs the game puts together stands in its pipelines, and at a first start nobody has seen those. But the game compiles the two
 /// of a pair together: the pixel program declares the very values the mesh program hands on. That finds all 85 pairs a list of 99,168 of its
 /// pipelines has, and some that never come.
-fn pairs<'a>(large: &'a BTreeMap<u64, Whole<'a>>, pixels: &'a HashMap<u64, Whole<'a>>, missing: &mut Vec<Missing>) -> Vec<Half<'a>> {
+fn pairs<'a>(large: &'a BTreeMap<u64, Whole<'a>>, pixels: &'a BTreeMap<u64, Whole<'a>>, missing: &mut Vec<Missing>) -> Vec<Half<'a>> {
     let mut by_values: BTreeMap<&[Value], Vec<u64>> = BTreeMap::new();
     pixels.iter().for_each(|(&hash, p)| by_values.entry(&p.declares).or_default().push(hash));
     let (mut out, mut behind) = (Vec::new(), BTreeSet::new());
@@ -650,7 +678,7 @@ struct State<'c> {
     /// How many joined forms each mesh program has so far.
     forms: HashMap<u64, u32>,
     /// The pixel programs, and the mesh programs that hand on too much: for the pairs.
-    pixels: HashMap<u64, Whole<'c>>,
+    pixels: BTreeMap<u64, Whole<'c>>,
     large: BTreeMap<u64, Whole<'c>>,
 }
 
@@ -750,6 +778,17 @@ pub fn make<C: AsRef<[u8]> + Sync>(
     make_of(containers, card, &taken, refused, work, out, threads, check, tell, &|hash, container| program(hash, container, behind.contains(&hash)))
 }
 
+/// Adds what `one` makes of every number below `count`, as [`each`] runs it, in the order of the numbers and not of the threads: a mesh program's
+/// joined forms are numbered as they are added, and what has a number is to be the same in every pack of the same game.
+fn add_in_order(state: &Mutex<State<'_>>, count: usize, threads: usize, one: &(dyn Fn(usize) -> Result<Made, Missing> + Sync), tell: &dyn Fn(usize)) -> std::io::Result<()> {
+    let made: Vec<_> = (0..count).map(|_| Mutex::new(None)).collect();
+    let keep = |n: usize| *made[n].lock().unwrap_or_else(|e| e.into_inner()) = Some(one(n));
+    each(count, threads, &keep, tell)?;
+    let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
+    made.into_iter().filter_map(|m| m.into_inner().unwrap_or_else(|e| e.into_inner())).for_each(|m| state.add(m, false));
+    Ok(())
+}
+
 /// [`make`] of programs that did not come with the game's own: what a pixel program of these stands behind cannot be told from them alone (a mod
 /// that changes how something looks brings that program and leaves the mesh program in front of it), so each is made as for behind a mesh program.
 pub fn make_others<C: AsRef<[u8]> + Sync>(
@@ -801,7 +840,7 @@ fn make_of<C: AsRef<[u8]> + Sync>(
     // (The pairs, which take as long as a few hundred programs.)
     let total = (containers.len() + containers.len() / 50) as u64;
     let pack = Pack::open(work, card).map_err(of)?;
-    let state = Mutex::new(State { pack, went: Went::default(), failed: None, forms: HashMap::new(), pixels: HashMap::new(), large: BTreeMap::new() });
+    let state = Mutex::new(State { pack, went: Went::default(), failed: None, forms: HashMap::new(), pixels: BTreeMap::new(), large: BTreeMap::new() });
     let hold = || state.lock().unwrap_or_else(|e| e.into_inner());
 
     let program = |n: usize| {
@@ -851,13 +890,9 @@ fn make_of<C: AsRef<[u8]> + Sync>(
         let mut missing = Vec::new();
         let halves = pairs(&large, &pixels, &mut missing);
         hold().went.missing.extend(missing);
-        let half = |n: usize| {
-            let half: &Half<'_> = &halves[n];
-            let made = checked(half.made(), check);
-            hold().add(made, false);
-        };
+        let half = |n: usize| checked(halves[n].made(), check);
         let from = containers.len() as u64;
-        all = each(halves.len(), threads, &half, &|done| tell(from + (total - from) * done as u64 / halves.len().max(1) as u64, total));
+        all = add_in_order(&state, halves.len(), threads, &half, &|done| tell(from + (total - from) * done as u64 / halves.len().max(1) as u64, total));
     }
 
     let State { pack, mut went, failed, .. } = state.into_inner().unwrap_or_else(|e| e.into_inner());
@@ -958,6 +993,31 @@ mod tests {
         assert_eq!(Pack::open(&at.0, CARD).unwrap().list.len(), 1);
         // Another kind of card begins anew.
         assert!(Pack::open(&at.0, AMDS).unwrap().list.is_empty());
+    }
+
+    /// Three joined forms of one mesh program, on threads that are done in one order and in the other.
+    #[test]
+    fn joined_forms_have_the_same_numbers_whichever_is_made_first() {
+        let packed = |name: &str, last: usize| {
+            let at = Folder::new(name);
+            let pack = Pack::open(&at.0, CARD).unwrap();
+            let state = Mutex::new(State { pack, went: Went::default(), failed: None, forms: HashMap::new(), pixels: BTreeMap::new(), large: BTreeMap::new() });
+            let all = [&b"first"[..], b"second", b"third"];
+            let form = |n: usize| {
+                std::thread::sleep(Duration::from_millis(20 * n.abs_diff(last) as u64));
+                Ok(Made { form: JOINED, ..one(6, Stage::Mesh, all[n]) })
+            };
+            add_in_order(&state, all.len(), all.len(), &form, &|_| ()).unwrap();
+            let state = state.into_inner().unwrap();
+            for (n, code) in all.iter().enumerate() {
+                let entry = state.pack.list[&(numbered(6, n as u32), Stage::Mesh, JOINED)];
+                assert_eq!(entry.mark, mark(&[7; 5], code), "form {n}, {name}");
+            }
+            let out = at.0.join("render.pack");
+            state.pack.finish(&out).unwrap();
+            std::fs::read(&out).unwrap()
+        };
+        assert!(packed("forward", 0) == packed("backward", 2));
     }
 
     #[test]

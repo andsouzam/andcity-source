@@ -1472,10 +1472,61 @@ struct Landing {
     step: usize,
     step_at: Instant,
     ground: Option<(f32, Instant)>,
+    /// The title's own teleport is under way.
+    flight: Option<Flight>,
+    /// The height is known: nothing is looked for there.
+    exact: Option<f32>,
     /// Where it was put last.
     held: Option<[f32; 3]>,
     /// Since when it waits for the map or the pause menu to be closed.
     waits: Option<Instant>,
+}
+
+/// The title's own teleport ([`fly`]).
+#[derive(Clone, Copy)]
+struct Flight {
+    since: Instant,
+    asked: Instant,
+    /// The title said that it is under way.
+    begun: bool,
+}
+
+/// What to do about it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Next {
+    Wait,
+    Ask,
+    There,
+    Lost,
+}
+
+impl Flight {
+    /// How long it may take, and after how long without a beginning it is asked for again.
+    const LONGEST: Duration = Duration::from_secs(30);
+    const AGAIN: Duration = Duration::from_secs(2);
+    /// So near to the place counts as there, in metres.
+    const NEAR: f32 = 15.0;
+
+    /// `active`: the title says it is under way; `away`: how far from the place the player is. (While it is, the player can be at the place and be put
+    /// back again: that is not there yet.)
+    fn next(&mut self, active: bool, away: f32, now: Instant) -> Next {
+        self.begun |= active;
+        let there = away <= Self::NEAR;
+        if now.duration_since(self.since) >= Self::LONGEST {
+            return if there { Next::There } else { Next::Lost };
+        }
+        if active {
+            return Next::Wait;
+        }
+        if there {
+            return Next::There;
+        }
+        if now.duration_since(self.asked) < Self::AGAIN {
+            return Next::Wait;
+        }
+        (self.asked, self.begun) = (now, false);
+        Next::Ask
+    }
 }
 
 impl Landing {
@@ -1489,6 +1540,10 @@ impl Landing {
             self.step_at += waited;
             if let Some((_, found)) = &mut self.ground {
                 *found += waited;
+            }
+            if let Some(flight) = &mut self.flight {
+                flight.since += waited;
+                flight.asked += waited;
             }
         }
         still
@@ -2124,7 +2179,11 @@ fn run(t: &mut Thread, c: &Ctx, key: &str) -> &'static str {
             let Some(to) = t.back else { return "trainer.done.no_back" };
             let e = c.carried();
             let here = ent(N::GetEntityCoords, e, &[0]).map(|r| to_v3(&r));
-            put(e, [to[0], to[1], to[2] + 0.3]);
+            let to = [to[0], to[1], to[2] + 0.3];
+            if here.is_some_and(|here| is_far(here, to)) {
+                return start_travel(t, c, to[0], to[1], Some(to[2]));
+            }
+            put(e, to);
             t.back = here;
             record_map_telemetry_for_entity(e);
             "trainer.done.teleported"
@@ -2168,8 +2227,35 @@ fn waypoint_is_new(seen: Option<[f32; 2]>, now: Option<[f32; 2]>) -> bool {
     }
 }
 
+/// Farther than this the title's own teleport takes the player, in metres: what is around has to be loaded anew then.
+const FAR: f32 = 150.0;
+
+fn is_far(from: [f32; 3], to: [f32; 3]) -> bool {
+    (from[0] - to[0]).hypot(from[1] - to[1]) > FAR
+}
+
+/// Has the title take the player to `at` by its own teleport, in the vehicle if there is one, facing as before. To set the entity's place far away
+/// from a script's update instead made the title hang or crash about once in twenty times (`scene/world.rs`), and a player's game ended so 1.8 s after
+/// a teleport to the marker. `false`: this program does not have it.
+fn fly(e: [u64; 2], car: bool, at: [f32; 3]) -> bool {
+    let ahead = v3([0.0, 1.0, 0.0]);
+    let place = |r: Option<[u64; 4]>| r.map(|r| to_v3(&r));
+    let (here, front) = (place(ent(N::GetEntityCoords, e, &[0])), place(ent(N::GetOffsetFromEntityInWorldCoords, e, &ahead)));
+    let heading = here.zip(front).map_or(0.0, |(a, b)| (a[0] - b[0]).atan2(b[1] - a[1]));
+    let to = v3(at);
+    if ![N::IsPlayerTeleportActive, N::StopPlayerTeleport].iter().all(|&n| MATCHED[n as usize].load(Ordering::Relaxed)) {
+        return false;
+    }
+    call(N::StartPlayerTeleport, &[0, to[0], to[1], f(heading), u64::from(car), 0, 0, 0, 0]).is_some()
+}
+
 /// Starts or retargets a teleport to (x, y) that waits for the ground there to load.
 fn start_landing(t: &mut Thread, c: &Ctx, x: f32, y: f32) -> &'static str {
+    start_travel(t, c, x, y, None)
+}
+
+/// The same, to the height `exact` if it is known.
+fn start_travel(t: &mut Thread, c: &Ctx, x: f32, y: f32, exact: Option<f32>) -> &'static str {
     let now = Instant::now();
     if let Some(l) = t.landing.as_mut() {
         let e = c.carried();
@@ -2181,8 +2267,10 @@ fn start_landing(t: &mut Thread, c: &Ctx, x: f32, y: f32) -> &'static str {
         l.step = 0;
         l.step_at = now;
         l.ground = None;
+        l.flight = None;
+        l.exact = exact;
         ent(N::FreezeEntityPosition, e, &[1]);
-        put(e, [x, y, LANDING_STEPS[0].0]);
+        put(e, [x, y, exact.unwrap_or(LANDING_STEPS[0].0)]);
         let heading = ent(N::GetEntityRotation, e, &[2]).map_or(0.0, |r| to_v3(&r)[2]);
         store_map_telemetry([x, y, l.home[2]], heading);
         LANDING_IN_PROGRESS.store(true, Ordering::Relaxed);
@@ -2192,12 +2280,17 @@ fn start_landing(t: &mut Thread, c: &Ctx, x: f32, y: f32) -> &'static str {
     let Some(home) = ent(N::GetEntityCoords, e, &[0]).map(|r| to_v3(&r)) else { return "trainer.done.not_done" };
     t.back = Some(home);
     let now = Instant::now();
-    tracing::info!(from = format_args!("{:.0} {:.0}", home[0], home[1]), to = format_args!("{x:.0} {y:.0}"), car = c.veh.is_some(), "trainer: a teleport begins");
-    ent(N::FreezeEntityPosition, e, &[1]);
+    let to = [x, y, exact.unwrap_or(LANDING_STEPS[0].0)];
+    let flies = is_far(home, to) && fly(e, c.veh.is_some(), to);
+    tracing::info!(from = format_args!("{:.0} {:.0}", home[0], home[1]), to = format_args!("{x:.0} {y:.0}"), car = c.veh.is_some(), titles_own = flies, "trainer: a teleport begins");
+    if !flies {
+        ent(N::FreezeEntityPosition, e, &[1]);
+    }
+    let flight = flies.then_some(Flight { since: now, asked: now, begun: false });
     let heading = ent(N::GetEntityRotation, e, &[2]).map_or(0.0, |r| to_v3(&r)[2]);
     store_map_telemetry([x, y, home[2]], heading);
     LANDING_IN_PROGRESS.store(true, Ordering::Relaxed);
-    t.landing = Some(Landing { e, car: c.veh.is_some(), x, y, home, started: now, step: 0, step_at: now, ground: None, held: None, waits: None });
+    t.landing = Some(Landing { e, car: c.veh.is_some(), x, y, home, started: now, step: 0, step_at: now, ground: None, flight, exact, held: None, waits: None });
     "trainer.done.teleporting"
 }
 
@@ -2419,6 +2512,45 @@ fn landing_step(t: &mut Thread, now: Instant) {
         MAP_POLL_NOW.store(true, Ordering::Relaxed);
         record_map_telemetry_at(e, at);
     };
+    if let Some(mut flight) = l.flight {
+        let to = [l.x, l.y, l.exact.unwrap_or(LANDING_STEPS[0].0)];
+        let here = ent(N::GetEntityCoords, l.e, &[0]).map(|r| to_v3(&r));
+        let away = here.map_or(f32::MAX, |p| (p[0] - to[0]).hypot(p[1] - to[1]));
+        let next = flight.next(truthy(call(N::IsPlayerTeleportActive, &[])), away, now);
+        l.flight = Some(flight);
+        let took = now.duration_since(flight.since).as_millis() as u64;
+        match next {
+            Next::Wait => {}
+            Next::Ask => {
+                tracing::info!(took, "trainer: the title's teleport is asked for again");
+                fly(l.e, l.car, to);
+            }
+            Next::There => {
+                tracing::info!(took, begun = flight.begun, "trainer: the title's teleport is over");
+                // (What is left is small moves at the place: down to the ground, once it is there.)
+                ent(N::FreezeEntityPosition, l.e, &[1]);
+                (l.flight, l.started, l.step_at, l.held) = (None, now, now, here);
+                if let Some(pos) = here {
+                    record_map_telemetry_at(l.e, pos);
+                }
+            }
+            Next::Lost => {
+                tracing::warn!(took, begun = flight.begun, "trainer: the title's teleport did not come to its place");
+                call(N::StopPlayerTeleport, &[]);
+                LANDING_IN_PROGRESS.store(false, Ordering::Relaxed);
+                t.landing = None;
+                note("trainer.done.not_done".to_owned());
+            }
+        }
+        return;
+    }
+    if let Some(z) = l.exact {
+        let (e, at, car) = (l.e, [l.x, l.y, z], l.car);
+        t.landing = None;
+        finish(e, at, car);
+        note("trainer.done.teleported".to_owned());
+        return;
+    }
     if let Some((ground, since)) = l.ground {
         // Found: settle a moment on it while more of it loads.
         let ground = probe(l.x, l.y).filter(|g| (g - ground).abs() > 0.3).unwrap_or(ground);
@@ -2444,7 +2576,17 @@ fn landing_step(t: &mut Thread, now: Instant) {
             Some(h) => [l.x, l.y, h + 0.5],
             None => {
                 note("trainer.done.no_ground".to_owned());
-                l.home
+                let home = l.home;
+                if is_far(home, [l.x, l.y, 0.0]) {
+                    // (Back the way it came.)
+                    if fly(e, car, home) {
+                        let flight = Some(Flight { since: now, asked: now, begun: false });
+                        ent(N::FreezeEntityPosition, e, &[0]);
+                        (l.x, l.y, l.exact, l.flight) = (home[0], home[1], Some(home[2]), flight);
+                        return;
+                    }
+                }
+                home
             }
         };
         t.landing = None;
@@ -2636,9 +2778,12 @@ enum N {
     SetVehicleInfluencesWantedLevel,
     GetEntitySpeedVector,
     GetVehicleEngineHealth,
+    StartPlayerTeleport,
+    IsPlayerTeleportActive,
+    StopPlayerTeleport,
 }
 
-const COUNT: usize = 166;
+const COUNT: usize = 169;
 
 /// Each [`N`]'s RVA in b99f876b and the hash its guard names, in [`N`]'s order.
 const TABLE: [Native; COUNT] = [
@@ -2808,6 +2953,9 @@ const TABLE: [Native; COUNT] = [
     Native { rva: 0x4a93970, hash: 0x02afe25d3e7bd0bf }, // SetVehicleInfluencesWantedLevel
     Native { rva: 0x3c0a880, hash: 0x95be623a0d24f67e }, // GetEntitySpeedVector
     Native { rva: 0x4a865d0, hash: 0xbc4ddf7e6f240053 }, // GetVehicleEngineHealth
+    Native { rva: 0x4509330, hash: 0xa12259a42077dd3a }, // StartPlayerTeleport
+    Native { rva: 0x4503460, hash: 0x787c014af7a11514 }, // IsPlayerTeleportActive
+    Native { rva: 0x45093d0, hash: 0xb99fe417f7a7479e }, // StopPlayerTeleport
 ];
 
 
@@ -2816,6 +2964,26 @@ mod tests {
 
     /// Each merged row: held rows' picks are switches, other rows' actions; none is under
     /// two rows, and every pick has its name in English.
+    #[test]
+    fn the_titles_teleport_is_over_when_it_says_so_and_the_player_is_there() {
+        let begun = Instant::now();
+        let at = |ms: u64| begun + Duration::from_millis(ms);
+        let new = || Flight { since: begun, asked: begun, begun: false };
+        let mut f = new();
+        // At the place and put back again while it is under way.
+        for (ms, active, away, next) in [(16, false, 4800.0, Next::Wait), (32, true, 4800.0, Next::Wait), (900, true, 2.0, Next::Wait), (2500, true, 4800.0, Next::Wait), (4000, false, 3.0, Next::There)] {
+            assert_eq!(f.next(active, away, at(ms)), next, "{ms}");
+        }
+        assert!(f.begun);
+        // It never begins: asked again every two seconds, and given up at last.
+        let mut f = new();
+        let said = [1999, 2000, 2016, 4000, 29_999, 30_000].map(|ms| f.next(false, 4800.0, at(ms)));
+        assert_eq!(said, [Next::Wait, Next::Ask, Next::Wait, Next::Ask, Next::Ask, Next::Lost]);
+        // It says for ever that it is under way.
+        assert_eq!([new().next(true, 1.0, at(30_000)), new().next(true, 900.0, at(30_000))], [Next::There, Next::Lost]);
+        assert!(is_far([-2765.0, 1098.0, 0.0], [-793.0, 5525.0, 0.0]) && !is_far([0.0, 0.0, 0.0], [5.0, 0.0, 800.0]));
+    }
+
     #[test]
     fn a_teleport_sets_a_place_once_and_again_only_when_it_is_lost() {
         let at = [120.0, -340.0, 40.0];
@@ -2854,7 +3022,7 @@ mod tests {
 
         // One that has begun: the time behind the map is none of its own.
         let mut l = Landing {
-            e: [1, 2], car: false, x: 0.0, y: 0.0, home: [0.0; 3], started: begun, step: 1, step_at: at(100), ground: Some((5.0, at(200))), held: None, waits: None,
+            e: [1, 2], car: false, x: 0.0, y: 0.0, home: [0.0; 3], started: begun, step: 1, step_at: at(100), ground: Some((5.0, at(200))), flight: None, exact: None, held: None, waits: None,
         };
         assert!(!l.wait(false, at(300)));
         assert_eq!((l.started, l.step_at), (begun, at(100)));
@@ -3165,7 +3333,7 @@ mod tests {
     #[test]
     fn script_functions_are_distinct_and_match_the_impulse_ones() {
         assert_eq!(TABLE.len(), COUNT);
-        assert_eq!(N::GetVehicleEngineHealth as usize, COUNT - 1);
+        assert_eq!(N::StopPlayerTeleport as usize, COUNT - 1);
         for (i, a) in TABLE.iter().enumerate() {
             for b in &TABLE[i + 1..] {
                 assert_ne!(a.rva, b.rva);

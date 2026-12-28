@@ -63,6 +63,7 @@ pub struct RootView {
 pub struct TableCbv {
     pub slot: u8,
     pub entry: u32,
+    pub end: u32,
     pub param: u32,
 }
 

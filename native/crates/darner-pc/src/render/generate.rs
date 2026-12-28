@@ -141,6 +141,8 @@ pub(super) fn offered(who: Generator, most: Result<u32, String>) {
         Ok(most) if who == Generator::Dlss && super::streamline::has_reflex() => {
             tracing::info!("frame generation: {who} without Streamline makes up to {most} to a frame here; Streamline says how many it makes once it begins");
         }
+        // (Intel's says it of this card only once its swap chain is there: `xess::most`. The number here is what any card may get.)
+        Ok(_) if who == Generator::Xess => tracing::info!("frame generation: {who} is there; it says how many it makes to a frame here once it begins"),
         Ok(most) => tracing::info!("frame generation: {who} makes up to {most} to a frame here"),
         Err(why) => tracing::info!("frame generation: none by {who} here: {why}"),
     }

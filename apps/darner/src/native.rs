@@ -23,6 +23,7 @@ mod making;
 mod parts;
 mod prepare;
 mod programs;
+mod still;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -138,7 +139,13 @@ fn native(game: &Path, console: Option<crate::Console>, beside: &Path, folder: &
     let job = prepare::Job { program: program.clone(), threads, log: named("native-pipelines"), card, cache: config.cache_dir.clone() };
     let (mut prep_offset, mut prep_total) = (0usize, None);
     // (Closed a moment ago, it is still there for a little. All that is done before play would be left out.)
-    if gone(&program, CLOSING) {
+    let renew = gone(&program, CLOSING)
+        || match still::ask(&program, parts::outdated(folder, parts::PARTS)) {
+            still::Then::Renew => true,
+            still::Then::Old => false,
+            still::Then::Nothing => return Ok(()),
+        };
+    if renew {
         // (Before the long work, so that nobody has to wait for the question; so is the next.)
         if !files::go_on(game, folder) {
             return Ok(());

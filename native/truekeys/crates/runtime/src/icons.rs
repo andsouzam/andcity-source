@@ -232,18 +232,20 @@ fn spare(code: u16) -> bool {
 /// other way too): those keep the stick picture.
 pub fn key_for_action(cfg: &Config, state: &str, action: &str) -> Option<u16> {
     let plain = cfg.chain(state, false);
+    // Of several keys with the action, the one that is the game's own for it: the horn's, not the boost's that needs it too.
+    let own = cfg.keybind.iter().find(|(n, _)| n == action).map(|&(_, k)| k);
     let hit = |keys: &[(u16, usize, usize)], want: &dyn Fn(&What) -> bool| -> Option<u16> {
-        let mut best: Option<(bool, usize, usize, u16)> = None;
+        let mut best: Option<(bool, bool, usize, usize, u16)> = None;
         for (order, &(code, si, bi)) in keys.iter().enumerate() {
             let targets = &cfg.sections[si].binds[bi].1;
             if targets.iter().any(|t| want(&t.what)) {
-                let cand = (avoid(code), targets.len(), order, code);
-                if best.is_none_or(|b| (cand.0, cand.1, cand.2) < (b.0, b.1, b.2)) {
+                let cand = (avoid(code), own != Some(code), targets.len(), order, code);
+                if best.is_none_or(|b| cand < b) {
                     best = Some(cand);
                 }
             }
         }
-        best.map(|b| b.3)
+        best.map(|b| b.4)
     };
     let chains = [plain.clone(), cfg.chain(state, true), cfg.with_wheel(plain)].map(|chain| deciding(cfg, &chain));
     for keys in &chains {
@@ -254,7 +256,7 @@ pub fn key_for_action(cfg: &Config, state: &str, action: &str) -> Option<u16> {
             return Some(k);
         }
     }
-    let native = cfg.keybind.iter().find(|(n, _)| n == action).map(|&(_, k)| k)?;
+    let native = own?;
     // The observation sequence keeps the passenger state. Mirror the
     // conditional wheel route for its zoom prompts, without relabelling
     // regular passenger controls or the player's custom wheel bindings.
@@ -578,6 +580,8 @@ mod tests {
         // (B has the horn's action too, for the boost.)
         assert_eq!((a("car", "VEH_HORN"), k("car", "LS")), (key_code("G"), key_code("G")));
         assert_eq!(a("car", "VEH_CAR_BOOST"), key_code("B"));
+        // What asks for the pad's A or X at the wheel.
+        assert_eq!((a("car", "INTERACT_POS"), a("car", "INTERACT_NEG")), (key_code("G"), key_code("H")));
         assert_eq!(a("foot", "MOVE_UD"), None);
         assert_eq!(a("foot", "NOT_AN_ACTION"), None);
         let caps = [key_code("Space").unwrap(), key_code("W").unwrap()];

@@ -221,6 +221,27 @@ impl Can {
     }
 }
 
+/// Which Direct3D runtime this process has, once there is a device: the one carried beside GTAVI.exe, or Windows' own.
+fn runtime() -> String {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::System::LibraryLoader::{GetModuleFileNameW, GetModuleHandleW};
+    const NAME: &[u16] = &[b'D' as u16, b'3' as u16, b'D' as u16, b'1' as u16, b'2' as u16, b'C' as u16, b'o' as u16, b'r' as u16, b'e' as u16, 0];
+    let mut path = [0u16; 1024];
+    // SAFETY: a name that ends in nought, and room of the size it is told.
+    let long = unsafe {
+        let core = GetModuleHandleW(NAME.as_ptr());
+        if core.is_null() { 0 } else { GetModuleFileNameW(core, path.as_mut_ptr(), path.len() as u32) }
+    };
+    if long == 0 {
+        return "Direct3D runtime not known".into();
+    }
+    let file = std::path::PathBuf::from(std::ffi::OsString::from_wide(&path[..long as usize]));
+    match std::fs::read(file).ok().and_then(|core| crate::agility::agility_version(&core)) {
+        Some(version) => format!("Direct3D runtime 1.{version}"),
+        None => "Windows' own Direct3D runtime".into(),
+    }
+}
+
 /// The first card that can do all of it, in the order the native program looks at them.
 fn find() -> Result<String, String> {
     let mut refused = Vec::new();
@@ -244,14 +265,16 @@ fn find() -> Result<String, String> {
             };
             let can = Can::of(&device);
             let lacks = can.lacks();
+            let driver = card.CheckInterfaceSupport(&IDXGIDevice::IID).unwrap_or(0) as u64;
+            let version: Vec<_> = (0..4).rev().map(|i| (driver >> (16 * i) & 0xffff).to_string()).collect();
             if lacks.is_empty() {
-                let driver = card.CheckInterfaceSupport(&IDXGIDevice::IID).unwrap_or(0) as u64;
-                let version: Vec<_> = (0..4).rev().map(|i| (driver >> (16 * i) & 0xffff).to_string()).collect();
                 let how = if can.in_place { "" } else { BY_COPIES };
                 return Ok(format!("{name}, driver {}{how}{KIND}{}", version.join("."), kind_of(said.VendorId, said.DeviceId, &device, can.traces())));
             }
-            refused.push(format!("{name} lacks {}", lacks.join(", ")));
-            println!("{REFUSED}{name} lacks {}", lacks.join(", "));
+            // (With the driver's version and Direct3D's: either may lack what the card can do.)
+            let why = format!("{name}, driver {}, {}, lacks {}", version.join("."), runtime(), lacks.join(", "));
+            println!("{REFUSED}{why}");
+            refused.push(why);
         }
     }
     Err(if refused.is_empty() { "this PC has no graphics card".into() } else { refused.join("; ") })

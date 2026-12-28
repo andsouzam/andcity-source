@@ -2,18 +2,21 @@
 //!
 //! The driver keeps settings by program ("profiles", which its control panel shows too). One of them has no name in NVIDIA's own list, [`SETTING`]:
 //! the bytes the driver keeps programs in, 512 MiB if nothing is set. It has been seen to crash with that when a program has as many of them as this
-//! game. It is read here once at the start, and written if it is less than [`ENOUGH`]. The driver lets only an administrator write it, so the line in
-//! the log says what to do if it is too little; it stays when this program is gone.
+//! game. It is read here once at the start, and written if it is less than [`ENOUGH`]. The driver lets only an administrator write it, so Windows asks the
+//! player for that ([`super::driver_room`]), and the line in the log says what to do if it still is too little; it stays when this program is gone.
 use std::ffi::c_void;
 use std::sync::OnceLock;
 
-use windows::Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
-use windows::core::w;
+use windows::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
+use windows::core::{s, w};
 
 pub(super) const NVIDIA: u32 = 0x10de;
 
 const SETTING: u32 = 0x001a_bc0f;
 const ENOUGH: u32 = 1 << 30;
+/// Whether the driver keeps on disk what it compiled, and the most MiB of it (NVIDIA's own list has both: PS_SHADERDISKCACHE and its MAX_SIZE).
+const ON_DISK: u32 = 0x0019_8fff;
+const ON_DISK_MIB: u32 = 0x00ac_8497;
 /// The profile a program without one gets: the one `darner nv-profile` makes too (`apps/darner/src/nvprofile.rs`), whose `--remove` takes it away.
 const PROFILE: &str = "Darner (shader heap)";
 
@@ -98,7 +101,7 @@ impl Driver {
         // SAFETY: the driver's library from Windows' folder, for good; its one export has this signature.
         unsafe {
             let library = LoadLibraryExW(w!("nvapi64.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32).map_err(|e| format!("nvapi64.dll: {e}"))?;
-            let query = super::streamline::lookup()(library.0, c"nvapi_QueryInterface".as_ptr().cast()).ok_or("nvapi64.dll has no nvapi_QueryInterface")?;
+            let query = GetProcAddress(library, s!("nvapi_QueryInterface")).ok_or("nvapi64.dll has no nvapi_QueryInterface")?;
             let driver = Driver(std::mem::transmute::<unsafe extern "system" fn() -> isize, unsafe extern "C" fn(u32) -> *const c_void>(query));
             let begin: unsafe extern "C" fn() -> i32 = driver.get(0x0150_e828)?;
             good(begin(), "NvAPI_Initialize")?;
@@ -153,10 +156,15 @@ pub(super) fn busy() -> Option<f32> {
     (answer == 0 && states.parts[0][0] & 1 != 0).then_some(states.parts[0][1] as f32)
 }
 
+/// A path as the driver knows programs: without the mark (`\\?\`) of one that Windows is to take as it stands.
+fn plain(path: &str) -> &str {
+    path.strip_prefix(r"\\?\").filter(|rest| rest.as_bytes().get(1) == Some(&b':')).unwrap_or(path)
+}
+
 /// Sees to it that this program's profile has [`ENOUGH`], or `exactly` that. The value there was, and the one there is now.
 fn set(exactly: Option<u32>) -> Result<(u32, u32), Refused> {
     let path = std::env::current_exe().map_err(|e| e.to_string())?;
-    let mut whole = path.to_str().and_then(text).ok_or("the program's path is too long for the driver")?;
+    let mut whole = path.to_str().map(plain).and_then(text).ok_or("the program's path is too long for the driver")?;
     let name = path.file_name().and_then(|n| n.to_str()).and_then(text).ok_or("the program's name is too long for the driver")?;
     let driver = Driver::load()?;
     // SAFETY: the driver's functions as its header has them; every pointer is to a value of ours that lives through the call.
@@ -212,6 +220,15 @@ unsafe fn in_session(driver: &Driver, all: Handle, whole: &mut Text, name: Text,
                 setting.value[0]
             }
         };
+        // (Said at once: a value that may not be changed was read all the same, and the menu shows it.)
+        if exactly.is_none() && !cfg!(test) {
+            crate::session::room_for_programs(before);
+        }
+        // (By a program's whole path the driver finds the profile it goes by, which need not be ours: NVIDIA's own app makes some for a path.)
+        let named = name_of(driver, all, profile);
+        tracing::info!("PC renderer: the driver's profile for this program is {named:?}, with {} MiB for its programs", before >> 20);
+        crate::advice::driver_profile(named);
+        tracing::info!("PC renderer: the driver's own files of compiled programs: {}", on_disk(driver, all, profile));
         let now = exactly.unwrap_or_else(|| before.max(ENOUGH));
         if now != before {
             let mut setting = empty::<Setting>();
@@ -225,27 +242,98 @@ unsafe fn in_session(driver: &Driver, all: Handle, whole: &mut Text, name: Text,
     }
 }
 
+/// What a profile is called.
+///
+/// # Safety
+/// As [`on_disk`].
+unsafe fn name_of(driver: &Driver, all: Handle, profile: Handle) -> String {
+    let mut info = empty::<Profile>();
+    // SAFETY: as in `set`.
+    let answered = unsafe {
+        let tell: Result<unsafe extern "C" fn(Handle, Handle, *mut Profile) -> i32, _> = driver.get(0x61cd_6fd6);
+        tell.is_ok_and(|tell| tell(all, profile, &mut *info) == 0)
+    };
+    if !answered {
+        return "a profile without a name".to_owned();
+    }
+    let end = info.name.iter().position(|&c| c == 0).unwrap_or(info.name.len());
+    String::from_utf16_lossy(&info.name[..end])
+}
+
+/// What the driver's settings say about its files, read and never written. (Without them every start compiles everything again, a hundred milliseconds
+/// for a program instead of a few, though what Direct3D gave us to keep is there.)
+///
+/// # Safety
+/// `all` is an open session with its settings loaded, `profile` one of its profiles.
+unsafe fn on_disk(driver: &Driver, all: Handle, profile: Handle) -> String {
+    let read = |id| {
+        // SAFETY: as in `set`.
+        unsafe {
+            let read: unsafe extern "C" fn(Handle, Handle, u32, *mut Setting) -> i32 = driver.get(0x73bf_8338).ok()?;
+            let mut setting = empty::<Setting>();
+            (read(all, profile, id, &mut *setting) == 0).then_some(setting.value[0])
+        }
+    };
+    let on = match read(ON_DISK) {
+        Some(0) => {
+            crate::advice::driver_keeps_no_files();
+            "switched OFF, so every start compiles everything again".to_owned()
+        }
+        Some(1) => "on".to_owned(),
+        Some(other) => format!("{other:#x}"),
+        None => "nothing set (on)".to_owned(),
+    };
+    let most = match read(ON_DISK_MIB) {
+        Some(u32::MAX) => "no limit".to_owned(),
+        Some(mib) => format!("{mib} MiB at the most"),
+        None => "the driver's usual size".to_owned(),
+    };
+    format!("{on}; {most}")
+}
+
 /// So much from the next start on, as the player asks.
 pub(super) fn keep_room(mib: u32) -> Result<(), String> {
     set(Some(mib << 20)).map(|_| ()).map_err(|Refused(why, _)| why)
 }
 
-/// Before the device is made: the setting is there from here on. If it cannot be, the game runs all the same, and the log says what to do. (Test
-/// programs leave the driver's settings alone.)
-pub(super) fn ask_for_room() {
+/// Where the driver keeps its profiles.
+fn drs() -> std::path::PathBuf {
+    std::env::var_os("ProgramData").map_or_else(|| r"C:\ProgramData".into(), std::path::PathBuf::from).join(r"NVIDIA Corporation\Drs")
+}
+
+/// Whether a file is there and Windows does not let this program read it. (Everybody may read the driver's; on some PCs only administrators.)
+fn closed(file: &std::path::Path) -> bool {
+    std::fs::File::open(file).is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
+}
+
+/// Before the device is made, for a card with so many bytes: the setting is there from here on, or the game begins again with it. If it cannot be, the
+/// game runs all the same, and the log says what to do. (Test programs leave the driver's settings alone.)
+pub(super) fn ask_for_room(memory: u64) {
     if cfg!(test) {
         return;
     }
-    let there = set(None);
-    if let Ok((before, _)) = &there {
-        crate::session::room_for_programs(*before);
-    }
-    match there {
+    match set(None) {
         Ok((before, now)) if before == now => tracing::info!("PC renderer: the driver keeps {} MiB for this program's programs", now >> 20),
         Ok((before, now)) => {
             tracing::info!("PC renderer: the driver is to keep {} MiB for this program's programs ({} MiB before); from the next start on for certain", now >> 20, before >> 20);
         }
+        // (Then it finds no profile, though there may be a good one, and what it says of one is not so.)
+        Err(Refused(why, ADMINISTRATORS_ONLY)) if closed(&drs().join("nvdrsdb0.bin")) => {
+            crate::advice::driver_profiles_closed();
+            tracing::warn!(
+                "PC renderer: Windows does not let this program read the driver's profiles ({}), so how much room the driver keeps for its programs is not known \
+                 ({why}); started as administrator it can read them",
+                drs().display()
+            );
+        }
         Err(Refused(why, ADMINISTRATORS_ONLY)) => {
+            if super::driver_room::asked_for(memory, || matches!(set(None), Ok((before, _)) if before >= ENOUGH)) {
+                crate::system::again(Vec::new(), Vec::new());
+                // (Another thread ends this process, and nothing may be made meanwhile.)
+                loop {
+                    std::thread::park();
+                }
+            }
             crate::advice::driver_keeps_little_room();
             tracing::warn!(
             "PC renderer: the driver should keep more room for this program's programs, and only an administrator may say so ({why}): start it as administrator once, or put \
@@ -261,10 +349,52 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_file_that_may_not_be_read_is_told_from_one_that_is_not_there() {
+        let file = std::env::temp_dir().join(format!("darner profiles {}.bin", std::process::id()));
+        assert!(!closed(&file));
+        std::fs::write(&file, b"a profile").unwrap();
+        assert!(!closed(&file));
+        // (S-1-1-0 is everybody, in every language of Windows.)
+        let taken = std::process::Command::new("icacls").arg(&file).args(["/deny", "*S-1-1-0:(RD)"]).output().unwrap();
+        let shut = closed(&file);
+        std::fs::remove_file(&file).unwrap();
+        assert!(taken.status.success() && shut);
+    }
+
+    #[test]
+    fn the_driver_gets_a_path_as_it_keeps_them() {
+        assert_eq!(plain(r"\\?\C:\Games\native\darner.exe"), r"C:\Games\native\darner.exe");
+        assert_eq!(plain(r"C:\Games\darner.exe"), r"C:\Games\darner.exe");
+        assert_eq!(plain(r"\\?\UNC\server\share\darner.exe"), r"\\?\UNC\server\share\darner.exe");
+    }
+
+    #[test]
     fn the_drivers_structures_say_their_size_and_names_end() {
         assert_eq!((empty::<Profile>().version, empty::<Program>().version, empty::<Setting>().version), (0x1_1014, 0x1_3008, 0x1_3020));
         assert_eq!(text("ab").unwrap()[..3], [97, 98, 0]);
         assert_eq!(text(&"x".repeat(2047)).unwrap()[2045..], [120, 120, 0]);
         assert!(text(&"x".repeat(2048)).is_none());
+    }
+
+    #[test]
+    fn the_driver_says_what_it_keeps_on_disk() {
+        let Ok(driver) = Driver::load() else { return };
+        // SAFETY: as in `set`; everything here only reads.
+        let said = unsafe {
+            let open: unsafe extern "C" fn(*mut Handle) -> i32 = driver.get(0x0694_d52e).ok().unwrap();
+            let close: unsafe extern "C" fn(Handle) -> i32 = driver.get(0xdad9_cff8).ok().unwrap();
+            let load: unsafe extern "C" fn(Handle) -> i32 = driver.get(0x375d_bd6b).ok().unwrap();
+            let everybodys: unsafe extern "C" fn(Handle, *mut Handle) -> i32 = driver.get(0x617b_ff9f).ok().unwrap();
+            let (mut all, mut profile): (Handle, Handle) = (std::ptr::null_mut(), std::ptr::null_mut());
+            assert_eq!((open(&mut all), load(all), everybodys(all, &mut profile)), (0, 0, 0));
+            let said = on_disk(&driver, all, profile);
+            let name = name_of(&driver, all, profile);
+            println!("everybody's profile: {name}");
+            assert!(!name.is_empty() && name != "a profile without a name");
+            close(all);
+            said
+        };
+        println!("{said}");
+        assert!(said.contains("; ") && !said.starts_with("0x"), "{said}");
     }
 }

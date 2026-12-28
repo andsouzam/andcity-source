@@ -372,6 +372,18 @@ pub(crate) fn yes_in_box(text: &str) -> bool {
     crate::dialog::ask_yes_no("Grand Theft Auto VI", text, tr("dialog.yes"), tr("dialog.no")).unwrap_or(true)
 }
 
+/// The same where only a yes the player gave may count. None: no box could be shown.
+#[cfg(windows)]
+pub(crate) fn answer_in_box(text: &str) -> Option<bool> {
+    crate::dialog::ask_yes_no("Grand Theft Auto VI", text, tr("dialog.yes"), tr("dialog.no"))
+}
+
+/// Something the player should know before the game comes.
+#[cfg(windows)]
+pub(crate) fn say_in_box(text: &str) {
+    box_says(text, true);
+}
+
 /// Says how a fetch asked in a dialog went.
 #[cfg(windows)]
 fn box_says(text: &str, failed: bool) {

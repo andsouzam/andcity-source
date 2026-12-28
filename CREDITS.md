@@ -467,7 +467,7 @@ The name Darner was suggested by [u/Virtual_Spare_3037](https://www.reddit.com/u
 - Yve
 - ZazaJr24
 - ZBZD-p
-- **MandyFR (`mandy`)**, **ka1qux** (`clancy-larp`), and **coroq** (ported `b99f876b` engine fixes and FG history resets).
+- **MandyFR (`mandy`)**, **ka1qux** (`clancy-larp` `v3.1.1`), **coroq** (`7ee90311`), **recompdev** (`tequila` `v0.8.1`), **SumoNoir / iamdopamine** (`Meritline` `v1.8.2`), **FiveNine** (`TrueKeys`), **seven** (`Homestead` `v0.5.3`), **Zenka** (`PR #1286`), **relaymlg** (`PR #1276`), **uvloop** (`PR #1284`), **Badjo**, **StonecatCollie** (`pt-BR`), and DualSense PS5 speed limiter contributors (selective NVIDIA/general ports in AndCity `v2026.12.28.02`).
 - zicrwang
 - 李雨峰
 - 王锐琪

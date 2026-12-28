@@ -11,9 +11,12 @@
 //! * A structure that comes finished in one of the game's files is the console's own. The geometry it was made of comes with it, and it is
 //!   built from that.
 //! * A program that hit something reads the triangle's corners out of the console's structure. They are kept in a pool beside ours.
+pub(super) mod room;
+
 use std::collections::HashMap;
 use std::hash::Hasher;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::mpsc::{SyncSender, sync_channel};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use windows::Win32::Graphics::Direct3D12::*;
@@ -317,6 +320,44 @@ pub(crate) struct Counts {
     allowed: AtomicU64,
     /// Programs that were given one that has memory, but was never built: they get the one with nothing in it.
     pub(super) early: AtomicU64,
+    /// The engine's room for the corners of moving objects.
+    pub(super) corners: room::Fill,
+}
+
+/// Batches that wait behind the one being freed, at the most.
+const DROPS_WAITING: usize = 4;
+
+/// Frees what no list uses any more on a thread of its own: Windows can take long to take a big buffer's memory back, and here a frame ends.
+struct Drops<T>(Option<(SyncSender<Vec<T>>, std::thread::JoinHandle<()>)>);
+
+impl<T: Send + 'static> Drops<T> {
+    /// `beside`: there is such a thread (`CLANCY_NATIVE_RAYS_DROP=0` / `DARNER_NATIVE_RAYS_DROP=0`: none, and all is freed where it is handed over).
+    fn new(beside: bool) -> Self {
+        if !beside {
+            return Drops(None);
+        }
+        let (send, receive) = sync_channel::<Vec<T>>(DROPS_WAITING);
+        let worker = std::thread::Builder::new().name("pc-rays-drop".into()).spawn(move || receive.into_iter().for_each(drop));
+        Drops(worker.inspect_err(|why| tracing::warn!("PC renderer: buffers of builds are not freed in the background: {why}")).ok().map(|worker| (send, worker)))
+    }
+
+    /// Never waits, and never keeps more than the queue has room for: what does not fit is freed here.
+    fn release(&self, batch: Vec<T>) {
+        if let Some((send, _)) = &self.0 {
+            // (What comes back goes with the error.)
+            let _ = send.try_send(batch);
+        }
+    }
+}
+
+impl<T> Drop for Drops<T> {
+    /// Everything handed over is freed when this returns.
+    fn drop(&mut self) {
+        if let Some((send, worker)) = self.0.take() {
+            drop(send);
+            let _ = worker.join();
+        }
+    }
 }
 
 /// See the module.
@@ -351,6 +392,7 @@ pub(crate) struct Rays {
     radeon: Option<Radeon>,
     frame: AtomicU64,
     old: Mutex<Vec<(u64, ID3D12Resource)>>,
+    drops: Drops<ID3D12Resource>,
     /// What became of each structure, if somebody looks at them ([`super::listing::follows_rays`]): when, what, its address, and a number.
     past: Mutex<Vec<(u64, &'static str, u64, u64)>>,
     pub(super) counts: Counts,
@@ -491,6 +533,7 @@ impl Rays {
             programs,
             frame: AtomicU64::new(0),
             old: Mutex::default(),
+            drops: Drops::new(super::stays_on("DARNER_NATIVE_RAYS_DROP")),
             past: Mutex::default(),
             counts: Counts::default(),
         })
@@ -735,7 +778,9 @@ impl Rays {
         }
         t.built = Some(built);
         let place = t.beside.map(|(place, _)| place as u32);
-        self.places.put((at / ALIGN) as u32, place.unwrap_or(UNKEPT));
+        // (That list says what an instance may name. A structure of instances is none of that, and only those vary: where one lies in the place of a
+        // structure given back that some instance still names, the card's builder must not get it.)
+        self.places.put((at / ALIGN) as u32, if varies { NOWHERE } else { place.unwrap_or(UNKEPT) });
         place.unwrap_or(NOWHERE)
     }
 
@@ -795,7 +840,11 @@ impl Rays {
         }
         self.structures.frame(now);
         self.pool.frame(now);
-        self.old.lock().unwrap_or_else(|e| e.into_inner()).retain(|(since, _)| since + super::field::FRAMES > now);
+        // (The lock goes at the end of the statement: whoever gives a buffer up while it records does not wait until others are freed.)
+        let done: Vec<_> = self.old.lock().unwrap_or_else(|e| e.into_inner()).extract_if(.., |(since, _)| *since + super::field::FRAMES <= now).map(|(_, buffer)| buffer).collect();
+        if !done.is_empty() {
+            self.drops.release(done);
+        }
     }
 
     /// The buffers programs look a hit's triangle up in, for files: what their names end in, and the bytes that are used.
@@ -833,7 +882,7 @@ impl Rays {
              {} triangles kept; {alive} there ({built} built), {} MiB in pieces of the engine's {} MiB, {} MiB in all with {} MiB of memory, triangles beside them {} of {} MiB; \
              {} sizes asked, {} taken, {} given back, {} without memory; {} times one was named before it was built; at most in a frame since the last line: \
              {} materials (16384 fit), {} new of files; {} frames with as many new ones as may be; {} of the engine's {} MiB counted; \
-             the builds work in {} buffers of {} MiB",
+             the builds work in {} buffers of {} MiB{}",
             n(&c.built),
             n(&c.of_files),
             n(&c.anew),
@@ -860,7 +909,8 @@ impl Rays {
             c.counted.swap(0, Relaxed) >> 20,
             n(&c.allowed) >> 20,
             n(&c.benches),
-            n(&c.bench_bytes) >> 20
+            n(&c.bench_bytes) >> 20,
+            c.corners.line(),
         )
     }
 }

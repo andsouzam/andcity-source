@@ -64,7 +64,7 @@ use darner_loader::LoadedImage;
 
 use feedback::{Feedback, Motors};
 // For a panel that shows and changes the settings in `bindings.ini`, as the rest of [`mnk`]'s public half is.
-pub use controls_ini::{keep as keep_in_controls_ini, kept as kept_in_controls_ini, screenshot_keys, screenshot_keys_changed, take_over};
+pub use controls_ini::{keep as keep_in_controls_ini, kept as kept_in_controls_ini, path as controls_ini_path, screenshot_keys, screenshot_keys_changed, take_over};
 pub use vehicle::{AutoCenterMode, auto_center_hook_active, player_in_vehicle};
 
 /// The one build of the game that this is made for (BLAKE3).
@@ -251,7 +251,7 @@ fn truekeys_message(message: u32) {
     use windows_sys::Win32::UI::WindowsAndMessaging as wm;
     let used = matches!(message, wm::WM_LBUTTONDOWN | wm::WM_RBUTTONDOWN | wm::WM_MBUTTONDOWN | wm::WM_XBUTTONDOWN | wm::WM_MOUSEWHEEL);
     if used && !held_out() {
-        pad::note_input(pad::LastInput::KeyboardMouse);
+        pad::note_mouse();
     }
 }
 

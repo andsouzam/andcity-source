@@ -2,6 +2,7 @@
 //! waits for hundreds. The renderer cannot say so itself, for it draws nothing then. So this is a small window of its own over the game's, with a
 //! thread of its own ([`turns`]). It hears neither keys nor pointer, and never comes to the front.
 use std::ptr::{null, null_mut};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::Duration;
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
@@ -17,6 +18,17 @@ pub(crate) const LOOK: Duration = Duration::from_millis(250);
 /// So many looks in a row draws waited before the window comes, and none did before it goes.
 const COMES: u32 = 4;
 const GOES: u32 = 4;
+
+/// Whether the player wants to be told.
+static TELLS: AtomicBool = AtomicBool::new(true);
+
+pub(crate) fn tell(on: bool) {
+    TELLS.store(on, Relaxed);
+}
+
+pub(crate) fn tells() -> bool {
+    TELLS.load(Relaxed)
+}
 
 /// What the renderer knows, each from the start on but the first.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -97,7 +109,7 @@ pub(crate) fn turns(each: &mut dyn FnMut() -> Counts) -> ! {
     let mut painted = None;
     loop {
         std::thread::sleep(LOOK);
-        let says = looks.look(each()).filter(|_| in_front());
+        let says = looks.look(each()).filter(|_| tells() && in_front());
         if let (Some(says), None) = (says, window) {
             window = make();
             painted = None;

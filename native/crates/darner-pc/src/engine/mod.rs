@@ -8,21 +8,27 @@ use std::sync::atomic::AtomicUsize;
 use darner_game::hooks::{Function, Hooks};
 
 mod audio_cmd_ring;
+pub(crate) mod bones;
 pub mod budget;
 mod buffer_deadline;
 mod bvh_pool;
 pub mod car_detail;
+mod child_guard;
 mod csm_tuning;
 pub mod crowds;
 pub mod cutscene_bars;
+mod detail_points;
 pub mod finer;
 pub mod effects;
 mod far_objects;
 pub mod first_person;
+pub mod full_reflections;
+mod hair;
 mod image;
 mod instance_list;
 pub(crate) mod jobs;
 pub mod map_cursor;
+mod node_lock;
 pub(crate) mod object_room;
 pub(crate) mod order;
 mod patch_pair;
@@ -36,6 +42,7 @@ mod queue_put;
 pub mod rain;
 mod rain_range;
 mod ranges;
+mod ray_scene;
 mod record_guard;
 mod record_room;
 mod reflection_tiles;
@@ -44,9 +51,12 @@ pub mod shapes;
 mod shared_shader;
 mod slot_pools;
 mod small;
+mod spare_jobs;
 mod tables;
 mod textures;
 pub mod threads;
+mod tree_keys;
+mod tree_quality;
 mod uploads;
 mod vehicle_pool;
 pub mod view_angle;
@@ -64,7 +74,7 @@ fn enabled(name: &str) -> bool {
 }
 
 /// Whether `name` leaves what it switches on: all but `0`, `off`, `false` and `no` do.
-fn stays_on(name: &str) -> bool {
+pub(crate) fn stays_on(name: &str) -> bool {
     !std::env::var(name).is_ok_and(|v| ["0", "off", "false", "no"].iter().any(|no| v.trim().eq_ignore_ascii_case(no)))
 }
 
@@ -124,6 +134,13 @@ pub(crate) fn thread_block() -> usize {
     }
 }
 
+/// The stub for [`darner_loader::call_stub`] that goes on into `code`: a jump by the address behind it.
+fn jump_to(code: usize) -> [u8; 14] {
+    let mut stub = [0xFF, 0x25, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    stub[6..].copy_from_slice(&code.to_le_bytes());
+    stub
+}
+
 /// Puts all of them in place.
 ///
 /// # Safety
@@ -136,9 +153,11 @@ pub unsafe fn install(base: usize) -> Result<(), String> {
         buffer_deadline::install(crate::title::BUILD, base)?;
         bvh_pool::install(crate::title::BUILD, base, crate::render::card_memory());
         far_objects::install(crate::title::BUILD, base);
+        ray_scene::install(base);
         phone_exposure::install(crate::title::BUILD, base)?;
         ranges::install(base, hooks)?;
         tables::install(base, hooks)?;
+        bones::install(base)?;
         textures::install(base)?;
         small::install(base, hooks)?;
         jobs::install(base)?;
@@ -150,6 +169,7 @@ pub unsafe fn install(base: usize) -> Result<(), String> {
         car_detail::install(base, hooks)?;
         rain_range::install(base, hooks)?;
         reflection_tiles::install(base, hooks)?;
+        full_reflections::install(base);
         weathers::install(base)?;
         requests::install(base)?;
         uploads::install(base)?;
@@ -162,6 +182,11 @@ pub unsafe fn install(base: usize) -> Result<(), String> {
     // (Ends of the game players met, kept from happening.)
     record_guard::install(crate::title::BUILD, base);
     record_room::install(crate::title::BUILD, base);
+    hair::install(base, 0x0B06_D000);
+    // SAFETY: by contract.
+    unsafe { child_guard::install(crate::title::BUILD, base) };
+    // SAFETY: by contract.
+    unsafe { tree_quality::install(crate::title::BUILD, base) }?;
     instance_list::install(crate::title::BUILD, base);
     csm_tuning::install(crate::title::BUILD, base);
     // SAFETY: image at `base` matches `crate::title::BUILD` and title code is not running yet.
@@ -175,6 +200,9 @@ pub unsafe fn install(base: usize) -> Result<(), String> {
     vehicle_pool::install(crate::title::BUILD, base);
     queue_put::install(crate::title::BUILD, base);
     phase_room::install(crate::title::BUILD, base);
+    node_lock::install(crate::title::BUILD, base);
+    detail_points::install(crate::title::BUILD, base);
+    spare_jobs::install(crate::title::BUILD, base);
     // (These two only if they are asked for: `DARNER_WEATHER_FIX=1`, `DARNER_RAIN_FIX=1` or the setting.)
     weather::install(base);
     rain::install(base, weather::installed());

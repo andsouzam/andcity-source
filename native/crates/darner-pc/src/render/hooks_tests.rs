@@ -445,7 +445,7 @@ fn the_engines_calls_reach_the_recorder_and_its_own_functions_as_they_should() {
     assert_eq!(at_place!(FRAMES_LAID_OUT, fn() -> u64)(), 0x101);
     assert_eq!(share(shares, 5, 6), 0x101);
     // SAFETY: as above; the page of the variables.
-    assert_eq!(unsafe { (get::<[u64; 2]>(base + FRAMES_WANTED), get::<[u32; 9]>(shares)) }, ([93 << 20, 100 << 20], [1, 2, 3, 4, 5, 6, 7, 64 << 10, 9]));
+    assert_eq!(unsafe { (get::<[u64; 2]>(base + FRAMES_WANTED), get::<[u32; 9]>(shares)) }, ([61 << 20, 100 << 20], [1, 2, 3, 4, 5, 6, 7, 32 << 10, 9]));
     let was = calls();
     assert_eq!(was.iter().map(|c| c.0).collect::<Vec<_>>(), [FRAMES_SHARED_OUT, FRAMES_LAID_OUT, FRAMES_SHARED_OUT]);
     assert_eq!(was[2].1[..3], [shares as u64, 5, 6]);
@@ -749,4 +749,29 @@ fn structures(d: &mut Desk, base: usize, b: usize) {
     assert_eq!(calls().len(), 0);
     assert_eq!(at_place!(SEGMENT_END, fn(usize) -> u64)(b), 0x101);
     calls();
+}
+
+#[test]
+fn the_logs_lines_are_spread_over_frames_and_none_is_left_out() {
+    const ALL: usize = hooks::Report::PARTS;
+    let run = |every: usize, frames: usize, spread: bool| {
+        let report = hooks::Report::default();
+        (1..=frames).map(|frame| report.parts(frame % every == 0, spread).collect::<Vec<_>>()).collect::<Vec<_>>()
+    };
+    let whole: Vec<_> = (0..ALL).collect();
+    // One part a frame, in their order, and then nothing until the next time.
+    let new = run(300, 900, true);
+    assert!(new.iter().all(|parts| parts.len() <= 1));
+    for began in [299, 599] {
+        assert_eq!(new[began..began + 300].concat(), whole);
+        assert!(new[began + ALL..began + 300].iter().all(Vec::is_empty));
+    }
+    // All of them in one frame, on demand.
+    let old = run(300, 900, false);
+    assert!(old.iter().enumerate().all(|(i, parts)| *parts == if i % 300 == 299 { whole.clone() } else { vec![] }));
+    // Due again before all of them were said (`DARNER_NATIVE_RENDER_EVERY`): the rest comes first.
+    for every in [1, 2, ALL - 1, ALL] {
+        let all = run(every, every * 5, true).concat();
+        assert_eq!(all, [whole.repeat(4), vec![0]].concat(), "{every}");
+    }
 }

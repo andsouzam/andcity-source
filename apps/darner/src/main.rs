@@ -210,7 +210,7 @@ enum Command {
         /// Remove the "Darner (shader heap)" profile (requires Administrator).
         #[arg(long, conflicts_with_all = ["mb", "exes"])]
         remove: bool,
-        /// Extra executables to check by name or full path; --mb installs by basename.
+        /// Extra executables, by name or full path. --mb sets the heap for the name, and in the profile a full path has of its own.
         #[arg(long = "exe", value_name = "EXE")]
         exes: Vec<String>,
     },
@@ -383,8 +383,7 @@ fn start(args: Vec<std::ffi::OsString>) -> Result<()> {
             if remove {
                 nvprofile::remove()
             } else if let Some(mb) = mb {
-                let names = nvprofile::exe_names(Some(&nvprofile::own_name()), &exes);
-                nvprofile::install(mb, &names)
+                nvprofile::install(mb, &exes)
             } else {
                 nvprofile::status(&exes)
             }

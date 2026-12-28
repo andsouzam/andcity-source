@@ -222,6 +222,19 @@ fn write_new(folder: &Path, name: &str, bytes: &[u8]) -> io::Result<PathBuf> {
     Err(io::ErrorKind::AlreadyExists.into())
 }
 
+/// The keys' own files in AndCity's folder: `truekeys.ini`, what its last reading said, and what was written of the last two runs, which
+/// is only done for who asks (`log = on`). By their names; those that are not there are left out.
+pub fn keys(home: &Path) -> Vec<(String, PathBuf)> {
+    const RUNS: usize = 2;
+    let run = |name: &str| name.strip_prefix("truekeys-run")?.strip_suffix(".log")?.parse::<u32>().ok();
+    let there = fs::read_dir(home).into_iter().flatten().flatten().filter_map(|e| e.file_name().into_string().ok());
+    let mut runs: Vec<(u32, String)> = there.filter_map(|name| Some((run(&name)?, name))).collect();
+    runs.sort_unstable_by(|a, b| b.cmp(a));
+    let own = ["truekeys.ini", "truekeys-status.txt"].map(str::to_owned).into_iter();
+    let all = own.chain(runs.into_iter().take(RUNS).map(|(_, name)| name)).map(|name| (home.join(&name), name));
+    all.filter(|(path, _)| path.is_file()).map(|(path, name)| (name, path)).collect()
+}
+
 /// Zips what is in the folders of logs (`logs`: each with its name in the zip) and `files` (the same). Where the zip is.
 pub fn collect(logs: &[(&str, PathBuf)], files: &[(&str, PathBuf)], to: &Path, stamp: &str, when: (u16, u16)) -> io::Result<PathBuf> {
     let (mut entries, mut seen) = (Vec::new(), Vec::new());
@@ -268,6 +281,20 @@ mod tests {
         assert_eq!([&first, &second].map(|p| p.file_name().unwrap().to_str().unwrap()), ["darner-logs-t.zip", "darner-logs-t-2.zip"]);
         let read = zip::read(&fs::read(first).unwrap()).unwrap();
         assert_eq!(read, [("logs/play.log".to_owned(), br"in C:\Users\<user>\x".to_vec()), ("settings.ini".to_owned(), b"hdr = on".to_vec())]);
+        fs::remove_dir_all(&at).unwrap();
+    }
+
+    #[test]
+    fn the_keys_and_the_last_two_runs_of_them_are_taken() {
+        let at = std::env::temp_dir().join(format!("darner-zip-keys-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&at);
+        assert!(keys(&at).is_empty(), "no folder");
+        fs::create_dir_all(&at).unwrap();
+        for name in ["truekeys.ini", "truekeys-run9.log", "truekeys-run10.log", "truekeys-run11.log", "truekeys-runs.log", "other.ini"] {
+            fs::write(at.join(name), name).unwrap();
+        }
+        let names: Vec<String> = keys(&at).into_iter().map(|(name, _)| name).collect();
+        assert_eq!(names, ["truekeys.ini", "truekeys-run11.log", "truekeys-run10.log"]);
         fs::remove_dir_all(&at).unwrap();
     }
 }

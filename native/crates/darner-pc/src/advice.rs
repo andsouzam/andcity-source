@@ -8,8 +8,35 @@ use windows_sys::Win32::System::SystemInformation::{GetSystemFirmwareTable, RSMB
 /// The driver keeps little room for programs, and did not let us ask for more.
 static LITTLE_ROOM: AtomicBool = AtomicBool::new(false);
 
+/// The driver's profile for this program.
+static PROFILE: OnceLock<String> = OnceLock::new();
+
+pub(crate) fn driver_profile(name: String) {
+    let _ = PROFILE.set(name);
+}
+
+/// The notice names the profile the driver goes by: a player who set the value may have done so in another one. (How much there is stands in the log.)
+fn little_room(profile: Option<&str>) -> String {
+    let named = profile.map(|name| format!(" in its profile \"{}\"", name.chars().take(32).collect::<String>())).unwrap_or_default();
+    format!("Its room for shaders{named} is small. Start the game as administrator once.")
+}
+
 pub(crate) fn driver_keeps_little_room() {
     LITTLE_ROOM.store(true, Relaxed);
+}
+
+/// Windows does not let the game read the driver's profiles.
+static CLOSED: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn driver_profiles_closed() {
+    CLOSED.store(true, Relaxed);
+}
+
+/// The driver is told to keep none of the programs it compiled on disk: every start takes minutes longer, and the game stutters.
+static NO_FILES: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn driver_keeps_no_files() {
+    NO_FILES.store(true, Relaxed);
 }
 
 /// Once, when everything is in place.
@@ -18,7 +45,13 @@ pub(crate) fn begins() {
         return;
     }
     if LITTLE_ROOM.load(Relaxed) {
-        crate::panels::notice("Graphics driver", "Its room for shaders is small. Start the game as administrator once.");
+        crate::panels::notice("Graphics driver", little_room(PROFILE.get().map(String::as_str)));
+    }
+    if CLOSED.load(Relaxed) {
+        crate::panels::notice("Graphics driver", "Its profiles can only be read as administrator here, so its room for shaders is unknown.");
+    }
+    if NO_FILES.load(Relaxed) {
+        crate::panels::notice("Graphics driver", "Its shader cache is off, so every start is slow. Set Shader Cache Size to Driver Default.");
     }
     if let Some((runs, made_for)) = slow_memory() {
         crate::panels::notice("Memory", format!("It runs at {runs} MT/s and is made for {made_for}: XMP or EXPO is off in the BIOS."));
@@ -75,6 +108,13 @@ mod tests {
             s[at..at + 2].copy_from_slice(&u16::to_le_bytes(value));
         }
         [&s, texts, &[0, 0]].concat()
+    }
+
+    #[test]
+    fn little_room_names_the_profile_the_driver_goes_by() {
+        assert_eq!(little_room(Some("Some game")), "Its room for shaders in its profile \"Some game\" is small. Start the game as administrator once.");
+        assert!(little_room(Some(&"x".repeat(2000))).len() < 120);
+        assert_eq!(little_room(None), "Its room for shaders is small. Start the game as administrator once.");
     }
 
     #[test]

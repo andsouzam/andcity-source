@@ -18,6 +18,7 @@ const ROWS: &[(&str, &str, &[(&str, &str)])] = &[
     ("recording_threads", "DARNER_SUBRENDER_WORKERS", &[("title", "5")]),
     ("stream_budget", "DARNER_STREAM_BUDGET_MB", &[]),
     ("sharp_shadows", "DARNER_SHADOW_FIX", &[]),
+    ("rt_far_objects", "DARNER_RT_FAR_OBJECTS", &[]),
     ("prompts", "DARNER_PROMPTS", &[]),
     ("pc_controls", "DARNER_PC_CONTROLS", &[]),
     ("dualsense", "DARNER_DUALSENSE", &[]),
@@ -110,6 +111,8 @@ pub(crate) fn rows(settings: &Path) {
     crate::engine::budget::configure(kept.get("ultrawide").map(String::as_str), kept.get("ultrawide_scale").map(String::as_str));
     super::at_once::begins(&kept);
     crate::settings::say_the_view(kept.get("view_notice").is_none_or(|v| v != "0"));
+    crate::panels::building::tell(kept.get("building_notice").is_none_or(|v| v != "0"));
+    crate::settings::let_f7(kept.get("view_key").is_none_or(|v| v != "0"));
     crate::render::generate::rest_in_cutscenes(kept.get("cutscene_gate").is_some_and(|v| v == "1"));
 }
 

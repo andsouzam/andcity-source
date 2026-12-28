@@ -58,8 +58,8 @@ pub(super) const STEPS: [Step; 1] = [
     // lists of lighting tiles, the pixel program that writes the light grid, and the shadow mask builders, which go by one answer for both halves of
     // a console wave; and our own programs, among them now the one that gathers the indirect light on NVIDIA's cards too, for the leaves at night. Every
     // other is taken from the file before. 5 and 6: our own programs, for the one that gathers the indirect light, which borrows light for leaves
-    // alone.)
-    Step { file: "render.pack", tag: b"HUSTLER2", version: 5, nvidia: 6, label: "native.step.programs", room: 2 << 30, make: Some(super::programs::make) },
+    // alone. 6 and 8: Clancy v3.1.1 & Darner upstream shader fixes — bumping past 7 skips stale packs from v6 cleanly while compiled PSOs stay cached on disk.)
+    Step { file: "render.pack", tag: b"HUSTLER2", version: 6, nvidia: 8, label: "native.step.programs", room: 2 << 30, make: Some(super::programs::make) },
 ];
 
 /// The raw forms of the programs behind the reflections, for players who want those (`rr_raw`): the program does without. The other pack stays as it

@@ -10,6 +10,7 @@ use super::ahead::{Drawn, Wanted};
 use super::broken::Broken;
 use super::card;
 use super::compiled::{self, Compiled};
+use super::desc::Pipeline;
 use super::device::{self, Device, Parts};
 use super::driver;
 use super::engine::Engine;
@@ -36,8 +37,10 @@ use crate::system::window;
 
 /// The buffer of the tables' words: one for every persistent view, twice, and what draws of [`super::space`]'s frames in flight need besides.
 const TABLES: u64 = 64 << 20;
-/// Threads that make pipelines.
-const PIPELINE_THREADS: usize = 8;
+/// Threads that make pipelines: all the processor has but two, and no fewer than eight. (What nobody waits for yet is made at a low rank.)
+fn pipeline_threads() -> usize {
+    std::thread::available_parallelism().map_or(8, |n| n.get().saturating_sub(2)).max(8)
+}
 /// Threads that lay out textures which came whole with their resource.
 const LOAD_THREADS: usize = 2;
 /// How long a draw waits for its pipeline before it is left out.
@@ -119,7 +122,7 @@ pub unsafe fn install(base: usize, places: &Places) -> Result<(), String> {
     let pack = Arc::new(Pack::open(&places.programs)?.with_others(std::env::var_os("DARNER_PC_RENDER_SWAP").map(Into::into)).with_raw(&places.programs.with_file_name("render.raw.pack")).with_more(&places.more()));
     super::rr::raw_is_there(pack.any_raw());
     let most = std::env::var("DARNER_PC_RENDER_PIPELINES").ok().and_then(|v| v.trim().parse().ok()).unwrap_or_else(kept_here);
-    let pipelines = Pipelines::with(&device, pack.clone(), PIPELINE_THREADS, compiled)?.at_most(most).without(broken(&device, folder.as_deref())).guarded(without_it);
+    let pipelines = Pipelines::with(&device, pack.clone(), pipeline_threads(), compiled)?.at_most(most).without(broken(&device, folder.as_deref())).guarded(without_it);
     let space = Arc::new(Space::new(&device)?);
     let textures = Arc::new(Textures::new(&device)?);
     let tables = Arc::new(space.near(TABLES)?);
@@ -168,8 +171,13 @@ pub unsafe fn install(base: usize, places: &Places) -> Result<(), String> {
         return Err("PC renderer: it is there already".into());
     }
     if let Some(folder) = folder {
-        let known = known(places);
-        thread("pc-met".into(), Box::new(move || met.work(&folder, &known)))?;
+        let (known, r, soon) = (known(places), r.clone(), super::stays_on("DARNER_NATIVE_PIPELINES_SOON"));
+        let make = move |of: &Pipeline| {
+            if soon {
+                r.programs.soon(of);
+            }
+        };
+        thread("pc-met".into(), Box::new(move || met.work(&folder, &known, &make)))?;
     }
     {
         let l = lists.clone();
@@ -224,7 +232,8 @@ pub unsafe fn install(base: usize, places: &Places) -> Result<(), String> {
         let ahead = move || {
             r.programs.ahead(&before);
             let began = Instant::now();
-            let usual = r.programs.usual(&lists, &before);
+            let others = r.programs.usual(&lists, &before);
+            let usual = others.len();
             let took = began.elapsed().as_secs_f64() * 1000.0;
             tracing::info!("PC renderer: made ahead: of {} pipelines this PC drew with, and {usual} more that runs usually draw with ({took:.0} ms)", before.len());
             match driver::wake(&device) {

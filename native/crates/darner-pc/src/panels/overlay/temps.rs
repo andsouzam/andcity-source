@@ -34,6 +34,39 @@ static LOGGED: AtomicBool = AtomicBool::new(false);
 const LOOK_ROUNDS: u32 = 5;
 const LOOKS: usize = 6;
 
+/// The lanes of a card that has too few of them ([`narrow`]) as it was last seen at work, 0 if it has enough.
+static NARROW: AtomicU32 = AtomicU32::new(0);
+/// So few are no slot a card for this game is made for: x8 is usual, on laptops above all, and costs little.
+const FEW_LANES: u32 = 4;
+
+/// The lanes of a card that has few of them while it works. At rest it says nothing: a card may save power there.
+fn narrow(looks: &[Look]) -> Option<u32> {
+    let at_work = looks.iter().filter(|l| l.state == Some(0) && l.busy.is_some_and(|busy| busy >= 50));
+    let lanes: Vec<u32> = at_work.filter_map(|l| l.link).map(|(_, lanes)| lanes).collect();
+    let most = lanes.iter().copied().max()?;
+    (lanes.len() >= LOOKS / 2 && (1..=FEW_LANES).contains(&most)).then_some(most)
+}
+
+/// Keeps what [`narrow`] says of the last looks for F3, and has the log say it once.
+fn lanes_seen(looks: &[Look]) {
+    static SAID: Once = Once::new();
+    let few = narrow(looks);
+    NARROW.store(few.unwrap_or(0), Ordering::Relaxed);
+    if let Some(lanes) = few {
+        SAID.call_once(|| {
+            tracing::warn!(
+                "the card itself: only {lanes} PCIe lanes at work, where a card has 8 or 16: what every frame sends to it takes far longer. Is it in the \
+                 slot nearest to the processor, all the way in, without a riser, and does an SSD share its lanes?"
+            );
+        });
+    }
+}
+
+/// The lanes of our card, if they are too few.
+pub(super) fn few_lanes() -> Option<u32> {
+    Some(NARROW.load(Ordering::Relaxed)).filter(|&lanes| lanes > 0)
+}
+
 /// One look at the card for the log; what the driver does not answer is left out.
 #[derive(Clone, Copy, Debug, Default)]
 struct Look {
@@ -228,6 +261,7 @@ fn run(card: (u32, u32, u32)) {
                 if let Some(line) = line_of(&looks, on_battery()) {
                     tracing::info!("{line}");
                 }
+                lanes_seen(&looks);
                 looks.clear();
             }
         }
@@ -431,6 +465,20 @@ mod tests {
         assert!(line_of(&[a], None).unwrap().ends_with("held by: nothing"));
         assert!(line_of(&[Look { held: Some(0x400), ..a }], None).unwrap().ends_with("held by: reasons without a name here (0x400)"));
         assert!(line_of(&[Look { held: None, ..a }], Some(true)).unwrap().ends_with("held by: not known; the PC runs on its battery"));
+    }
+
+    #[test]
+    fn few_lanes_are_told_only_of_a_card_at_work() {
+        let at = |lanes, state, busy| Look { link: Some((4, lanes)), state: Some(state), busy: Some(busy), ..Look::default() };
+        assert_eq!(narrow(&[at(2, 0, 88); LOOKS]), Some(2));
+        assert_eq!(narrow(&[at(4, 0, 50); LOOKS]), Some(4));
+        assert_eq!(narrow(&[at(8, 0, 88); LOOKS]), None, "usual on laptops");
+        assert_eq!(narrow(&[at(2, 0, 17); LOOKS]), None, "at rest");
+        assert_eq!(narrow(&[at(2, 8, 88); LOOKS]), None, "slowed down to save power");
+        assert_eq!(narrow(&[at(2, 0, 88), at(2, 0, 88), at(2, 0, 17), at(2, 0, 17)]), None, "seen too seldom");
+        assert_eq!(narrow(&[at(2, 0, 88), at(2, 0, 88), at(2, 0, 88), at(16, 0, 88)]), None, "it had them all once");
+        assert_eq!(narrow(&[Look { link: None, ..at(2, 0, 88) }; LOOKS]), None, "not answered");
+        assert_eq!(narrow(&[]), None);
     }
 
     /// The first card NVML has here, whichever it is: only asked.

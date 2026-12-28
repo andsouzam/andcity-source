@@ -219,9 +219,10 @@ fn place(r: RECT) -> Place {
     [r.left, r.top, r.right, r.bottom]
 }
 
-/// The screen with most of the window; before there is one, the first screen, where it will be.
+/// The screen with most of the window; before there is one, the screen where it will be.
 fn its_screen() -> Result<DXGI_OUTPUT_DESC1, String> {
-    let mut at = windows_sys::Win32::Foundation::RECT { left: 0, top: 0, right: 1, bottom: 1 };
+    let first = crate::system::screens::first().map(|s| s.all);
+    let mut at = first.unwrap_or(windows_sys::Win32::Foundation::RECT { left: 0, top: 0, right: 1, bottom: 1 });
     if let Some(window) = window::handle() {
         let mut its = at;
         // SAFETY: a plain question; Windows takes any number for a window.

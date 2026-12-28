@@ -250,6 +250,8 @@ pub enum PromptMode {
     /// Keyboard key caps while `bindings.ini` is active, stock Xbox icons otherwise.
     #[default]
     Auto,
+    /// As `Auto`, but only a key brings the key caps back, not the mouse.
+    NoMouse,
     /// Force PC keyboard & mouse key caps matching `bindings.ini`.
     Keys,
     /// Keep stock Xbox icons.
@@ -261,11 +263,12 @@ pub enum PromptMode {
 }
 
 impl PromptMode {
-    pub const ALL: [Self; 5] = [Self::Auto, Self::Keys, Self::Xbox, Self::PlayStation, Self::Nintendo];
+    pub const ALL: [Self; 6] = [Self::Auto, Self::NoMouse, Self::Keys, Self::Xbox, Self::PlayStation, Self::Nintendo];
 
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Auto => "auto",
+            Self::NoMouse => "nomouse",
             Self::Keys => "keys",
             Self::Xbox => "xbox",
             Self::PlayStation => "playstation",
@@ -276,6 +279,7 @@ impl PromptMode {
     fn parse(s: &str) -> Option<Self> {
         Some(match s.trim().to_ascii_lowercase().as_str() {
             "auto" => Self::Auto,
+            "nomouse" => Self::NoMouse,
             "keys" | "keycaps" | "keyboard" | "kb" => Self::Keys,
             "xbox" => Self::Xbox,
             "playstation" | "ps" | "dualsense" => Self::PlayStation,
@@ -291,11 +295,13 @@ impl PromptMode {
 pub(crate) struct VehicleSettings {
     pub keyboard_driving: bool,
     pub auto_center: AutoCenterMode,
+    /// `GasRiseMs`: milliseconds until a held gas key gives full gas (0: at once).
+    pub gas_rise_ms: u16,
 }
 
 impl Default for VehicleSettings {
     fn default() -> Self {
-        Self { keyboard_driving: true, auto_center: AutoCenterMode::Auto }
+        Self { keyboard_driving: true, auto_center: AutoCenterMode::Auto, gas_rise_ms: 0 }
     }
 }
 
@@ -403,6 +409,8 @@ Prompts = auto
 AutoPadLayout = 1
 KeyboardDriving = 1
 VehicleAutoCenter = auto
+# Milliseconds until a held gas key gives full gas in cars and boats (0-5000; 0: at once).
+GasRiseMs = 0
 NativeActions = 1
 WheelWeaponSwitch = 1
 Headlights = H
@@ -591,6 +599,7 @@ impl FlightControls {
         let yaw_stole_rb = b.buttons.iter().any(|&(vk, bit)| {
             bit == RIGHT_SHOULDER && vk != 0 && yaw.contains(&vk)
         });
+        let mut swapped = false;
         let space_is_only_x = b.buttons.contains(&(0x20, X))
             && !b.buttons.iter().any(|&(vk, bit)| vk == 0x20 && bit != X);
         if yaw_stole_rb && space_is_only_x && !yaw.contains(&0x20) {
@@ -601,11 +610,14 @@ impl FlightControls {
             if first(X) == Some(0x20) && first(RIGHT_SHOULDER) == Some(b.aircraft_yaw_left)
                 && flight.remaining(0x20) != 0 && flight.remaining(b.aircraft_yaw_left) != 0
             {
-                flight.caps = darner_game::prompts::KeyCapLayout::foot(|source| match source {
-                    7 => 11, 11 => 7, other => other,
-                });
+                swapped = true;
             }
         }
+        // Shift is A's first key and lowers the nose here: the prompts name the one that is left, where there is a cap for it.
+        let mut of_a = b.buttons.iter().filter(|&&(vk, bit)| bit == A && vk != 0).map(|&(vk, _)| vk);
+        let left = of_a.clone().find(|&vk| flight.remaining(vk) == vk);
+        let own_a = left.is_some() && of_a.next().is_some_and(|vk| flight.remaining(vk) == 0) && literal_keys(b, A).next() == left;
+        flight.caps = darner_game::prompts::KeyCapLayout::flying(swapped, own_a);
         flight
     }
 
@@ -1041,6 +1053,10 @@ fn decode_bindings(file: &str) -> Decoded {
             }
             if out.eq_ignore_ascii_case("VehicleAutoCenter") || out.eq_ignore_ascii_case("vehicle_auto_center") {
                 b.vehicle.auto_center = AutoCenterMode::parse(input).ok_or_else(err)?;
+                return Ok(());
+            }
+            if out.eq_ignore_ascii_case("GasRiseMs") || out.eq_ignore_ascii_case("gas_rise_ms") {
+                b.vehicle.gas_rise_ms = input.trim().parse().ok().filter(|ms| *ms <= 5000).ok_or_else(err)?;
                 return Ok(());
             }
             if out.eq_ignore_ascii_case("NativeActions") || out.eq_ignore_ascii_case("native_actions") {
@@ -1833,6 +1849,14 @@ pub fn set_vehicle_auto_center_mode(mode: AutoCenterMode) -> Result<PathBuf, Str
     mutate_key("VehicleAutoCenter", &["vehicle_auto_center"], mode.as_str())
 }
 
+pub fn gas_rise_ms() -> u16 {
+    load_bindings().map_or(0, |b| b.vehicle.gas_rise_ms)
+}
+
+pub fn set_gas_rise_ms(ms: u16) -> Result<PathBuf, String> {
+    mutate_key("GasRiseMs", &["gas_rise_ms"], &ms.min(5000).to_string())
+}
+
 pub fn native_actions_enabled() -> bool {
     load_bindings().is_some_and(|b| b.native_actions.enabled)
 }
@@ -2132,6 +2156,7 @@ struct Mouse {
     window: usize,
     routing: HeldLayout,
     triggers: AnalogTriggers,
+    gas: truekeys_controls::gas::Gas,
     velocity: [f32; 2],
     stick: [f32; 2],
     /// Positional 360-degree virtual stick for Weapon Wheel (`Tab`), `Alt`
@@ -2265,7 +2290,7 @@ struct GameplayControls {
 }
 
 // Read from the original mask, so swaps and cycles cannot cascade.
-fn route_bits(layout: PadLayout, pressed: u32) -> u32 {
+pub(crate) fn route_bits(layout: PadLayout, pressed: u32) -> u32 {
     if pressed == 0 || layout == PadLayout::default() {
         return pressed;
     }
@@ -2522,7 +2547,7 @@ fn eval_pad(
     }
 }
 
-/// How far keys push the sticks while a menu or the map is up, as the bits of 0.1 to 1. 0: `DARNER_KEY_STICK_MENU` was not looked at yet.
+/// How far keys push the sticks while the map is up, as the bits of 0.1 to 1. 0: `DARNER_KEY_STICK_MENU` was not looked at yet.
 static KEY_STICK_MENU: AtomicU32 = AtomicU32::new(0);
 
 fn key_stick_menu() -> f32 {
@@ -2542,7 +2567,11 @@ fn menu_push(said: Option<&str>) -> f32 {
     said.and_then(|s| s.trim().parse::<f32>().ok()).filter(|f| f.is_finite()).map_or(0.5, |f| f.clamp(0.1, 1.0))
 }
 
-fn slowed_in_menus(pad: &mut PadState, times: f32) {
+/// Only the map's keys are slowed. A menu moves its selection by one for a push that is far enough, and half a push is not: WASD did nothing there.
+fn slowed_on_map(pad: &mut PadState, ui: UiMode, times: f32) {
+    if ui != UiMode::Map {
+        return;
+    }
     for stick in [&mut pad.left_x, &mut pad.left_y, &mut pad.right_x, &mut pad.right_y] {
         *stick *= times;
     }
@@ -2698,7 +2727,7 @@ pub(super) fn sample(window: Option<HWND>, lost: bool, mut keys: Keys, physical:
     let radio_buttons = if radio { on_radio(held) } else { 0 };
     let held = |vk: u8| !(radio && matches!(vk, WHEEL_UP | WHEEL_DOWN)) && held(vk);
     // Keys of the game's own actions are nobody else's where these exist. (Under the phone they are the pad's.)
-    let took = crate::actions::poll(held, actual_seat, in_world && !phone_up, radial_wheel);
+    let took = crate::actions::poll(held, &b.focus, actual_seat, in_world && !phone_up, radial_wheel);
     let (all, keys) = (held, keys.without(took.claimed));
     let held = |vk: u8| {
         !took.claimed.has(vk) && if is_mouse_button(vk) || matches!(vk, WHEEL_UP | WHEEL_DOWN) { all(vk) } else { key_held(keys, vk) }
@@ -2840,6 +2869,12 @@ pub(super) fn sample(window: Option<HWND>, lost: bool, mut keys: Keys, physical:
         if drags_left || mouse_flies { [0.0; 2] } else { m.stick },
         gameplay_controls,
     );
+    // (Aircraft, passengers, wheels and menus keep the trigger as it is.)
+    let gas = route_driving && !phone_up && pad.right_trigger > 0.0;
+    let risen = m.gas.step(ms, gas, b.vehicle.gas_rise_ms);
+    if gas {
+        pad.right_trigger *= risen;
+    }
     if drags_left {
         [pad.left_x, pad.left_y] = m.stick;
     }
@@ -2849,9 +2884,7 @@ pub(super) fn sample(window: Option<HWND>, lost: bool, mut keys: Keys, physical:
     pad = took.over(pad);
     pad.buttons |= phone_pad.buttons | radio_buttons;
     pad.right_trigger = pad.right_trigger.max(phone_pad.right_trigger);
-    if ui != UiMode::None || crate::mouselook::menu_or_paused().is_some() {
-        slowed_in_menus(&mut pad, key_stick_menu());
-    }
+    slowed_on_map(&mut pad, ui, key_stick_menu());
     Some(m.triggers.finish(pad, on_foot && !unlocked))
 }
 
@@ -3065,7 +3098,7 @@ pub(crate) fn window_message(hwnd: HWND, message: u32, wparam: usize, lparam: is
                 | wm::WM_MOUSEWHEEL
         )
     {
-        crate::pad::note_input(crate::pad::LastInput::KeyboardMouse);
+        crate::pad::note_mouse();
     }
     // The title's menus and map: the cursor shows and is theirs.
     let ui = crate::mouselook::ui_mode();
@@ -3225,6 +3258,12 @@ mod tests {
     #[test]
     fn keys_push_the_sticks_half_in_menus() {
         assert_eq!([None, Some(""), Some("1"), Some("9"), Some("0")].map(menu_push), [0.5, 0.5, 1.0, 1.0, 0.1]);
+        let pushed = |ui| {
+            let mut pad = PadState { left_y: -1.0, right_x: 1.0, ..Default::default() };
+            slowed_on_map(&mut pad, ui, 0.5);
+            [pad.left_y, pad.right_x]
+        };
+        assert_eq!([UiMode::Map, UiMode::Menu, UiMode::None].map(pushed), [[-0.5, 0.5], [-1.0, 1.0], [-1.0, 1.0]]);
     }
 
     #[test]
@@ -4662,6 +4701,7 @@ mod tests {
         let b = parse(
             "KeyboardDriving = 0\n\
              VehicleAutoCenter = off\n\
+             GasRiseMs = 400\n\
              Focus = CapsLock, Mouse4\n\
              Handbrake = none\n\
              AircraftYawLeft = Mouse4\n\
@@ -4671,6 +4711,7 @@ mod tests {
         .expect("extended bindings parse");
         assert!(!b.vehicle.keyboard_driving);
         assert_eq!(b.vehicle.auto_center, AutoCenterMode::Off);
+        assert_eq!((b.vehicle.gas_rise_ms, VehicleSettings::default().gas_rise_ms), (400, 0));
         assert_eq!(b.focus, vec![0x14, 5]);
         assert_eq!(b.handbrake, 0);
         assert_eq!(b.aircraft_yaw_left, 5);
@@ -5098,6 +5139,8 @@ mod tests {
         let key = |control| normal.iter().find(|(c, _)| *c == control).unwrap().1[0];
         assert_eq!(b.flight.caps.foot_label(7), Some(11));
         assert_eq!(b.flight.caps.foot_label(11), Some(7));
+        assert_eq!(b.flight.caps.driving_label(6), Some(6), "not Shift, which lowers the nose");
+        assert_eq!((literal_keys(&b, A).next(), flight_pad(&b, &[13], Seat::AircraftPilot, UiMode::None).buttons), (Some(13), A));
         let (yaw, fire) = (key(C::RightShoulder), key(C::X));
         assert_eq!((yaw, fire), (b'Q', 0x20));
         let fly = |vks: &[u8]| flight_pad(&b, vks, Seat::AircraftPilot, UiMode::None);
@@ -5170,6 +5213,7 @@ mod tests {
             ("switch", PromptMode::Nintendo),
             ("switch-pro", PromptMode::Nintendo),
             ("auto", PromptMode::Auto),
+            ("nomouse", PromptMode::NoMouse),
             ("keys", PromptMode::Auto),
         ] {
             let b = parse(&format!("Enabled = 0\nPrompts = {style}")).unwrap();

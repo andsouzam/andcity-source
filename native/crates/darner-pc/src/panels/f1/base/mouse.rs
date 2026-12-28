@@ -451,7 +451,7 @@ pub(crate) const CONTROLS: &[ControlMeta] = &[
         key: "map_key",
         aliases: &[],
         label: "Map",
-        about: "Opens the map (MAP) anywhere, without the pause menu. Needs build b99f876b (script hook). The key does nothing else. Unbound by default.",
+        about: "Opens the map (MAP) while you play: on foot, in a vehicle or flying, without the pause menu. In the pause menu it does nothing. Needs build b99f876b (script hook). The key does nothing else. Unbound by default.",
         default_text: "none",
     },
     ControlMeta {
@@ -1009,6 +1009,24 @@ pub(crate) fn binding_text(row: &str) -> Option<String> {
     CONTROLS.iter().any(|m| m.key == row).then(|| joined(&keys_of(row)))
 }
 
+/// The rows whose key does another thing on foot than their button's name says, while keys follow the game's layout for the pad (`AutoPadLayout`).
+const MOVED: [&str; 4] = ["sprint", "jump", "reload", "crouch"];
+
+/// The text that names a row. The usual names are those of the game's own layout "Default", where A jumps; with keys that follow the layout, the line `A`
+/// runs on foot in any of them, `X` jumps, `B` fights and reloads and `LS` crouches, so those four have other names then.
+pub(crate) fn name_key(row: &str) -> String {
+    named(row, mnk::auto_pad_layout_enabled() && !truekeys::on())
+}
+
+fn named(row: &str, follows: bool) -> String {
+    format!("look.bind.{row}{}", if follows && MOVED.contains(&row) { ".moved" } else { "" })
+}
+
+/// The other row on the same line of `bindings.ini`: a key on one of them does what both say.
+pub(crate) fn shares_with(row: &str) -> Option<&'static str> {
+    line_of(row).and_then(|(_, rows)| rows.iter().copied().find(|&other| other != row))
+}
+
 /// `vk` in the place of the row's first key.
 pub(crate) fn rebind_control(row: &str, vk: u8) -> Result<(String, PathBuf), String> {
     let (new, mut keys) = (vk_name(normalize_rebind_vk(vk)), keys_of(row));
@@ -1218,6 +1236,21 @@ pub(crate) fn set_vehicle_auto_center_mode(mode: AutoCenterMode) -> Result<PathB
     mnk::set_vehicle_auto_center_mode(mode)
 }
 
+/// How long a held gas key takes to full gas, in milliseconds.
+pub(crate) fn gas_rise() -> u16 {
+    if truekeys::on() {
+        return truekeys::mouse("gas_rise_ms").and_then(|text| text.parse().ok()).unwrap_or(0);
+    }
+    mnk::gas_rise_ms()
+}
+
+pub(crate) fn set_gas_rise(ms: u16) -> Result<PathBuf, String> {
+    if truekeys::on() {
+        return truekeys::set_mouse("gas_rise_ms", &ms.to_string());
+    }
+    mnk::set_gas_rise_ms(ms)
+}
+
 /// The numbers of an unknown pad's buttons; none: its maker's layout.
 pub(crate) fn set_pad_buttons(map: Option<&str>) -> Result<PathBuf, String> {
     pads::set_button_map(map);
@@ -1357,5 +1390,29 @@ impl ControlsImport {
         .count()
             + self.binds.len()
             + self.vibration.len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn four_rows_are_named_by_what_they_do_while_keys_follow_the_games_layout() {
+        for row in MOVED {
+            assert_eq!([named(row, false), named(row, true)], [format!("look.bind.{row}"), format!("look.bind.{row}.moved")]);
+            for key in [named(row, false), named(row, true)] {
+                assert!(crate::panels::f1::base::core::i18n::lookup(&key).is_some(), "{key}");
+            }
+        }
+        assert_eq!(named("cover", true), "look.bind.cover");
+    }
+
+    #[test]
+    fn two_rows_of_one_button_name_each_other() {
+        for (one, other) in [("sprint", "confirm"), ("reload", "cancel"), ("dpad_right", "interact")] {
+            assert_eq!((shares_with(one), shares_with(other)), (Some(other), Some(one)));
+        }
+        assert_eq!((shares_with("jump"), shares_with("screenshot")), (None, None));
     }
 }

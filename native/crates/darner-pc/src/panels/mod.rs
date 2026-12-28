@@ -8,6 +8,7 @@ pub(crate) mod building;
 mod f1;
 mod map_view;
 pub(crate) use f1::{benchmark_goes_on, set_by_rows};
+pub(crate) use f1::base::folders::home as darner_folder;
 pub(crate) use f1::base::rig::{on_wine, windows_build};
 mod figures;
 mod limits;
@@ -467,16 +468,18 @@ fn which(wparam: usize, lparam: isize) -> u8 {
 
 /// What the menu is asked by the keys that are held, as Darner has them.
 fn wanted(keys: &[u8]) -> u32 {
+    let alt = keys.iter().any(|&vk| matches!(vk, 0x12 | 0xa4 | 0xa5));
     let of = |&vk: &u8| match vk {
         0x70 | 0x79 => f1::TOGGLE,
         0x26 => f1::UP,
         0x28 => f1::DOWN,
         0x25 => f1::LEFT,
         0x27 => f1::RIGHT,
-        0x0d => f1::CONFIRM,
+        0x0d if !alt => f1::CONFIRM,
         0x1b => f1::BACK,
         0x21 | b'Q' => f1::PREV_PAGE,
-        0x22 | 0x09 | b'E' => f1::NEXT_PAGE,
+        0x22 | b'E' => f1::NEXT_PAGE,
+        0x09 if !alt => f1::NEXT_PAGE,
         b' ' | b'R' => f1::RESET,
         b'F' | b'Y' => f1::RESET_ALL,
         _ => 0,

@@ -14,6 +14,8 @@ use std::time::{Duration, Instant};
 
 use darner_core::text::read as text_of;
 
+use crate::keys::{Keys, MOUSE};
+
 const FILE: &str = "truekeys.ini";
 /// The file as it is made for a player who has none.
 const USUAL: &str = include_str!("../../../truekeys/config/truekeys.ini");
@@ -74,7 +76,15 @@ fn begin(game: &Path) -> std::io::Result<()> {
         if leans.is_some() {
             tracing::info!(file = %file.display(), "keyboard and mouse: Num8 and Num5 lean on motorbikes and bicycles now");
         }
-        if let Some(text) = leans.or(turns).or(boosts) {
+        let answers = answering(leans.as_ref().or(turns.as_ref()).or(boosts.as_ref()).unwrap_or(&theirs));
+        if answers.is_some() {
+            tracing::info!(file = %file.display(), "keyboard and mouse: G answers at the wheel too now, not only with the horn");
+        }
+        let plays = playing(answers.as_ref().or(leans.as_ref()).or(turns.as_ref()).or(boosts.as_ref()).unwrap_or(&theirs));
+        if plays.is_some() {
+            tracing::info!(file = %file.display(), "keyboard and mouse: I J K L are the right stick in the arcade's games too now");
+        }
+        if let Some(text) = plays.or(answers).or(leans).or(turns).or(boosts) {
             crate::mnk::save_atomic(&file, &text)?;
         }
         return Ok(());
@@ -221,6 +231,46 @@ fn leaning(text: &str) -> Option<String> {
     changed.then(|| lines.join(end) + end)
 }
 
+/// A file made before the usual one had it, with the pad's A for prompts at the wheel on G: they showed G, which was the horn alone.
+/// `None`: G is something else there.
+fn answering(text: &str) -> Option<String> {
+    let mut section = "";
+    let mut changed = false;
+    let lines: Vec<String> = text
+        .lines()
+        .map(|line| {
+            let bare = line.split('#').next().unwrap_or("").trim();
+            if let Some(name) = bare.strip_prefix('[') {
+                section = name.split([']', ':']).next().unwrap_or("").trim();
+            }
+            let horn = section.eq_ignore_ascii_case("vehicle")
+                && bare.split_once('=').is_some_and(|(key, what)| key.trim().eq_ignore_ascii_case("G") && what.trim().eq_ignore_ascii_case("VEH_HORN"));
+            changed |= horn;
+            if horn { "G = VEH_HORN INTERACT_LOCKON_POS INTERACT_POS".to_owned() } else { line.to_owned() }
+        })
+        .collect();
+    let end = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    changed.then(|| lines.join(end) + end)
+}
+
+/// A file made before the usual one had them, with the right stick's actions of the arcade's games on the keys that are that stick in stores. `None`: none
+/// of them is as the usual one was then.
+fn playing(text: &str) -> Option<String> {
+    const NEW: &str = " MINIGAME_ROTATE_RIGHT_STICK_";
+    let usual: Vec<(&str, &str)> = USUAL.lines().filter_map(|line| Some((line.split_once(NEW)?.0, line))).filter(|(was, _)| was.contains("SCRIPT_RIGHT_AXIS_")).collect();
+    let mut changed = false;
+    let lines: Vec<&str> = text
+        .lines()
+        .map(|line| {
+            let new = usual.iter().find(|(was, _)| line.trim() == *was).map(|(_, new)| *new);
+            changed |= new.is_some();
+            new.unwrap_or(line)
+        })
+        .collect();
+    let end = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    changed.then(|| lines.join(end) + end)
+}
+
 /// Whether a key of the file's section `[native]` has an action.
 fn native_has(text: &str, key: &str, action: &str) -> bool {
     let within = text.lines().skip_while(|line| !line.trim().eq_ignore_ascii_case("[native]")).skip(1);
@@ -228,6 +278,40 @@ fn native_has(text: &str, key: &str, action: &str) -> bool {
 }
 
 static BEGAN: AtomicBool = AtomicBool::new(false);
+
+/// The keys that confirm in the game's menus, by its file as it was at the start.
+static CONFIRMS: OnceLock<Keys> = OnceLock::new();
+
+/// Those of a file: the game's own key for it, and what stands for that key in menus.
+fn confirming(text: &str) -> Keys {
+    let (mut section, mut own, mut others) = ("", Vec::new(), Vec::new());
+    for line in text.lines() {
+        let line = line.split('#').next().unwrap_or("").trim();
+        if let Some(name) = line.strip_prefix('[') {
+            section = name.split([']', ':']).next().unwrap_or("").trim();
+        } else if let Some((key, what)) = line.split_once('=') {
+            let mut what = what.split_whitespace();
+            if section.eq_ignore_ascii_case("native") && what.clone().any(|w| w == "FRONTEND_ACCEPT") {
+                own.push(key.trim());
+            } else if section.eq_ignore_ascii_case("menu") {
+                others.extend(what.find_map(|w| w.strip_prefix("key:")).map(|stands_for| (key.trim(), stands_for)));
+            }
+        }
+    }
+    let stand_ins = others.iter().filter(|(_, stands_for)| own.iter().any(|key| key.eq_ignore_ascii_case(stands_for))).map(|(key, _)| *key);
+    own.iter().copied().chain(stand_ins).filter_map(pad::key).collect()
+}
+
+/// Whether one of these keys confirms in the game's menus: TrueKeys presses it there itself, and no pad shows it.
+pub(crate) fn confirms(held: Keys) -> bool {
+    let of = CONFIRMS.get().map_or(Keys::default(), |keys| keys.and(held));
+    takes_pads() && (!of.without(MOUSE).is_empty() || !of.is_empty() && pad::click_confirms())
+}
+
+/// It leaves mouse and keys alone: a panel has them, or what is pressed was for an entry of ours in the game's menu.
+fn held_out() -> bool {
+    crate::held_out() || crate::frame::kept()
+}
 
 /// What turns the camera while TrueKeys plays, for [`crate::aim`].
 static CAMERA: truekeys_controls::darner_camera::Camera = truekeys_controls::darner_camera::Camera {
@@ -263,12 +347,14 @@ pub(crate) unsafe fn install(base: usize, game: &Path) {
     if let Err(e) = begin(game) {
         tracing::warn!("keyboard and mouse: truekeys.ini could not be made ({e}); TrueKeys plays with its usual keys");
     }
+    let theirs = file().and_then(|file| text_of(&file).ok());
+    let _ = CONFIRMS.set(confirming(theirs.as_deref().unwrap_or(USUAL)));
     let Some(folder) = folder() else { return };
     crate::mouselook::watched_elsewhere(base);
     truekeys_controls::darner_camera::tell_of_camera(&CAMERA);
     let folder = folder.as_os_str().encode_wide().chain([u16::from(b'\\')]).collect();
     // SAFETY: the caller's promise.
-    let began = unsafe { truekeys_runtime::truekeys_start(base, folder, crate::held_out, |line| tracing::info!("TrueKeys: {}", line.trim_end())) };
+    let began = unsafe { truekeys_runtime::truekeys_start(base, folder, held_out, |line| tracing::info!("TrueKeys: {}", line.trim_end())) };
     BEGAN.store(began, Relaxed);
     if !began {
         tracing::warn!("keyboard and mouse: TrueKeys could not begin; F1 has Darner's own controls instead");
@@ -397,7 +483,7 @@ mod tests {
         // The usual one as it was, with a player's own change in it.
         let before: String = with(USUAL, "sensitivity", "2.50")
             .lines()
-            .filter(|l| *l != "B = VEH_CAR_BOOST VEH_HORN" && *l != "G = VEH_HORN")
+            .filter(|l| *l != "B = VEH_CAR_BOOST VEH_HORN" && *l != "G = VEH_HORN INTERACT_LOCKON_POS INTERACT_POS")
             .map(|l| format!("{l}\r\n"))
             .collect::<String>()
             .replace("H = VEH_HEADLIGHT_NEXT", "G = VEH_HORN\r\nH = VEH_HEADLIGHT_NEXT");
@@ -436,6 +522,46 @@ mod tests {
         assert_eq!(turning("[vehicle]\nW = VEH_ACCELERATE\n"), None);
         // (Its other sections' names for the wheel's stick are none of this.)
         assert!(turning("[foot : common]\nW = tap:HUD_QUICK_SELECT_RIGHT_AXIS_Y # J\n").is_some());
+    }
+
+    #[test]
+    fn a_file_from_before_plays_the_arcades_games() {
+        let was = |line: &str| line.split(" MINIGAME_ROTATE_RIGHT_STICK_").next().unwrap().to_owned();
+        let old = |line: &str| if line.contains("SCRIPT_RIGHT_AXIS_") { was(line) } else { line.to_owned() };
+        let before: String = USUAL.lines().map(|l| old(l) + "\r\n").collect();
+        assert_eq!(before.lines().zip(USUAL.lines()).filter(|(a, b)| a != b).count(), 4);
+        let after = playing(&before).expect("they are put in");
+        assert!(after.lines().eq(USUAL.lines()) && !after.replace("\r\n", "").contains('\n'));
+        // Once, and not where the player has something of their own on the key.
+        assert_eq!((playing(&after), playing("[foot]\nJ = PHONE\nL = SCRIPT_RIGHT_AXIS_X\n")), (None, None));
+        // All six axes both ways.
+        for axis in ["ROTATE_RIGHT_STICK_X", "ROTATE_RIGHT_STICK_Y", "TOPDOWN_AIM_LR", "TOPDOWN_AIM_UD", "ARCADE_HUNTER_CROSSHAIR_X", "ARCADE_HUNTER_CROSSHAIR_Y"] {
+            let of = |end: &str| USUAL.lines().filter(|l| !l.starts_with('#') && l.split_whitespace().any(|w| w == format!("MINIGAME_{axis}{end}"))).count();
+            assert_eq!((of(""), of("*-1")), (1, 1), "{axis}");
+        }
+    }
+
+    #[test]
+    fn a_file_from_before_answers_at_the_wheel() {
+        let own = with(USUAL, "sensitivity", "2.50");
+        let before = own.replace("G = VEH_HORN INTERACT_LOCKON_POS INTERACT_POS", "G = VEH_HORN");
+        assert_ne!(before, own);
+        assert_eq!(answering(&before), Some(own.clone()));
+        // Once, not in the usual one, and only the horn's own line at the wheel.
+        assert_eq!((answering(&own), answering(USUAL)), (None, None));
+        assert_eq!(answering("[native]\nG = VEH_HORN\n[vehicle]\nG = VEH_HORN PHONE\nN = VEH_HORN\n[foot]\nG = VEH_HORN\n"), None);
+        // With the nitro key put in just before.
+        let new = answering(&boosting("[native]\nG = VEH_HORN\nB = VEH_CAR_BOOST\n[vehicle]\nA = @STEER_LEFT\n").unwrap()).unwrap();
+        assert!(new.contains("\nG = VEH_HORN INTERACT_LOCKON_POS INTERACT_POS\n"), "{new}");
+    }
+
+    #[test]
+    fn the_keys_that_confirm_are_the_files() {
+        let of = |text: &str| confirming(text).iter().collect::<Vec<_>>();
+        // The left button, Enter, Space.
+        assert_eq!(of(USUAL), [0x01, 0x0D, 0x20]);
+        assert_eq!(of("[native]\nE = JUMP FRONTEND_ACCEPT # so\n[menu : -]\nenter = key:e\nMouse1 = key:Space\nWheelUp = key:E\n[foot]\nQ = key:E\n"), [0x0D, 0x45]);
+        assert!(of("[native]\nSpace = JUMP\n[menu]\nEnter = key:Space\n").is_empty());
     }
 
     #[test]

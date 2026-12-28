@@ -11,13 +11,13 @@ use super::super::{State, extra, lighting};
 /// What the rows of AndCity's own controls say while TrueKeys has the keyboard and the mouse.
 const TRUEKEYS: &str = "This is for AndCity's own controls. TrueKeys has the keyboard and mouse now: its keys and options are in truekeys.ini.";
 
-/// Such a row.
+/// Such a row. (Not the buttons' pictures: TrueKeys draws a controller's as that row says.)
 fn of_darners_controls(item: Item) -> bool {
     match item {
         Item::Bind(_) | Item::KeybindPresets | Item::KeyboardDriving | Item::Profile => true,
         Item::Start(i) => matches!(
             extra::STARTS[i].key,
-            "prompts" | "mouse_capture" | "native_mouse" | "lmb_melee" | "menu_mouse" | "wheel_invert" | "mouse_linear_look" | "wheel_sensitivity"
+            "mouse_capture" | "native_mouse" | "lmb_melee" | "menu_mouse" | "wheel_invert" | "mouse_linear_look" | "wheel_sensitivity"
                 | "map_drag_invert" | "map_drag_sensitivity" | "map_key_speed" | "wheel_hold" | "bindings_only" | "lt_strength" | "rt_strength" | "strength_step"
         ),
         _ => false,
@@ -31,7 +31,7 @@ pub(in crate::panels::f1) fn left_out(item: Item) -> bool {
 
 /// Rows of the menu's own file that do what they say here: the menu's own, the figures of F9, and the mouse's.
 const WORKS: &[&str] =
-    &["perf_overlay", "panel_shown", "menu_layout", "menu_graphs", "picture_preset", "aspect_ratio", "sensitivity", "invert_y", "vehicle_auto_center", "cutscene_gate", "cutscene_bars", "view_notice", "lt_strength", "rt_strength",
+    &["perf_overlay", "panel_shown", "menu_layout", "menu_graphs", "picture_preset", "aspect_ratio", "sensitivity", "invert_y", "vehicle_auto_center", "gas_rise", "cutscene_gate", "cutscene_bars", "view_notice", "view_key", "building_notice", "lt_strength", "rt_strength",
       "strength_step", "trigger_vibration_strength", "preload_workers", "ultrawide", "ultrawide_scale", "vram_mode"];
 
 /// Rows whose question this program does not have: what it always does.
@@ -95,4 +95,15 @@ pub(in crate::panels::f1) fn not_ready(s: &State, item: Item) -> Option<&'static
 /// The same for a row of the menu's own file.
 pub(in crate::panels::f1) fn start(row: &str) -> bool {
     !lighting::locked(row) && (WORKS.contains(&row) || row.starts_with("vibration_") || super::at_once::is(row) || super::begin::has(row) || super::ours::is(row))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_buttons_pictures_can_be_chosen_with_truekeys_too() {
+        let of = |key: &str| of_darners_controls(Item::Start(extra::STARTS.iter().position(|s| s.key == key).expect("a row")));
+        assert!(!of("prompts") && of("mouse_capture") && of("map_key_speed"));
+    }
 }

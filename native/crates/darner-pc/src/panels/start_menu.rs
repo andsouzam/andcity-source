@@ -804,11 +804,12 @@ pub(crate) fn poll(keys: &[u8], pad_state: &pad::PadState, picture: [u32; 2], no
             stick_step = stick_y;
         }
 
+        let alt_held = keys.iter().any(|&vk| matches!(vk, 0x12 | 0xA4 | 0xA5));
         let up = fresh_keys.iter().any(|&vk| matches!(vk, 0x26 | b'W')) || (fresh_pad & pad::UP != 0) || stick_step < 0;
         let down = fresh_keys.iter().any(|&vk| matches!(vk, 0x28 | b'S')) || (fresh_pad & pad::DOWN != 0) || stick_step > 0;
         let left = fresh_keys.iter().any(|&vk| matches!(vk, 0x25 | b'A')) || (fresh_pad & pad::LEFT != 0);
         let right = fresh_keys.iter().any(|&vk| matches!(vk, 0x27 | b'D')) || (fresh_pad & pad::RIGHT != 0);
-        let confirm = fresh_keys.iter().any(|&vk| matches!(vk, 0x0D | 0x20)) || (fresh_pad & (pad::A | pad::MENU) != 0);
+        let confirm = fresh_keys.iter().any(|&vk| (vk == 0x20) || (vk == 0x0D && !alt_held)) || (fresh_pad & (pad::A | pad::MENU) != 0);
         let back = fresh_keys.iter().any(|&vk| matches!(vk, 0x1B | 0x11 | 0xA2 | 0xA3)) || (fresh_pad & pad::B != 0);
         let esc_only = fresh_keys.contains(&0x1B) || (fresh_pad & pad::B != 0);
         let new_profile = fresh_keys.contains(&b'N') || (fresh_pad & pad::X != 0);

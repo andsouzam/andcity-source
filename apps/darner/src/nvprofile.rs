@@ -178,6 +178,24 @@ pub fn own_path() -> Result<String> {
     lookup_name(path.to_str().context("executable path is not valid Unicode")?)
 }
 
+/// The full paths whose own entries count: this executable, the game's program that it starts
+/// (`native\darner.exe` beside it: that one draws, so its entry decides), and what `--exe` names in full.
+fn paths(own: &str, there: impl Fn(&str) -> bool, extra: &[String]) -> Vec<String> {
+    let mut paths = vec![own.to_owned()];
+    let native = own.rsplit_once('\\').map(|(folder, _)| format!(r"{folder}\native\darner.exe"));
+    let named = extra.iter().filter_map(|exe| lookup_name(exe).ok()).filter(|exe| exe.contains('\\'));
+    for path in native.filter(|path| there(path)).into_iter().chain(named) {
+        if !paths.iter().any(|p| p.eq_ignore_ascii_case(&path)) {
+            paths.push(path);
+        }
+    }
+    paths
+}
+
+fn is_there(path: &str) -> bool {
+    std::path::Path::new(path).is_file()
+}
+
 fn status_names(own: &str, extra: &[String]) -> Result<Vec<String>> {
     let mut names = vec![lookup_name(own)?];
     for exe in extra {
@@ -471,7 +489,10 @@ fn describe(value: Option<u32>) -> String {
 }
 
 pub fn status(extra: &[String]) -> Result<()> {
-    let names = status_names(&own_path()?, extra)?;
+    let own = own_path()?;
+    let mut extra = extra.to_vec();
+    extra.extend(paths(&own, is_there, &[]).into_iter().skip(1));
+    let names = status_names(&own, &extra)?;
     let drs = Drs::open()?;
     for exe in names {
         drs.report_heap(&exe, None)?;
@@ -479,6 +500,7 @@ pub fn status(extra: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// `exes`: names, or full paths.
 pub fn install(mb: u32, exes: &[String]) -> Result<()> {
     if !SIZES_MB.contains(&mb) {
         bail!("--mb {mb}: use 1024 or 2048");
@@ -491,7 +513,7 @@ pub fn install(mb: u32, exes: &[String]) -> Result<()> {
     };
     drs.set_heap(ours, bytes)?;
     let mut set = vec![ours];
-    for exe in exes {
+    for exe in &exe_names(Some(&own_name()), exes) {
         match drs.profile_of(exe)? {
             Some((_, name)) if name == PROFILE => println!("{exe}: already in \"{PROFILE}\""),
             Some((handle, name)) => {
@@ -512,10 +534,10 @@ pub fn install(mb: u32, exes: &[String]) -> Result<()> {
     // heap set above by name is then not the one the game gets (a player's
     // log: "the basename lookup did not identify the same profile", 512 MiB
     // after --mb 2048 said it was set), so it is set in that profile too.
-    if let Ok(path) = own_path()
-        && let Some((handle, name)) = path_profile_to_set(&path, &set, |key| drs.profile_of(key))?
-    {
+    for path in own_path().map(|own| paths(&own, is_there, exes)).unwrap_or_default() {
+        let Some((handle, name)) = path_profile_to_set(&path, &set, |key| drs.profile_of(key))? else { continue };
         drs.set_heap(handle, bytes)?;
+        set.push(handle);
         println!(
             "{path}: this path is in the profile \"{name}\", which the driver uses for it; the shader heap and power mode are set there too (remove will not undo that one)"
         );
@@ -617,6 +639,17 @@ mod tests {
         assert!(path_profile_to_set(path, &[1, 7], |_| Ok(Some((7, String::new())))).unwrap().is_none());
         // No entry for the path.
         assert!(path_profile_to_set(path, &[1], |_| Ok(None::<(i32, String)>)).unwrap().is_none());
+    }
+
+    #[test]
+    fn the_games_program_beside_us_and_full_paths_are_looked_at_by_their_paths() {
+        let own = r"C:\Games\darner.exe";
+        let native = r"C:\Games\native\darner.exe";
+        assert_eq!(paths(own, |path| path == native, &[]), [own, native]);
+        assert_eq!(paths(own, |_| false, &[]), [own]);
+        // A name alone has no path of its own; the same path twice counts once.
+        let extra = ["other.exe".to_owned(), "c:/games/NATIVE/darner.exe".to_owned(), r"D:\Else\darner.exe".to_owned()];
+        assert_eq!(paths(own, |_| true, &extra), [own, native, r"D:\Else\darner.exe"]);
     }
 
     #[test]

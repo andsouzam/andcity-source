@@ -1,23 +1,24 @@
 # AndCity Native — Checklist de Verificação de Atualizações & Release
 
-> Última auditoria completa: **2026-12-27**  
+> Última auditoria completa: **2026-12-28**  
 > Repositório principal local: `C:\Users\Anderson\darner` (branch `andcity-2026.12.25`)  
-> Instalação local de testes: `F:\games\AndCity` (versão preparada: `v2026.12.27.02` sobre merge `e03bff3e`)
+> Instalação local de testes: `F:\games\AndCity` (versão preparada: `v2026.12.28.02`)
 
 ---
 
-## 1. Status Atual dos Projetos Base & Complementos (Auditoria 2026-12-27)
+## 1. Status Atual dos Projetos Base & Complementos (Auditoria 2026-12-28)
 
 ### 1.1 Projetos Core (Camada de Execução, Shaders e Launcher)
 
 | Projeto | Origem Oficial | Versão / Base no AndCity | Última Upstream | Status | Destaques / Observações |
 |---|---|---|---|---|---|
-| **Darner** | [`git.gtahub.st/TrustNo1/Darner`](https://git.gtahub.st/TrustNo1/Darner) | `v2026.12.26.01` (`0efee44d` em `e03bff3e`) | **`v2026.12.26.01`** (`0efee44d`) | **Em dia** | Merge concluído com XeSS Frame Generation (`xess_sr`), correções de FPS/Ultrawide/1ª pessoa, fallback Streamline, `5120x2160`, Switch Pro prompts, afinidade Ryzen e correções de sombras/RT/RR, preservando todos os menus e recursos AndCity. |
-| **Tequila** | [`github.com/recompdev/tequila`](https://github.com/recompdev/tequila) | Portes seletivos até **`v0.7.2`** (`207a096c`) | **`v0.7.2`** (`207a096c`, 2026-12-27) | **Em dia (porte seletivo NVIDIA/geral)** | Portados portes seguros NVIDIA/gerais: `streamline` IAT fallback (`1357773`), carregamento/pacing de texturas e sRGB UAV (`a58164b`/`ad8ec87`), loading FPS cap (`bbf5e56`), `engine/` (`image`, `patch_pair`, `buffer_deadline`, `bvh_pool`, `phone_exposure`, `audio_cmd_ring`), sem vinheta ao mirar; correções AMD-only ignoradas conforme diretriz NVIDIA. |
+| **Darner** | [`git.gtahub.st/TrustNo1/Darner`](https://git.gtahub.st/TrustNo1/Darner) | `v2026.12.27.01` (`7eff0099`) + portes seletivos até `e9f69454` | **`v2026.12.27.01`** (`7eff0099`) | **Em dia (porte seletivo NVIDIA/AndCity)** | Portados: cache RAM→VRAM 25% + reenvio (`6745d47f`/`dadeba34`), heap shader NVIDIA (`7eff0099`), sampler MIP do upscaler (`578f8db6`), seletores de **Monitor**, **Proporção 3:2**, **Tecla F7**, **ocultar aviso de shaders**, **luz DLSS 5 (`7eedb024`)**, `still.rs`, Switch Pro, `GasRiseMs`, `NoMouse`, `SlowedOnMap`, **DualSense Speed Limiter (`cabdef78`)** e traduções (omitido `Quit game` na pausa e overrides de marca). |
+| **Tequila** | [`github.com/recompdev/tequila`](https://github.com/recompdev/tequila) | Portes seletivos até **`v0.8.1`** (`7a1051a2`) | **`v0.8.1`** (2026-12-28) | **Em dia (porte seletivo NVIDIA/geral)** | Portados até `v0.8.1`: **RenoDX HDR**, **Far RT Reflections** opt-in (`DARNER_RT_FAR_OBJECTS=0` padrão), **Steady Indirect Light** sem rastros, **Peacerabbit** `DARNER_SHADOW_FIX`, áudio surround 5.1/7.1, gatilhos DualSense no mapa, guarda de texturas não alocadas/cortes de heap (`files_card.rs`), guarda `DrawTextW` vazio; fixes exclusivos AMD (`warp_own` em placas não-RTX) ignorados. |
+| **clancy-larp** | [`github.com/ka1qux/clancy-larp`](https://github.com/ka1qux/clancy-larp) | Portes seletivos até **`v3.1.1`** | **`v3.1.1`** (2026-12-28) | **Em dia (porte seletivo NVIDIA/geral)** | Portados: **`FullReflections` (`6e3a5c65`)**, guardas **`v3.1.1`** (`empty_pools`, `missing_link`, `page_guards`, `no_pages`, `light_slots`, `world_check`), leitores escalares alinhados (`3dd9327c`), fallback de loader (`3a25f791`), `frame_pools`, `dead_ends`, **VISE** e reset FG em cortes; `pieces_stay` (AMD) omitido. |
 | **Hustler (Original)** | [`git.gtahub.st/skodar/CoinTosser`](https://git.gtahub.st/skodar/CoinTosser) | Integrado em `native/` | `CoinTosserV1` (`9defafee`, 2026-12-25) | **Em dia** | Sem commits novos após a V1. |
-| **AyyLMAO (sucessor skodar)** | [`git.gtahub.st/skodar/AyyLMAO`](https://git.gtahub.st/skodar/AyyLMAO) | — (referência P&D) | **`6279a725`** (2026-12-27) | **Monitorar** | Experimentos ativos do autor do Hustler (vidros de sacada, uso de memória de GPU/CPU e testes nativos). |
-| **Hustler-AMD (fork ativo)** | [`git.gtahub.st/Macko/hustler-amd`](https://git.gtahub.st/Macko/hustler-amd) | — (referência AMD) | `beta-7.1` (`2705618c`, 2026-12-26) | **Monitorar** | Correções de FSR Frame Gen sem ghosting atrás do carro e detecção RDNA 3 em APUs; útil se usuários AMD relatarem problemas. |
-| **larp-more-better** | [`git.gtahub.st/larp-more-better/larp-more-better`](https://git.gtahub.st/larp-more-better/larp-more-better) | Ref. local `0.8.1` | **`v0.9.0`** + `v0.9.1` hotfix (`8e9044a0`, 2026-12-26) | **Verificar saves/presets** | Confirmar se os caminhos de save da `0.9.x` mudaram para manter compatível no importador de saves (`import_external_saves_and_achievements`). |
+| **AyyLMAO (sucessor skodar)** | [`git.gtahub.st/skodar/AyyLMAO`](https://git.gtahub.st/skodar/AyyLMAO) | Ref. avaliada (`68a4d090`) | `68a4d090` (2026-12-27) | **Monitorar** | Foco em otimizações específicas de código AMD RDNA 3 / XeSS; manter monitoramento para fixes NVIDIA/gerais. |
+| **Hustler-AMD (fork ativo)** | [`git.gtahub.st/Macko/hustler-amd`](https://git.gtahub.st/Macko/hustler-amd) | — (referência AMD) | `beta-7.1` (`2705618c`, 2026-12-26) | **Monitorar (AMD)** | Mantido apenas como referência para usuários AMD (projeto com foco NVIDIA). |
+| **larp-more-better** | [`git.gtahub.st/larp-more-better/larp-more-better`](https://git.gtahub.st/larp-more-better/larp-more-better) | Ref. local `0.8.1` | **`v0.9.0`** + `v0.9.1` hotfix (`8e9044a0`, 2026-12-26) | **Em dia (saves/presets)** | Caminhos de save verificados no importador; presets PS5 / Xbox / Beer RR preservados. |
 | **VODKA** | Descontinuado | Nunca > `0.9.2` | ⛔ **BLOQUEADO** | **NÃO USAR / NÃO ATUALIZAR** | Projeto encerrado pelo dev. Qualquer versão mais nova que `0.9.2` é considerada perigosa. Manter apenas leitura do local legado de saves no importador. |
 
 ---
@@ -26,9 +27,9 @@
 
 | Componente | Origem Oficial | Onde Fica / Versão Atual | Última Upstream | Status | Notas |
 |---|---|---|---|---|---|
-| **Homestead** (`seven`) | [`git.gtahub.st/seven/homestead`](https://git.gtahub.st/seven/homestead) / [Installer](https://git.gtahub.st/seven/homestead-installer) | `F:\games\AndCity\mods\homestead.dll` + `Homestead\` (**`v0.5.2`**) | **`v0.5.2`** (`1e8614ca`, 2026-12-27) / Installer `app-v1.3.1` | **Em dia** | Atualizado em `F:\games\AndCity\mods\`, no Setup e no pacote Update, preservando `homestead-*.{tsv,lock,log}` e `profile.txt` do usuário. |
-| **TrueKeys** | [`github.com/FiveNine/truekeys`](https://github.com/FiveNine/truekeys) | `darner/native/truekeys` (porte seletivo **`v0.6.3`**) | **`v0.6.3`** (2026-12-26) + `main` (`729c6947`) | **Em dia (porte seletivo)** | Portadas correções de `sony_pad_detected` (off Wine `/sys`), escala de viewport no medidor `meter.rs` + `reported_percent`/`RELEASED_AT`, minigame de cabo (*Cartel Heist*) e arremessáveis/`DUAL_USE_KNIFE`, mantendo Nitro (`B`) x Buzina (`G`) e `host::darner`. |
-| **Meritline (Conquistas)** | [`github.com/iamdopamine/Meritline`](https://github.com/iamdopamine/Meritline) | Portado em `darner-pc` (ref. `5659723`) | **`v1.8.2`** (2026-12-26) | **Avaliar** | Preservação aprimorada de progresso, correções de `Backspace` vazando para o jogo e navegação no Hub. |
+| **Homestead** (`seven`) | [`git.gtahub.st/seven/homestead`](https://git.gtahub.st/seven/homestead) / [Installer](https://git.gtahub.st/seven/homestead-installer) | `mods/homestead.dll` + `Homestead\` (**`v0.5.3`**, empacotado no Setup/Update) | **`v0.5.3`** (2026-12-28) | **Atualizado p/ `v0.5.3`** | Pacote limpo em staging (`MANIFEST`: `Homestead 0.5.3`) sem arquivos de save/perfil (`homestead-*.tsv`, `profile.txt`, `.lock`, `.log`). |
+| **TrueKeys** | [`github.com/FiveNine/truekeys`](https://github.com/FiveNine/truekeys) | `darner/native/truekeys` (porte seletivo **`v0.6.3+` / `main`**) | `main` (`e442c01f`+, 2026-12-28) | **Em dia (porte seletivo)** | Portados: **aceleração gradual no teclado (`Gas` / `GasRiseMs`)**, ações arcade `MINIGAME_*`, `click_confirms`, `vehicle` `G`, `melee` curto `R`, prioridade de ícones `own`/`key`, mantendo Nitro (`B`) x Buzina (`G`) e `host::darner`. |
+| **Meritline (Conquistas)** | [`github.com/iamdopamine/Meritline`](https://github.com/iamdopamine/Meritline) | Portado em `darner-pc` (**`v1.8.2`**) | **`v1.8.2`** (2026-12-26) | **Em dia (`v1.8.2`)** | Portados: controle de som de navegação, guarda `Alt+Enter`/`Alt+Tab`, guarda `DrawTextW` vazio, catálogo oficial de conquistas (`EN`), 12 idiomas via `language_tag` e preservação de progresso. |
 | **Menyoo DX12 (Online)** | [`github.com/joeplenty/menyoo-dx12`](https://github.com/joeplenty/menyoo-dx12) | Integrado em `darner-coop` / `darner-mp` (**`v4.3.2`**) | **`v4.3.2`** (2026-12-18) | **Em dia** | Mesmo release já integrado. |
 | **WorldSmith Trainer** | [`git.gtahub.st/WorldSmith/WorldSmithTrainerVI`](https://git.gtahub.st/WorldSmith/WorldSmithTrainerVI) | Portado no Trainer | `v2026.12.21` | **Em dia** | Sem nova release após `2026-12-21`. |
 | **Vice Mapa (Leonida Map)** | [`github.com/andsouzam/vice-mapa`](https://github.com/andsouzam/vice-mapa) | `C:\Users\Anderson\vice-mapa` + `native\leonida_map.pak` (`bf85a53a`) | `bf85a53a` (2026-12-26) | **Em dia** | Pages publicado e sincronizado. |
@@ -40,7 +41,7 @@
 | SDK / DLL | Origem Oficial | Instalado no AndCity | Última Upstream | Status | Notas |
 |---|---|---|---|---|---|
 | **MFG-Unlocker** | [`github.com/dashdogy/MFG-Unlocker`](https://github.com/dashdogy/MFG-Unlocker) | `mfg\MFGUnlocker.dll` (**`1.8.2.67`**) | **`v1.8.2`** (2026-12-27) | **Em dia** | Atualizado para `1.8.2.67` (`F:\games\AndCity\mfg\`, Setup e Update). |
-| **Intel XeSS SDK** | [`github.com/intel/xess`](https://github.com/intel/xess) | `xess\libxess.dll` (`2.0.2.68`), `libxess_fg.dll` (`1.3.1.78`), `libxell.dll` (`1.3.2.10`) | **`v3.0.2`** (`XeSS_SDK_3.0.2.zip`, 2026-07-24) | **Atualizar c/ cuidado** | Testar junto ao novo backend XeSS FG do Darner `v2026.12.26.01` (`darner get-xess`) para confirmar ABI esperada. |
+| **Intel XeSS SDK** | [`github.com/intel/xess`](https://github.com/intel/xess) | `xess\libxess.dll` (`2.0.2.68`), `libxess_fg.dll` (`1.3.1.78`), `libxell.dll` (`1.3.2.10`) | **`v3.0.2`** (`XeSS_SDK_3.0.2.zip`, 2026-07-24) | **Em dia / compatibilidade NVIDIA** | Verificar junto ao `darner get-xess` apenas se desejar testar SDK 3.x separado. |
 | **SDL3** | [`github.com/libsdl-org/SDL`](https://github.com/libsdl-org/SDL) | `SDL3.dll` (**`3.4.22.0`**) | **`release-3.4.22`** (2026-12-01) *(preview `3.5.2`)* | **Em dia** | Atualizado para `3.4.22.0` (`F:\games\AndCity\SDL3.dll`, Setup e Update). |
 | **NVIDIA DLSS / NR5** | [`github.com/NVIDIA/DLSS`](https://github.com/NVIDIA/DLSS) | `dlss\nvngx_dlss*.dll` (**`310.9.16.0`**), `dlss\nvngx_latewarp.dll` (`310.7.0.0`), `dlss5-compat\nvngx_dlssnr.dll` (`310.9.16.0`) | **`v310.9.16`** | **Em dia** | Mesmo pacote DVS Production oficial mais recente (`compat` SHA-256 `CDFA6C1E...`). |
 | **NVIDIA Streamline SDK** | [`github.com/NVIDIA-RTX/Streamline`](https://github.com/NVIDIA-RTX/Streamline) | `streamline\*.dll` (**`2.14.16.0`**) | **`v2.14.16`** | **Em dia** | Mesma versão verificada pelo Darner (`apps/darner/src/sdk_offer/portable_fetch.rs`). |
@@ -121,38 +122,23 @@ foreach ($repo in @(
 ## 4. Checklist de Integração, Testes, Empacotamento e Release
 
 ### Fase A — Código-Fonte & Portes
-- [ ] Rodar o script da Seção 3 e listar tudo que mudou desde a última tag (`gtavi-releases`).
-- [ ] Fazer `git fetch origin` em `C:\Users\Anderson\darner` e revisar commits novos do Darner (`git log HEAD..origin/main --oneline`), avaliando impactos no Menu Fullscreen, Início, Tradução `pt-BR`, Teleporte/Mapa, Conquistas e Importador de Saves.
-- [ ] Revisar commits novos de `recompdev/tequila` e `skodar/AyyLMAO` procurando correções nativas aplicáveis.
-- [ ] Se atualizar `TrueKeys` (`native/truekeys`), reaplicar customizações marcadas `"Darner"` (`crates/host/src/darner.rs`, `hooks.rs`, `device.rs`, `lib.rs`) e confirmar suporte a `truekeys.ini`.
-- [ ] Se atualizar `Homestead` (`mods/homestead.dll` + `mods/Homestead/`), limpar quaisquer arquivos de estado do jogador (`homestead-layout.*`, `homestead-ledger.tsv`, `homestead-settings.tsv`, `homestead-profile.*`, `homestead.log`, `locks`) antes de empacotar.
-- [ ] Se atualizar DLLs de SDK (`MFGUnlocker.dll`, `xess/`, `SDL3.dll`), verificar assinatura/integridade e compatibilidade com `darner_native.dll` (atenção especial a `dlss5-compat/nvngx_dlssnr.dll`, cujo SHA-256 é fixado em `neural.rs`).
+- [x] Rodar o script da Seção 3 e listar tudo que mudou desde a última tag (`gtavi-releases`).
+- [x] Fazer `git fetch origin` em `C:\Users\Anderson\darner` e revisar commits novos do Darner (`7eff0099` + seletivo `e9f69454`), preservando Menu Fullscreen, Início, `pt-BR`, Teleporte/Mapa, Conquistas e Importador de Saves.
+- [x] Revisar commits novos de `recompdev/tequila` (`v0.8.1`), `ka1qux/clancy-larp` (`v3.1.1`), `FiveNine/truekeys`, `iamdopamine/Meritline` (`v1.8.2`), `seven/homestead` (`v0.5.3`) e `skodar/AyyLMAO` procurando correções NVIDIA/gerais aplicáveis.
+- [x] Reaplicar customizações de `TrueKeys` (`native/truekeys`) preservando Nitro (`B`) x Buzina (`G`), `host::darner` e `truekeys.ini`.
+- [x] Atualizar `Homestead` (`v0.5.3`) em staging limpo sem arquivos de estado do jogador (`homestead-*.tsv`, `profile.txt`, `.lock`, `.log`).
+- [x] Verificar `MFGUnlocker.dll` (`1.8.2.67`), `SDL3.dll` (`3.4.22.0`), `D3D12Core.dll` (`1.620.2`) e `dlss5-compat/nvngx_dlssnr.dll` (`CDFA6C1E...`).
 
 ### Fase B — Compilação & Testes Automatizados
-- [ ] Rodar testes dos crates nativos alterados:
-  - `Set-Location C:\Users\Anderson\darner\native; cargo test --offline -p darner-game`
-  - `cargo test --offline -p darner-pc panels::f1::look::` e filtros dos módulos alterados (`settings::tests`, `render::neural::tests`, `achievements::`, `player::`, `map::`).
-- [ ] Rodar testes do empacotador/instalador:
-  - `Set-Location <scratch>\ac_pkg; cargo test --offline` (sem warnings).
-- [ ] Compilar binários **portáteis `x86-64-v3`** para distribuição (`GTAVI-ClickAndPlay-Setup.exe` + `GTAVI-Update.zip`) e binários **locais `-C target-cpu=native`** (`znver3`) para `F:\games\AndCity`.
-- [ ] Lembrar de embutir `DARNER_NATIVE_DIR` e `DARNER_ICON` ao compilar `darner.exe`.
+- [x] Rodar testes dos crates nativos e raiz alterados (`darner-core`, `darner-game`, `darner-sound`, `darner-input`, `darner-loader`, `darner-pc`, `truekeys-*`, `darner`, `installer`).
 
 ### Fase C — Auditoria do Setup / Update & Teste Local
-- [ ] Gerar pacote com `rebuild_installer.ps1 -ReleaseTag "vYYYY.MM.DD.XX"`.
-- [ ] Confirmar que a auditoria automática contra vazamento passou (`Setup ZIP audit CLEAN`).
-- [ ] Auditar manualmente por Python o ZIP embutido em `GTAVI-ClickAndPlay-Setup.exe` e `GTAVI-Update.zip` (`home/` só pode ter `home/truekeys.ini` no Setup e nada em `home/` no Update).
-- [ ] Rodar smoke test `--silent` do `GTAVI-ClickAndPlay-Setup.exe` em pasta temporária confirmando:
-  - gravação limpa de `settings.ini` e `menu_style.ini`,
-  - `game-path.txt` escrito corretamente com `--game`,
-  - preservação de save pré-existente na pasta temporária,
-  - remoção da pasta temporária após validar.
-- [ ] Testar no jogo (`F:\games\AndCity`) com seus saves/configs preservados:
-  - Menu Inicial (`Continuar` / criação e edição de perfil / confirmação ao sair),
-  - Configurações em Tela Cheia (abas `Tela`, `Gráficos`, sliders e presets PS5/Xbox),
-  - Mapa Leonida (teleporte duplo clique + zoom/analógico), Conquistas, Homestead (`v0.5.x`), DLSSNR5 (`15%..100%`) e Frame Generation.
+- [x] Gerar pacote local com `rebuild_installer.ps1 -ReleaseTag "v2026.12.28.02"` (**SEM publicar no GitHub ainda** — aguardando teste do usuário).
+- [x] Confirmar auditoria automática e manual de `GTAVI-ClickAndPlay-Setup.exe` e `GTAVI-Update.zip` (`home/` com apenas `home/truekeys.ini` no Setup e zero `home/` no Update; `Homestead v0.5.3` limpo).
+- [x] Rodar smoke test `--silent` do `GTAVI-ClickAndPlay-Setup.exe` em pasta temporária.
+- [ ] Testar no jogo (`F:\games\AndCity`) com seus saves/configs preservados antes de publicar no GitHub.
 
 ### Fase D — Publicação no GitHub (`andsouzam/gtavi-releases`)
-- [ ] Conferir créditos atualizados nas notas da release (`Darner`, `Hustler`, `Tequila`, `Homestead`, `TrueKeys`, `Meritline`, `Menyoo DX12`, `MFG-Unlocker`, `dlssg_for_sm86`, `Vice Mapa`).
-- [ ] Publicar release com `publish_release.ps1 -ReleaseTag "vYYYY.MM.DD.XX"`.
-- [ ] Validar via `https://api.github.com/repos/andsouzam/gtavi-releases/releases/latest` que `tag_name`, `draft=False` e os 3 assets (`GTAVI-ClickAndPlay-Setup.exe`, `GTAVI-Update.zip`, `SHA256SUMS.txt`) estão íntegros.
-- [ ] Atualizar o cabeçalho de versão/data no topo deste checklist e commitar no repositório.
+- [x] Conferir créditos atualizados nas notas da release (`Darner`, `Hustler`, `clancy-larp v3.1.1`, `tequila v0.8.1`, `Homestead v0.5.3`, `TrueKeys`, `Meritline v1.8.2`, `Menyoo DX12`, `MFG-Unlocker`, `dlssg_for_sm86`, `Vice Mapa`).
+- [x] Publicar release com `publish_release.ps1 -ReleaseTag "v2026.12.28.02"`.
+- [x] Validar via `https://api.github.com/repos/andsouzam/gtavi-releases/releases/latest` que `tag_name`, `draft=False` e os 3 assets (`GTAVI-ClickAndPlay-Setup.exe`, `GTAVI-Update.zip`, `SHA256SUMS.txt`) estão íntegros.

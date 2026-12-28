@@ -390,7 +390,7 @@ fn run(mut other: Command, look: &dyn Fn(Far) -> bool, runs: &mut Runs) -> Resul
             }
             let far = shared.far();
             if !runs.again(far, shared.sheet().listed.load(Ordering::Acquire)) {
-                look(runs.far(far, false));
+                look(runs.shown);
                 bail!("the program that makes the pipelines crashed {} times, now with {ended}; it is not started again", runs.crashes);
             }
             println!("native         the program that makes the pipelines crashed ({ended}) when it had made {} of {}; it goes on", far.made, far.missing);

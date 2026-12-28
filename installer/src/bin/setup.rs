@@ -661,7 +661,7 @@ fn init_controls(hwnd: HWND) {
     let lbl_chk_desktop = "Criar atalho na Area de Trabalho (\"GTA VI\")".to_owned();
     let lbl_chk_startmenu = "Criar atalhos no Menu Iniciar (Jogar + Configurar + Atualizacoes)".to_owned();
     let lbl_chk_saves = "Configurar controles de teclado/mouse TrueKeys padrao".to_owned();
-    let lbl_chk_homestead = "Incluir mod Homestead v0.5.2 (casas, garagens, decoracao e pets)".to_owned();
+    let lbl_chk_homestead = "Incluir mod Homestead v0.5.3 (casas, garagens, decoracao e pets)".to_owned();
     let lbl_chk_import_saves = "Importar saves e conquistas de Clancy / Tequila / VODKA / LMB (buscando...)".to_owned();
     let lbl_chk_vcredist = "Verificar / instalar Microsoft Visual C++ 2015-2022 x64 (se faltar)".to_owned();
 

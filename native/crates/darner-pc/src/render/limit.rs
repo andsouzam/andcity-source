@@ -5,6 +5,7 @@
 //! files go into ordinary memory where the card would come nearer than a tenth to that: the card reads them there over the bus, which is slow, but
 //! what it draws into and its structures for rays keep their places. (Without it Windows chooses what goes, and brings it back late.)
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::time::{Duration, Instant};
 
 use windows::Win32::Graphics::Direct3D12::{D3D12_CPU_PAGE_PROPERTY_NOT_AVAILABLE, D3D12_HEAP_PROPERTIES, D3D12_HEAP_TYPE_CUSTOM, D3D12_MEMORY_POOL_L0};
 use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
@@ -16,6 +17,72 @@ static BESIDE: AtomicBool = AtomicBool::new(false);
 const FREE: u64 = 512 << 20;
 /// So much of the PC's memory, and of what Windows can promise of it, is left to others.
 const OTHERS: u64 = 2 << 30;
+
+/// The game has more on the card than there is room for, and that does not pass: textures go beside it unasked, as many as it takes.
+///
+/// Windows moves out what it likes then. On a player's card of 8 GB it was what the rays walk through, 384 MiB of it with 175 too many in use: three
+/// passes took 255 ms of each frame, and as nothing of ours ever went, that stayed so for as long as the player looked on.
+static OVER: AtomicBool = AtomicBool::new(false);
+/// It has to stay so for this long. (Every scene that begins goes over for a moment.)
+const LASTS: Duration = Duration::from_secs(3);
+/// It is over when there has been so much room for a while.
+const ROOMY: u64 = 1 << 30;
+const ROOMY_LASTS: Duration = Duration::from_secs(20);
+/// So much is left free under the limit meanwhile: less than with [`set_beside`], for every texture out there costs time too.
+const CLOSE: u64 = 256 << 20;
+/// What counts least on the card ([`super::stale`]) goes before anything of the picture does, so it is as good as free: that much less than [`CLOSE`] has to be.
+/// So much stays free all the same, for what comes between two looks.
+const CLOSEST: u64 = 64 << 20;
+static BEHIND: AtomicU64 = AtomicU64::new(0);
+/// Unasked, textures come back as soon as there is room for them and so much more.
+const COMFORT_CLOSE: i64 = 128 << 20;
+
+/// So many bytes on the card count least.
+pub(super) fn set_behind(bytes: u64) {
+    BEHIND.store(bytes, Relaxed);
+}
+
+/// How much room there has to be besides for textures to come back to the card, if `asked` is what those want who chose it.
+pub(super) fn comfort(asked: i64) -> i64 {
+    comfort_by(asked, BESIDE.load(Relaxed), OVER.load(Relaxed))
+}
+
+fn comfort_by(most: i64, asked: bool, over: bool) -> i64 {
+    if over && !asked { COMFORT_CLOSE } else { most }
+}
+
+/// Since when the card has been too full, or roomy again.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Fullness {
+    over: bool,
+    since: Option<Instant>,
+}
+
+impl Fullness {
+    /// `used` bytes of a limit of `room`, now. Whether textures are to go beside the card.
+    fn step(&mut self, [used, room]: [u64; 2], now: Instant) -> bool {
+        let (turns, lasts) = if self.over { (used + ROOMY <= room, ROOMY_LASTS) } else { (used > room, LASTS) };
+        if !turns {
+            self.since = None;
+        } else if now.saturating_duration_since(*self.since.get_or_insert(now)) >= lasts {
+            *self = Fullness { over: !self.over, since: None };
+        }
+        self.over
+    }
+
+    /// The same for the whole game. (`DARNER_CARD_RELIEF=0`: never.)
+    pub(super) fn look(&mut self, memory: [u64; 2]) {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if !*ON.get_or_init(|| !std::env::var("DARNER_CARD_RELIEF").is_ok_and(|v| matches!(v.trim(), "0" | "off"))) {
+            return;
+        }
+        let over = self.step(memory, Instant::now());
+        if OVER.swap(over, Relaxed) != over {
+            let [used, room] = memory.map(|bytes| bytes >> 20);
+            tracing::info!("PC renderer: the card is {} ({used} of {room} MiB): the files' textures {}", if over { "too full" } else { "roomy again" }, if over { "go beside it, a few at a time, until the rest fits" } else { "stay on it" });
+        }
+    }
+}
 
 /// The game is to stay under so many MiB of the card's memory; none: under what Windows gives it. Counts at once.
 pub(crate) fn set_most(mib: Option<u64>) {
@@ -33,7 +100,7 @@ pub(crate) fn set_beside(on: bool) {
 }
 
 pub(crate) fn beside() -> bool {
-    BESIDE.load(Relaxed)
+    BESIDE.load(Relaxed) || OVER.load(Relaxed)
 }
 
 /// Of so many bytes that there are, those the game may have.
@@ -48,6 +115,15 @@ pub(crate) fn of(bytes: u64) -> u64 {
 pub(super) fn left([used, room]: [u64; 2]) -> i64 {
     let line = room.saturating_sub((room / 10).max(FREE));
     line as i64 - used as i64
+}
+
+/// The same for the files' textures, which go by a nearer line where nobody asked for that ([`OVER`]).
+pub(super) fn left_for_files(memory: [u64; 2]) -> i64 {
+    left_by(memory, BEHIND.load(Relaxed), BESIDE.load(Relaxed), OVER.load(Relaxed))
+}
+
+fn left_by([used, room]: [u64; 2], behind: u64, asked: bool, over: bool) -> i64 {
+    if over && !asked { room.saturating_sub(CLOSE.saturating_sub(behind).max(CLOSEST)) as i64 - used as i64 } else { left([used, room]) }
 }
 
 /// Memory of the PC's own that only the card uses.
@@ -81,5 +157,41 @@ mod tests {
         assert_eq!(left([4 * GIB, 10 * GIB]), 5 * GIB as i64);
         assert_eq!(left([4 * GIB, 4 * GIB]), -(FREE as i64));
         assert_eq!(left([GIB, 0]), -(GIB as i64));
+    }
+
+    #[test]
+    fn a_card_that_stays_too_full_recovers_once_it_is_roomy_again() {
+        const GIB: u64 = 1 << 30;
+        let t0 = Instant::now();
+        let mut f = Fullness::default();
+        assert!(!f.step([9 * GIB, 8 * GIB], t0));
+        assert!(!f.step([9 * GIB, 8 * GIB], t0 + LASTS - Duration::from_millis(1)));
+        assert!(f.step([9 * GIB, 8 * GIB], t0 + LASTS));
+        let t1 = t0 + Duration::from_secs(10);
+        // Back under the limit by less than ROOMY does not start recovery yet.
+        assert!(f.step([8 * GIB, 8 * GIB], t1));
+        let t2 = t1 + Duration::from_secs(1);
+        assert!(f.step([7 * GIB, 8 * GIB], t2));
+        assert!(f.step([7 * GIB, 8 * GIB], t2 + ROOMY_LASTS - Duration::from_millis(1)));
+        assert!(!f.step([7 * GIB, 8 * GIB], t2 + ROOMY_LASTS));
+    }
+
+    #[test]
+    fn unasked_no_more_goes_than_has_to() {
+        const MIB: i64 = 1 << 20;
+        let memory = [7394 << 20, 7219 << 20];
+        assert_eq!(left_by(memory, 0, false, true) / MIB, -431);
+        assert!(left_by(memory, 0, true, true) < left_by(memory, 0, false, true), "who asks for it gets more room");
+        assert_eq!(left_by(memory, 0, false, false), left(memory));
+    }
+
+    #[test]
+    fn what_counts_least_makes_room_and_never_all_of_it() {
+        const MIB: u64 = 1 << 20;
+        let memory = [6170 * MIB, 6426 * MIB];
+        let left = |behind: u64| left_by(memory, behind * MIB, false, true) / MIB as i64;
+        assert_eq!([0, 100, 192, 278, 5000].map(left), [0, 100, 192, 192, 192]);
+        assert_eq!(left_by(memory, 278 * MIB, true, true), left_by(memory, 0, true, true), "who asks for more room gets it");
+        assert_eq!([(false, true), (true, true), (true, false), (false, false)].map(|(asked, over)| comfort_by(7, asked, over)), [COMFORT_CLOSE, 7, 7, 7]);
     }
 }

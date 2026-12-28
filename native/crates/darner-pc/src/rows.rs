@@ -40,6 +40,11 @@ const fn nothing(key: &'static str, why: &'static str) -> Row {
 pub static ROWS: &[Row] = &[
     now("card_budget", "DARNER_CARD_BUDGET_MB", &["", "4096", "6144", "8192", "10240", "12288", "16384", "20480"]),
     now("rrb", "DARNER_RRB", &["0", "1"]),
+    Row {
+        key: "host_cache",
+        var: None,
+        does: Does::Now(crate::render::host_cache::CHOICES),
+    },
     now("ram_trim", "DARNER_RAM_TRIM", &["driver-cache", "soft", "whole", "off"]),
     now("pipeline_release", "DARNER_PIPELINE_RELEASE", &["1", "0"]),
     now("audio_heap_lock", "DARNER_AUDIO_HEAP_LOCK", &["0", "1"]),
@@ -122,6 +127,11 @@ pub fn set(key: &str, value: &str) -> bool {
     match key {
         "card_budget" => limit::set_most(value.parse().ok()),
         "rrb" => limit::set_beside(on),
+        "host_cache" => {
+            if !render::host_cache::set(value) {
+                return false;
+            }
+        }
         "ram_trim" => trim::set(trim::Mode::named(value).unwrap_or(trim::Mode::Off)),
         "pipeline_release" => render::pipelines_stay(!on),
         "cores" => cores::keep(value == "ccd"),
@@ -206,7 +216,7 @@ mod tests {
         for (i, row) in ROWS.iter().enumerate() {
             assert_eq!(find(row.key), Some(i), "{} is there twice", row.key);
             match row.does {
-                Does::Now(values) => assert!(values.len() > 1 && row.var.is_some()),
+                Does::Now(values) => assert!(values.len() > 1),
                 Does::Always(why) | Does::Nothing(why) => assert!(!why.is_empty() && row.var.is_none()),
             }
         }

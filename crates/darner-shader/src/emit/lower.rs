@@ -772,6 +772,11 @@ struct Lower<'a> {
     mesh_counts: Option<(V, V)>,
     /// Mesh: IR blocks whose `s_barrier` is left out.
     no_barrier: HashSet<usize>,
+    /// What the program's rules say of its halves (`by_hash::HALVES_MEET`, `by_hash::GROUP_FENCES`).
+    halves_meet: &'static [usize],
+    group_fence: bool,
+    /// `by_hash::RAY_CHECKED_TAPS`: the radiance reads that keep a texel only where a ray wrote it.
+    ray_checked: Option<super::by_hash::RayChecked>,
     /// A group barrier before every LDS access (a console wave run as two host waves), but where
     /// `lds_left` leaves it out.
     split_lds: bool,
@@ -899,6 +904,10 @@ struct Lower<'a> {
     /// Loop headers' iteration counters (see [`LOOP_LIMIT`]): the phi by
     /// IR block, and its incoming (value, DXIL block) pairs.
     counters: HashMap<usize, (V, Vec<(V, usize)>)>,
+    /// Loop headers (of [`Self::counters`]) whose loop holds a whole-wave section
+    /// (`super::wave::sections`): a waterfall over the wave's values, which ends once each value
+    /// is served, at most once a value. These get the compute limit in every stage.
+    wave_loops: HashSet<usize>,
     /// The block a loop stopped by [`LOOP_LIMIT`] leaves the program from.
     abort: Option<usize>,
     /// What is overridden for this one program ([`super::by_hash`]).
@@ -1051,6 +1060,25 @@ struct Span {
     /// What the loads wrote, with what a wave that did not run them holds instead: the
     /// register's old value for a VGPR (its lanes keep it), zero for a scalar.
     written: Vec<(Value, V)>,
+}
+
+/// The blocks of the natural loop of `header`: the header and every block that reaches one
+/// of its back edges' sources (`back(q)`: `q` is a predecessor of `header` behind it) without
+/// passing the header. Blocks `reachable` does not take are left out.
+fn loop_body(
+    blocks: &[crate::ir::Block],
+    header: usize,
+    back: impl Fn(usize) -> bool,
+    reachable: impl Fn(usize) -> bool,
+) -> HashSet<usize> {
+    let mut body = HashSet::from([header]);
+    let mut work: Vec<usize> = blocks[header].preds.iter().copied().filter(|&q| back(q)).collect();
+    while let Some(b) = work.pop() {
+        if reachable(b) && body.insert(b) {
+            work.extend(blocks[b].preds.iter().copied());
+        }
+    }
+    body
 }
 
 /// Iterations after which a loop is left (per entry into it), unless
@@ -2235,6 +2263,9 @@ pub(super) fn wave_local(p: &Program, st: &Structured) -> Result<(), (usize, &'s
 /// a wait for the group with a shared-memory fence.
 const MEETING_MODE: u32 = 1 | 8;
 
+/// The mode of a fence of the group's memory alone (`by_hash::GROUP_FENCES`): no thread waits.
+const GROUP_FENCE_MODE: u32 = 8;
+
 /// LDS accesses of a console wave run as two host waves, where some sit in blocks that only
 /// some lanes run (`all` is [`all_lane_blocks`]): per IR block, whether the host waves meet (a
 /// group barrier) at its start and before its exit. `None` if barriers cannot keep the
@@ -2807,6 +2838,19 @@ pub fn host_amd() -> bool {
     HOST_AMD.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// See [`set_host_sparing_barycentrics`].
+static HOST_SPARING_BARYCENTRICS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the host may have no barycentrics: a pixel program asks for them only if it reads them after the clean-up.
+pub fn set_host_sparing_barycentrics(sparing: bool) {
+    HOST_SPARING_BARYCENTRICS.store(sparing, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// See [`set_host_sparing_barycentrics`].
+pub fn host_sparing_barycentrics() -> bool {
+    HOST_SPARING_BARYCENTRICS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Whether the host has no inline ray queries; see [`set_host_ray_queries`].
 static HOST_WITHOUT_RAY_QUERIES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -2859,6 +2903,8 @@ thread_local! {
     static TYPED_COUNTS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// See [`with_agreed_branches`].
     static AGREED_BRANCHES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// See [`with_first_bits_of_nothing`].
+    static FIRST_BITS_OF_NOTHING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// See [`with_idle_lds_reads`].
     static IDLE_LDS_READS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// See [`with_local_waves_any`].
@@ -2957,6 +3003,17 @@ pub fn with_agreed_branches<R>(on: bool, f: impl FnOnce() -> R) -> R {
     AGREED_BRANCHES.set(on || was);
     let r = f();
     AGREED_BRANCHES.set(was);
+    r
+}
+
+/// Runs `f` with (`on`) the lowest set bit of a scalar that has none given as 0, where it is -1 otherwise,
+/// as on the console: for a program that goes that many rounds without a look at the number first. For the
+/// programs the caller names (the maker of the pack), so that every other program is lowered as before.
+pub fn with_first_bits_of_nothing<R>(on: bool, f: impl FnOnce() -> R) -> R {
+    let was = FIRST_BITS_OF_NOTHING.get();
+    FIRST_BITS_OF_NOTHING.set(on || was);
+    let r = f();
+    FIRST_BITS_OF_NOTHING.set(was);
     r
 }
 
@@ -3737,7 +3794,11 @@ impl<'a> Lower<'a> {
             sections: HashMap::new(),
             section_out: HashSet::new(),
             code_table: None,
+            halves_meet: super::by_hash::current_lowering().halves_meet,
+            group_fence: super::by_hash::current_lowering().group_fence,
+            ray_checked: super::by_hash::current_lowering().ray_checked,
             counters: HashMap::new(),
+            wave_loops: HashSet::new(),
             abort: None,
             rules: super::by_hash::current(),
             meets: Vec::new(),
@@ -4398,6 +4459,17 @@ impl<'a> Lower<'a> {
         }
         self.cur = self.s.entry;
         self.find_sections();
+        // loops that hold a whole-wave section (`wave_loops`), by the sections found once above
+        if !self.sections.is_empty() {
+            let headers: Vec<usize> = self.counters.keys().copied().collect();
+            for b in headers {
+                let back = |q: usize| self.block[q].is_some() && self.rpo[b] <= self.rpo[q];
+                let reachable = |q: usize| self.block[q].is_some();
+                if loop_body(&p.blocks, b, back, reachable).iter().any(|q| self.sections.contains_key(q)) {
+                    self.wave_loops.insert(b);
+                }
+            }
+        }
         self.inputs()?;
         if self.s.pixel && QUAD_MASK.get() {
             let position = self.s.inputs.iter().position(|e| e.kind == 3).expect("declared in `Lower::new`");
@@ -8637,6 +8709,22 @@ impl<'a> Lower<'a> {
             let void = self.s.t.void;
             self.s.op(self.cur, "barrier", Attr::NoDuplicate, void, 80, &[mode]);
         }
+        if self.halves_meet.contains(&inst.machine.offset) {
+            self.close_span();
+            self.lds_meeting();
+        }
+        // (Where the halves of a wave meet before each access, the fence is in the meeting.)
+        if self.group_fence
+            && !self.split_lds
+            && self.s.lds_dwords > 0
+            && matches!(inst.fields, Fields::Ds { .. })
+            && !(name.starts_with("ds_swizzle") || name.contains("permute"))
+        {
+            self.close_span();
+            let mode = self.s.m.i32(GROUP_FENCE_MODE);
+            let void = self.s.t.void;
+            self.s.op(self.cur, "barrier", Attr::NoDuplicate, void, 80, &[mode]);
+        }
         if let Some(live) = live {
             let r = match &inst.fields {
                 Fields::Image { .. } if name.starts_with("image_bvh") => {
@@ -9255,10 +9343,17 @@ impl<'a> Lower<'a> {
             "s_ff1_i32_b32" | "s_bcnt1_i32_b32" => {
                 // First set bit (-1 for zero, as DXIL's), or the bit count.
                 let a = src32(self, 0)?;
-                let op = if name == "s_ff1_i32_b32" { 32 } else { 31 };
-                let r = self
+                let first = name == "s_ff1_i32_b32";
+                let mut r = self
                     .s
-                    .op(c, "unaryBits.i32", Attr::ReadNone, self.s.t.i32, op, &[a]);
+                    .op(c, "unaryBits.i32", Attr::ReadNone, self.s.t.i32, if first { 32 } else { 31 }, &[a]);
+                if first && FIRST_BITS_OF_NOTHING.get() {
+                    // (Of the answers, -1 and 0 to 31, the first alone has a sign: r & ~(r >> 31).)
+                    let (sign, ones) = (self.s.m.i32(31), self.s.m.i32(u32::MAX));
+                    let none = self.s.m.bin(c, Bin::AShr, r, sign);
+                    let some = self.s.m.bin(c, Bin::Xor, none, ones);
+                    r = self.s.m.bin(c, Bin::And, r, some);
+                }
                 (r, None)
             }
             "s_bfe_u32" | "s_bfe_i32" => {
@@ -15105,7 +15200,16 @@ impl<'a> Lower<'a> {
         if uav && op != 66 {
             return Err("sampling a UAV");
         }
-        let int_load = !sample && !*d16 && self.image_load_read_as_int(inst);
+        // The ray ID view of `by_hash::RAY_CHECKED_TAPS` is unsigned: its own reads stay integer
+        // loads even where a register merge hides that their values are only masked, so that
+        // the view is not declared both float and integer with the checks below.
+        let int_load = !sample
+            && !*d16
+            && (self.image_load_read_as_int(inst)
+                || (kind == 2
+                    && !uav
+                    && *dmask == 1
+                    && self.ray_checked.is_some_and(|r| self.table_place(src) == Some(r.ray_id))));
         let load_props = if int_load {
             (kind | if uav { 0x1000 } else { 0 }, 0x405)
         } else {
@@ -15119,6 +15223,8 @@ impl<'a> Lower<'a> {
         // The results to take the channels from: one, or one per sampler a branch chooses
         // between, with the number of the chosen one (`chosen_samplers`).
         let mut chosen = None;
+        // A radiance read of `by_hash::RAY_CHECKED_TAPS`: true where a ray wrote the texel.
+        let mut ray_written: Option<V> = None;
         let rs = if sample {
             let ss = self
                 .descriptors
@@ -15522,23 +15628,60 @@ impl<'a> Lower<'a> {
                         // two texels beside the first one's place, so a
                         // meshlet three or four texels wide was tested
                         // against a quarter of what it covers.
-                        // shortcut: the level is rounded to a whole one and
-                        // coordinates past the edge are clamped, whatever
-                        // the sampler says.
+                        // A sampler known here (its words constant) gives the
+                        // level its bias and its least and greatest levels,
+                        // and on an axis of border addressing a texel past the
+                        // edge reads the border colour, as the console's
+                        // gather does: clamped, an occluder at the screen's
+                        // edge was read again past it. The level is then
+                        // rounded to a whole one, within the view's levels;
+                        // on any other axis, and with no sampler known,
+                        // coordinates past the edge are clamped.
+                        let sampler = match ss {
+                            Source::Constant(w) if w.len() >= 4 => {
+                                Some(super::StaticSampler::from_words([w[0], w[1], w[2], w[3]]))
+                            }
+                            _ => None,
+                        };
+                        let ch = dmask.trailing_zeros();
                         let lod = addr_packed(self, coord_base, coords)?;
-                        let lod = to_float(self, lod);
+                        let mut lod = to_float(self, lod);
                         let (i32t, f32t) = (self.s.t.i32, self.s.t.f32);
                         let zero = self.s.m.f32(0);
+                        if let Some(s) = sampler {
+                            if s.mip_lod_bias != 0.0 {
+                                let bias = self.s.m.f32(s.mip_lod_bias.to_bits());
+                                lod = self.s.m.bin(c, Bin::Add, lod, bias);
+                            }
+                            let (least, most) = (self.s.m.f32(s.min_lod.to_bits()), self.s.m.f32(s.max_lod.to_bits()));
+                            lod = self.binary(36, lod, most); // minimum
+                            lod = self.binary(35, lod, least); // maximum
+                        }
                         let lod = self.binary(35, lod, zero); // maximum
+                        // Below 2^32 before the conversion, which has no result past it.
+                        let top = self.s.m.f32(31.0f32.to_bits());
+                        let lod = self.binary(36, lod, top); // minimum
                         let lod = self.unary(26, lod); // round to nearest
-                        let mip = self.s.m.cast(c, Cast::FpToUi, lod, i32t);
+                        let named = self.s.m.cast(c, Cast::FpToUi, lod, i32t);
                         let dims = self.s.m.named_struct("dx.types.Dimensions", vec![i32t; 4]);
+                        // Within the view's levels: a level past the last reads nothing.
+                        let (zero_i, one_i) = (self.s.m.i32(0), self.s.m.i32(1));
+                        let base = self
+                            .s
+                            .op(c, "getDimensions", Attr::ReadOnly, dims, 72, &[h, zero_i]);
+                        let levels = self.s.m.extract(c, base, 3);
+                        let levels = self.s.op(c, "binary.i32", Attr::ReadNone, i32t, 39, &[levels, one_i]); // umax
+                        let last_level = self.s.m.bin(c, Bin::Sub, levels, one_i);
+                        let mip = self.s.op(c, "binary.i32", Attr::ReadNone, i32t, 40, &[named, last_level]); // umin
                         let d = self
                             .s
                             .op(c, "getDimensions", Attr::ReadOnly, dims, 72, &[h, mip]);
                         let half = self.s.m.f32(0.5f32.to_bits());
                         let one = self.s.m.f32(1.0f32.to_bits());
+                        // Border addressing (D3D's 4) on u and v.
+                        let border = [0, 1].map(|k| sampler.is_some_and(|s| s.address[k] == 4));
                         let (mut lo, mut hi) = ([iu; 2], [iu; 2]);
+                        let (mut lo_in, mut hi_in) = ([None; 2], [None; 2]);
                         for k in 0..2 {
                             let n = self.s.m.extract(c, d, k as u32);
                             let n = self.s.m.cast(c, Cast::UiToFp, n, f32t);
@@ -15550,16 +15693,31 @@ impl<'a> Lower<'a> {
                             let by = self.s.m.cast(c, Cast::SiToFp, os[k], f32t);
                             let first = self.s.m.bin(c, Bin::Add, first, by);
                             let next = self.s.m.bin(c, Bin::Add, first, one);
-                            for (slot, x) in [(&mut lo[k], first), (&mut hi[k], next)] {
+                            for (slot, inside, x) in [(&mut lo[k], &mut lo_in[k], first), (&mut hi[k], &mut hi_in[k], next)] {
+                                if border[k] {
+                                    let from_start = self.s.m.cmp(c, pred::OGE, x, zero);
+                                    let before_end = self.s.m.cmp(c, pred::OLT, x, n);
+                                    *inside = Some(self.s.m.bin(c, Bin::And, from_start, before_end));
+                                }
                                 let x = self.binary(35, x, zero); // maximum
                                 let x = self.binary(36, x, last); // minimum
                                 *slot = self.s.m.cast(c, Cast::FpToSi, x, i32t);
                             }
                         }
-                        let ch = dmask.trailing_zeros();
+                        // The border colour's channel: transparent black 0, opaque
+                        // black 0 but for alpha, opaque white 1.
+                        let border_colour = match sampler {
+                            Some(s) if s.border == 2 || s.border == 1 && ch == 3 => one,
+                            _ => zero,
+                        };
                         let mut g = [fu; 4];
-                        let texels = [(lo[0], hi[1]), (hi[0], hi[1]), (hi[0], lo[1]), (lo[0], lo[1])];
-                        for (slot, (x, y)) in g.iter_mut().zip(texels) {
+                        let texels = [
+                            (lo[0], hi[1], lo_in[0], hi_in[1]),
+                            (hi[0], hi[1], hi_in[0], hi_in[1]),
+                            (hi[0], lo[1], hi_in[0], lo_in[1]),
+                            (lo[0], lo[1], lo_in[0], lo_in[1]),
+                        ];
+                        for (slot, (x, y, x_in, y_in)) in g.iter_mut().zip(texels) {
                             let r = self.s.op(
                                 c,
                                 "textureLoad.f32",
@@ -15568,7 +15726,15 @@ impl<'a> Lower<'a> {
                                 66,
                                 &[h, mip, x, y, iu, iu, iu, iu],
                             );
-                            *slot = self.s.m.extract(c, r, ch);
+                            let texel = self.s.m.extract(c, r, ch);
+                            let inside = match (x_in, y_in) {
+                                (Some(a), Some(b)) => Some(self.s.m.bin(c, Bin::And, a, b)),
+                                (a, b) => a.or(b),
+                            };
+                            *slot = match inside {
+                                Some(inside) => self.s.m.select(c, inside, texel, border_colour),
+                                None => texel,
+                            };
                         }
                         gathered = Some(g);
                         None
@@ -15615,6 +15781,13 @@ impl<'a> Lower<'a> {
                 let ret = self.s.m.named_struct("dx.types.ResRet.i32", vec![i32t; 5]);
                 vec![self.s.op(c, "textureLoad.i32", Attr::ReadOnly, ret, 66, &args)]
             } else {
+                if kind == 2
+                    && !uav
+                    && !*d16
+                    && let Some(r) = self.ray_checked.filter(|r| r.taps.contains(&inst.machine.offset))
+                {
+                    ray_written = self.ray_written(src, &args, r);
+                }
                 vec![self.s.op(
                     c,
                     "textureLoad.f32",
@@ -15652,6 +15825,13 @@ impl<'a> Lower<'a> {
                     x
                 }
             };
+            let x = match ray_written {
+                Some(written) => {
+                    let black = self.s.m.f32(0);
+                    self.s.m.select(c, written, x, black)
+                }
+                None => x,
+            };
             xs.push(if *d16 {
                 // shortcut: d16 results are taken as floats, rounded to nearest even by
                 // the memory unit (not by MODE, untested); integer formats would keep 16 bits.
@@ -15680,6 +15860,54 @@ impl<'a> Lower<'a> {
             self.write(inst, Reg::V(reg + k as u8), x, guard);
         }
         Ok(())
+    }
+
+    /// For a radiance read of [`super::by_hash::RAY_CHECKED_TAPS`] at the texel of `args` (the
+    /// load's operands, its handle first): whether a ray wrote that texel, read from the ray ID
+    /// view `r` names at the same level and coordinates (its `no_ray` bit clear). The ID view is
+    /// the descriptor at `r.ray_id` of the table that holds the radiance view, and is checked
+    /// only when the radiance view is `r.radiance` and the program declares the ID view there
+    /// (an 8-dword view); `None` otherwise, and the read is left as it is.
+    fn ray_written(&mut self, radiance: &Source, args: &[V], r: super::by_hash::RayChecked) -> Option<V> {
+        if self.table_place(radiance) != Some(r.radiance) {
+            return None;
+        }
+        let Source::Loaded { load, .. } = radiance else {
+            return None;
+        };
+        let param = self.scalar.get(load)?.param;
+        let user_data = self.x.native.layout.get(param)?.user_data;
+        let (slot, dword) = r.ray_id;
+        let declared = self.x.native.used.iter().any(|u| {
+            u.root == RootType::Table
+                && u.kind == ResourceType::Srv
+                && u.user_data == user_data
+                && (u.slot, u.table_offset_dwords) == (slot, dword)
+                && u.dwords == 8
+        });
+        if !declared {
+            return None;
+        }
+        let Val::I32(base) = self.user(param, 0) else {
+            return None;
+        };
+        let c = self.cur;
+        // The host follows a table's views by their 32-byte entries (`note_slot`).
+        self.slot_entries.insert((slot, dword / 8));
+        let at = self.s.m.i32(dword * 4);
+        let address = self.s.m.bin(c, Bin::Add, base, at);
+        let index = self.heap_slot(RootType::Table, address, false);
+        let mut id_args = args.to_vec();
+        id_args[0] = self.s.heap_handle(self.cur, index, false, false, (2, 0x405));
+        let i32t = self.s.t.i32;
+        let ret = self.s.m.named_struct("dx.types.ResRet.i32", vec![i32t; 5]);
+        let c = self.cur;
+        let read = self.s.op(c, "textureLoad.i32", Attr::ReadOnly, ret, 66, &id_args);
+        let id = self.s.m.extract(c, read, 0);
+        let bit = self.s.m.i32(r.no_ray);
+        let marked = self.s.m.bin(c, Bin::And, id, bit);
+        let zero = self.s.m.i32(0);
+        Some(self.s.m.cmp(c, pred::EQ, marked, zero))
     }
 
     /// Whether `inst` is an `image_load`/`image_load_mip` (non-d16) whose
@@ -16939,7 +17167,14 @@ impl<'a> Lower<'a> {
         // 14-25 frames in, in a minimap or shadow mesh draw; with every
         // loop cut at 64 it ran 90 frames. Raise them again once shaders
         // stop reading data that is not there yet.)
+        // A vertex or mesh lane the limit stops leaves without writing its vertex: the triangles
+        // that use it take a corner from nowhere (long slabs across the screen from distant
+        // burning trees, 63083c777948927a: a waterfall over the fires of the wave's cells, past
+        // 256 rounds where many fires burn); a pixel lane is discarded (4af5fbd951bb410a, past
+        // 128 in a big fire: holes in its map). A loop holding a whole-wave section ends by its
+        // lanes' own values, so it gets the compute limit in every stage.
         let limit = match super::loop_limit() {
+            LOOP_LIMIT if self.wave_loops.contains(&to) => 1 << 12,
             LOOP_LIMIT if self.s.pixel => 1 << 7,
             LOOP_LIMIT if self.s.mesh.is_some() || self.s.threads.is_none() => 1 << 8,
             LOOP_LIMIT => 1 << 12,
@@ -18731,5 +18966,26 @@ mod uav_write_tests {
             assert_eq!(p.blocks[0].insts[0].name(), name);
             assert_eq!(writes_uavs(&p), writes, "{name}");
         }
+    }
+}
+
+#[cfg(test)]
+mod loop_body_tests {
+    use super::loop_body;
+    use crate::ir::{Block, Exit};
+
+    fn block(preds: &[usize]) -> Block {
+        Block { offset: 0, preds: preds.to_vec(), phis: Vec::new(), insts: Vec::new(), exit: Exit::End }
+    }
+
+    /// 0 -> 1 (header) -> 2 -> {3, 4}; 3 -> 1 (back edge); 4 leaves; 5 is
+    /// unreachable but jumps into the body: the loop is {1, 2, 3}.
+    #[test]
+    fn a_loop_is_its_header_and_what_reaches_its_back_edge() {
+        let blocks = [block(&[]), block(&[0, 3]), block(&[1, 5]), block(&[2]), block(&[2]), block(&[])];
+        let body = loop_body(&blocks, 1, |q| q == 3, |q| q != 5);
+        let mut got: Vec<usize> = body.into_iter().collect();
+        got.sort();
+        assert_eq!(got, [1, 2, 3]);
     }
 }

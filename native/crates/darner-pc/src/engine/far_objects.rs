@@ -71,7 +71,7 @@ unsafe extern "system" fn fill(tier: u32) {
 /// # Safety
 /// The program of this build is mapped at `base` and nothing of it runs yet.
 pub(super) unsafe fn install(hash: &str, base: usize) {
-    if hash != image::BUILD || !super::enabled("DARNER_RT_FAR_OBJECTS") {
+    if hash != image::BUILD || !darner_core::switch::on("DARNER_RT_FAR_OBJECTS") {
         return;
     }
     if let Some((rva, _)) = GUARDS.iter().find(|(rva, code)| !image::matches(base, *rva, code)) {

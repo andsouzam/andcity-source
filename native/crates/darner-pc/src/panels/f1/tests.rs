@@ -303,6 +303,28 @@ fn the_menu_opens_changes_what_it_shows_and_closes() {
     assert!(words()[0].is_some());
     base::begin::rows(&file);
     assert!(words()[0].is_some());
+    // The window that says the picture waits for shaders stays away if the player wants that, now and at the next start.
+    let told = extra::start("building_notice").unwrap();
+    assert!(base::ready::not_ready(state().as_ref().unwrap(), look::Item::Start(told)).is_none() && crate::panels::building::tells());
+    extra::set(state().as_mut().unwrap(), told, 1);
+    assert!(!crate::panels::building::tells() && menus().contains("building_notice = 0"), "{}", menus());
+    crate::panels::building::tell(true);
+    base::begin::rows(&file);
+    assert!(!crate::panels::building::tells());
+    extra::set(state().as_mut().unwrap(), told, 0);
+    base::begin::rows(&file);
+    assert!(crate::panels::building::tells());
+    // F7 changes the view unless the player wants it left alone, now and at the next start.
+    let switch = extra::start("view_key").unwrap();
+    assert!(base::ready::not_ready(state().as_ref().unwrap(), look::Item::Start(switch)).is_none() && crate::settings::f7_counts());
+    extra::set(state().as_mut().unwrap(), switch, 1);
+    assert!(!crate::settings::f7_counts() && menus().contains("view_key = 0"), "{}", menus());
+    crate::settings::let_f7(true);
+    base::begin::rows(&file);
+    assert!(!crate::settings::f7_counts());
+    extra::set(state().as_mut().unwrap(), switch, 0);
+    base::begin::rows(&file);
+    assert!(crate::settings::f7_counts());
     // The language of its texts is chosen in it, and kept.
     let language = option("language");
     let german = SETTINGS[language].choices.iter().position(|c| c.text == "de");

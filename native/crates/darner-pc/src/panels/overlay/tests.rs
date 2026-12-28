@@ -22,6 +22,7 @@ fn facts() -> Facts {
         kept: Kept { files: gb(4.1), later: 0, free: gb(0.3), drawn: gb(1.7), buffers: gb(1.9) },
         memory: Some(Memory { game: gb(9.4), committed: gb(14.2), free: gb(12.6), all: gb(31.2), left: gb(30.1) }),
         warm: Some(("64 °C".into(), temps::Heat::Normal)),
+        lanes: None,
         specs: ["CPU RYZEN 7 7800X3D 8-CORE", "CPU 4.85 GHZ  16 THREADS", "RAM 31 GB  6000 MT/S  2 STICKS", "GPU GEFORCE RTX 5070  12 GB"].map(str::to_owned).to_vec(),
         graphs: std::array::from_fn(|g| (0..HISTORY).map(|i| 0.55 + 0.2 * ((i + g * 30) as f32 / 17.0).sin()).collect()),
         cost: 12.0,
@@ -87,6 +88,15 @@ fn fewer_generated_pictures_than_asked_for_have_a_line() {
 }
 
 #[test]
+fn a_card_with_too_few_lanes_has_a_line() {
+    let mut facts = facts();
+    let line = |facts: &Facts| values(&facts.stats(&Look::default()).rows).iter().find(|(label, _)| *label == "PCIE LANES").map(|(_, v)| (*v).to_owned());
+    assert_eq!(line(&facts), None);
+    facts.lanes = Some(2);
+    assert_eq!(line(&facts), Some("ONLY 2".into()));
+}
+
+#[test]
 fn only_what_is_known_has_a_line() {
     let look = Look::default();
     let all = facts().stats(&look);
@@ -114,6 +124,13 @@ fn only_what_is_known_has_a_line() {
     assert_eq!(values(&none.rows)[..3], [("FPS", "-"), ("FRAME", "-"), ("LONGEST", "-")]);
     assert!(none.below.is_empty() && !values(&none.rows).iter().any(|v| ["VRAM", "DRAWS", "CPU PC"].contains(&v.0)));
     assert!(none.rows.windows(2).all(|two| two != [Row::Divider, Row::Divider]));
+}
+
+#[test]
+fn reflex_that_rests_for_xess_is_not_called_off() {
+    let mut facts = facts();
+    facts.made.reflex = crate::render::reflex::RESTING;
+    assert!(values(&facts.stats(&Look::default()).rows).contains(&("REFLEX", "RESTS (XESS)")));
 }
 
 /// Textures that only stay while there is room fill a large card. That is no lack of memory, and the panel says what it is.

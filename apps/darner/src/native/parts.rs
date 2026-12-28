@@ -54,6 +54,11 @@ pub(super) fn write(folder: &Path, parts: &[Part]) -> Result<Vec<&'static str>> 
     Ok(written)
 }
 
+/// Whether a part that is there is of another version than ours.
+pub(super) fn outdated(folder: &Path, parts: &[Part]) -> bool {
+    parts.iter().any(|part| std::fs::read(folder.join(part.name)).is_ok_and(|have| blake3::hash(&have).to_hex().as_str() != part.hash))
+}
+
 /// Microsoft's runtime for the game's program, in `native\D3D12`: the one this program carries, else the one beside it (`agility`).
 pub(super) fn runtime(folder: &Path, beside: &Path) -> Result<()> {
     let ours = match crate::agility::carried().context("unpacking Direct3D's runtime")? {

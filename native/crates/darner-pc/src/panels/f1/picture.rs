@@ -478,7 +478,7 @@ pub(super) fn after_set(key: &str, value: &str) {
 
 /// Whether start row `key` acts at once (no "at the next start" note).
 pub(super) fn live(key: &str) -> bool {
-    matches!(key, "sharpener" | "mip_bias" | "picture_preset")
+    matches!(key, "sharpener" | "mip_bias" | "dlss_preset" | "picture_preset")
 }
 
 /// The display name for a start row value.
@@ -489,6 +489,18 @@ pub(super) fn value_name(key: &str, value: &str, name: &'static str) -> String {
         return match crate::panels::f1::base::gpu::adapter::cards().get(n.wrapping_sub(1)) {
             Some(card) => card.clone(),
             None => crate::panels::f1::base::core::i18n::format("look.start.adapter.none", &[&n]),
+        };
+    }
+    if key == "monitor"
+        && let Some(n) = value.strip_prefix('#').and_then(|n| n.parse::<usize>().ok())
+    {
+        use crate::panels::f1::base::core::i18n::format;
+        return match crate::system::screens::all().get(n.wrapping_sub(1)) {
+            Some(screen) => {
+                let [w, h] = screen.size();
+                format(if screen.main() { "look.start.monitor.main" } else { "look.start.monitor.there" }, &[&n, &w, &h])
+            }
+            None => format("look.start.monitor.none", &[&n]),
         };
     }
     extra::name(name).to_owned()

@@ -93,6 +93,13 @@ pub struct Target {
     pub toggle: bool,
 }
 
+impl Target {
+    /// Whether an action gets the throttle level ([`LEVEL`]) for as long as the key is held.
+    pub fn drives_level(&self) -> bool {
+        !self.tap && matches!(self.what, What::Action(_, _, v) if v == LEVEL)
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Section {
     pub name: String,
@@ -167,6 +174,8 @@ pub struct Mouse {
     /// Vehicles: the follow camera's auto-center (camera.rs): 0 on (the game's), 1 off, 2 auto
     /// (held for a moment after the mouse moves).
     pub vehicle_auto_center: u8,
+    /// Vehicles: milliseconds until a held gas key gives full gas (gas.rs); 0: at once.
+    pub gas_rise_ms: u16,
 }
 
 impl Default for Mouse {
@@ -188,6 +197,7 @@ impl Default for Mouse {
             menu_pointer_speed: 1.0,
             phone_navigation_sensitivity: 0.0,
             vehicle_auto_center: 1,
+            gas_rise_ms: 0,
         }
     }
 }
@@ -831,6 +841,7 @@ impl Config {
             "menu_pointer_speed" => m.menu_pointer_speed = num(0.05, 10.0)?,
             "phone_navigation_sensitivity" => m.phone_navigation_sensitivity = num(0.0, 4.0)?,
             "zoom_scale" => m.zoom_scale = flag()?,
+            "gas_rise_ms" => m.gas_rise_ms = num(0.0, 5000.0)? as u16,
             "vehicle_auto_center" => {
                 m.vehicle_auto_center = match value.to_ascii_lowercase().as_str() {
                     "on" | "true" | "1" | "yes" => 0,
@@ -1151,6 +1162,17 @@ WheelUp = SNIPER_ZOOM_IN_SECONDARY
 "#;
 
     #[test]
+    fn the_gas_rises_only_if_the_file_says_so() {
+        assert_eq!(Config::parse("").0.mouse.gas_rise_ms, 0);
+        let (c, notes) = Config::parse("[mouse]\ngas_rise_ms = 750\n[car]\nW = VEH_ACCELERATE*level\nS = VEH_BRAKE\n");
+        assert!(notes.is_empty() && c.mouse.gas_rise_ms == 750, "{notes:?}");
+        let chain = c.chain("car", false);
+        let drives = |key| c.lookup(&chain, key).unwrap().iter().any(Target::drives_level);
+        assert!(drives(u16::from(b'W')) && !drives(u16::from(b'S')));
+        assert_eq!(Config::parse("[mouse]\ngas_rise_ms = -5\n").1.len(), 1);
+    }
+
+    #[test]
     fn pressure_options() {
         let (c, notes) = Config::parse("[options]\nthrottle_reset_ms = 2000\n");
         assert!(notes.is_empty(), "{notes:?}");
@@ -1448,6 +1470,13 @@ WheelUp = SNIPER_ZOOM_IN_SECONDARY
                 assert!(t.iter().any(|t| matches!(&t.what, What::Action(n, _, v) if n == action && *v == 1.0)), "{state}: {action}");
             }
         }
+        // G answers what asks for the pad's A at the wheel, and H what asks for its X.
+        for state in ["car", "motorbike", "boat"] {
+            for (key, action) in [("G", "INTERACT_POS"), ("G", "VEH_HORN"), ("H", "INTERACT_NEG")] {
+                let t = c.lookup(&c.chain(state, false), key_code(key).unwrap()).expect("bound in a vehicle");
+                assert!(t.iter().any(|t| matches!(&t.what, What::Action(n, ..) if n == action)), "{state}: {key} {action}");
+            }
+        }
         let e = key_code("E").unwrap();
         for state in ["car", "boat", "passenger"] {
             let t = c.lookup(&c.chain(state, false), e).expect("E in a vehicle");
@@ -1475,6 +1504,11 @@ WheelUp = SNIPER_ZOOM_IN_SECONDARY
             assert!(t.iter().any(|t| matches!(t.what, What::Key(k) if k == key_code("F23").unwrap())));
         }
         assert!(c.lookup(&c.chain("car", false), r).is_none());
+        // Without a gun only a short press does: held, R belongs to the prompt that asks for it.
+        for aim in [false, true] {
+            let t = c.lookup(&c.with_layer(c.chain("foot", aim), "melee"), r).expect("[melee] R");
+            assert!(t.len() == 1 && matches!(t[0].what, What::Key(k) if k == key_code("F23").unwrap()) && t[0].short && !t[0].tap, "{t:?}");
+        }
     }
 
     #[test]

@@ -400,7 +400,7 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
             ("look.section.upscaler", &["+dlss_preset", "upscaler_sharpening", "+sharpener"]),
             ("look.section.detail", &["+mip_bias", "+aniso", "taa", "draw_distance", "car_detail_distance"]),
             ("look.section.world", &["crowd_density", "traffic_density"]),
-            ("look.section.ray_tracing", &["+ray_tracing", "+ray_reconstruction", "+rr_preset", "+rr_raw", "+water_filter", "reflection_quality", "+hw_rt_host", "+hw_rt_positions", "+hw_rt_compact"]),
+            ("look.section.ray_tracing", &["+ray_tracing", "+ray_reconstruction", "+rr_preset", "+rr_raw", "+water_filter", "reflection_quality", "full_reflections", "+rt_far_objects", "+hw_rt_host", "+hw_rt_positions", "+hw_rt_compact"]),
         ],
     ),
     (
@@ -444,7 +444,7 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
             // detail (one row); the rest from `extra::STARTS`.
             ("look.section.copies", &["+wc_no_back", "+inplace_view", "+soft_views", "+texture_no_wait"]),
             ("look.section.texture_memory", &["texture_detail", "sharper_textures", "+texture_pass_budget"]),
-            ("look.section.ram", &["+ram_trim", "+pipeline_release", "+audio_heap_lock"]),
+            ("look.section.ram", &["+host_cache", "+ram_trim", "+pipeline_release", "+audio_heap_lock"]),
         ],
     ),
     (
@@ -461,7 +461,7 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
             ("look.section.indicators", &["+what_limits_fps", "+fps_line", "+panel_corner", "+advisor"]),
             ("look.section.hud", &["hud_placement", "hud_scale"]),
             ("look.section.language", &["language"]),
-            ("look.section.output", &["+display_mode", "+vsync", "+hdr", "+hdr_paper_white", "+hdr_max_nits", "sync_interval", "+tearing", "+pace"]),
+            ("look.section.output", &["+display_mode", "+monitor", "+vsync", "+hdr", "+hdr_paper_white", "+hdr_max_nits", "sync_interval", "+tearing", "+pace"]),
             ("look.section.start", &["+skip_intro", "+skip_start", "+dark_title"]),
             ("look.section.power", &["+keep_awake", "+pause_idle", "+record_side", "+cores"]),
             ("look.section.achievements", &["+achievements", "+pause_entries"]),
@@ -476,6 +476,7 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
                 "look.section.panels",
                 &[
                     "+panel_shown",
+                    "+building_notice",
                     "+perf_overlay",
                     "+stats_see",
                     "+stats_fps",
@@ -515,6 +516,7 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
                 &[
                     "first_person",
                     "+view_notice",
+                    "+view_key",
                     "first_person_fov",
                     "first_person_vehicle_fov",
                     "third_person_fov",
@@ -522,7 +524,7 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
                     "+vehicle_auto_center",
                 ],
             ),
-            ("look.section.vehicle", &["*keyboard_driving", "+wheel_hold"]),
+            ("look.section.vehicle", &["*keyboard_driving", "+gas_rise", "+wheel_hold"]),
             ("look.section.binding_options", &["+bindings_only"]),
             (
                 "look.section.pad",
@@ -540,7 +542,7 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
             (
                 "look.section.dualsense",
                 &[
-                    "+ds_haptics", "+ds_haptics_boost", "+ds_triggers", "+ds_trigger_strength", "+ds_aim_trigger", "+ds_shoot_trigger", "+ds_brake_trigger",
+                    "+ds_haptics", "+ds_haptics_boost", "+ds_triggers", "+ds_speed_limiter", "+ds_trigger_strength", "+ds_aim_trigger", "+ds_shoot_trigger", "+ds_brake_trigger",
                     "+ds_gas_trigger", "+ds_stiffness", "+ds_speaker", "+ds_speaker_volume", "+ds_phone", "+ds_police_radio", "+ds_mute_button", "+ds_lightbar",
                     "+ds_lightbar_first", "+ds_lightbar_second", "+ds_police_lights", "+ds_wanted_stars",
                 ],
@@ -625,6 +627,7 @@ const FULLSCREEN_LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
                     "+ultrawide",
                     "+ultrawide_scale",
                     "+display_mode",
+                    "+monitor",
                     "+supersampling",
                     "+stretch",
                     "+pause_bars",
@@ -705,15 +708,16 @@ const FULLSCREEN_LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
                     "third_person_fov",
                     "third_person_vehicle_fov",
                     "+view_notice",
+                    "+view_key",
                     "+vehicle_auto_center",
                 ],
             ),
-            ("look.section.vehicle", &["*keyboard_driving", "+wheel_hold"]),
+            ("look.section.vehicle", &["*keyboard_driving", "+gas_rise", "+wheel_hold"]),
             (
                 "look.section.pad",
                 &["+prompts", "+dualsense", "+ds_link", "+generic_pads", "*pad_map", "+hid_pads"],
             ),
-            ("look.section.dualsense", &["+ds_haptics", "+ds_triggers", "+ds_trigger_strength", "+ds_speaker", "+ds_lightbar", "+ds_touchpad"]),
+            ("look.section.dualsense", &["+ds_haptics", "+ds_triggers", "+ds_speed_limiter", "+ds_trigger_strength", "+ds_speaker", "+ds_lightbar", "+ds_touchpad"]),
             ("look.section.vibration", &["+vibration_strength", "+trigger_vibration_strength", "+vibration_game"]),
             (PAD_BINDINGS, &[]),
             ("look.section.key_strength", &["+lt_strength", "+rt_strength", "+strength_step"]),
@@ -731,7 +735,7 @@ const FULLSCREEN_LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
         "look.tab.game",
         &[
             ("look.section.language", &["language", "+skip_intro", "+skip_start", "*benchmark", "*auto_detect"]),
-            ("look.section.gameplay", &["*show_trainer"]),
+            ("look.section.gameplay", &["*show_trainer", "+building_notice"]),
             ("look.section.power", &["+cores"]),
             ("look.section.game_exit", &["*reset_all", "*restart", "*save_quit"]),
         ],
@@ -1367,6 +1371,8 @@ const FULLSCREEN_GRAPHICS_ADVANCED: &[(&str, &[&str])] = &[
             "lighting_quality",
             "global_illumination_quality",
             "reflection_quality",
+            "full_reflections",
+            "+rt_far_objects",
             "+reflection_estimate",
             "+light_estimate",
             "shadow_soft_shadows",
@@ -1795,7 +1801,7 @@ fn label_of(s: &State, item: Item) -> String {
     match item {
         Item::Opt(o) => menu::setting_label(s.opts[o].def).to_owned(),
         Item::Start(i) => super::extra::words(super::extra::STARTS[i].key, "label").to_owned(),
-        Item::Bind(i) => t(&format!("look.bind.{}", mouse::CONTROLS[i].key)).to_owned(),
+        Item::Bind(i) => t(&mouse::name_key(mouse::CONTROLS[i].key)).to_owned(),
         Item::Text => t("look.text.label").to_owned(),
         Item::GraphicsAdvanced => t("look.graphics_advanced.label").to_owned(),
         Item::ShowTrainer => t("look.show_trainer.label").to_owned(),
@@ -1924,6 +1930,11 @@ pub(super) fn typed(s: &mut State, text: &str) -> bool {
 /// they open as soon as the Ray tracing row is set OFF.
 fn waiting(s: &State, i: usize) -> Option<&'static str> {
     let key = super::extra::STARTS[i].key;
+    if key == "ds_speed_limiter" {
+        let triggers = super::extra::start("ds_triggers")?;
+        let shown = super::extra::STARTS[triggers].values.get(super::extra::shown(s, triggers))?.0;
+        return (shown == "0").then_some("look.start.ds_speed_limiter.needs_triggers");
+    }
     if super::base::ready::start(key) {
         return None;
     }
@@ -3896,7 +3907,7 @@ fn view(s: &State) -> View {
                 Item::Bind(i) => {
                     let value = if menu::rebinding(s) == Some(i) { t("look.bind.press").to_owned() } else { binding_shown(i) };
                     Line::Row {
-                        label: t(&format!("look.bind.{}", mouse::CONTROLS[i].key)).to_owned(),
+                        label: t(&mouse::name_key(mouse::CONTROLS[i].key)).to_owned(),
                         values: vec![value.clone()],
                         value,
                         control: Control::Choice,
@@ -4257,11 +4268,14 @@ fn view(s: &State) -> View {
         }
         Some(&Item::Bind(i)) => {
             let mut notes = vec![t("look.bind.saved").to_owned()];
+            if let Some(other) = mouse::shares_with(mouse::CONTROLS[i].key) {
+                notes.insert(0, crate::panels::f1::base::core::i18n::format("look.bind.shared", &[&t(&mouse::name_key(other))]));
+            }
             if !mouse::live_enabled() {
                 notes.push(t("look.bind.needs_mnk").to_owned());
             }
             (
-                t(&format!("look.bind.{}", mouse::CONTROLS[i].key)).to_owned(),
+                t(&mouse::name_key(mouse::CONTROLS[i].key)).to_owned(),
                 t("look.bind.about").to_owned(),
                 vec![(binding_shown(i), true)],
                 notes,
@@ -4565,7 +4579,7 @@ fn view(s: &State) -> View {
                     j != i && bound[j] == bound[i] && mouse::CONTROLS[j].default_text != mouse::CONTROLS[i].default_text
                 });
                 if let Some(j) = clash {
-                    let other = t(&format!("look.bind.{}", mouse::CONTROLS[j].key)).to_owned();
+                    let other = t(&mouse::name_key(mouse::CONTROLS[j].key)).to_owned();
                     row.push((upper(&crate::panels::f1::base::core::i18n::format("look.tag.same_key", &[&other]), chinese), dmenu::Mark::Bad));
                 }
             }

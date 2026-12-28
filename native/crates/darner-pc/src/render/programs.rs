@@ -8,12 +8,12 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
-use super::ahead::{Drawn, Wanted};
+use super::ahead::{Drawn, Wanted, may_fade};
 use super::created;
 use super::desc::Pipeline;
 use super::fast::Map;
 use super::light;
-use super::pipelines::{Made, Pipelines};
+use super::pipelines::{KEPT, Made, Pipelines};
 use super::slow::{self, On};
 
 /// After so many turns what was drawn with in them is written down ([`Drawn::lately`]).
@@ -35,6 +35,8 @@ pub(crate) struct Program {
     light: u8,
     /// What of ours follows it while rays find nothing.
     pub(crate) role: Option<super::recorder::estimate::Role>,
+    /// Its dispatches are held to what a card may be given ([`super::runaway`]).
+    pub(crate) bounded: bool,
 }
 
 /// The words the engine described an object with.
@@ -112,15 +114,27 @@ impl Programs {
     }
 
     /// Makes what runs usually draw with ([`super::usual`]), as far as the room of [`Self::ahead`] goes, behind the `before` of this PC's own runs.
-    /// How many that are.
-    pub(crate) fn usual(&self, lists: &[std::path::PathBuf], before: &[Wanted]) -> usize {
+    /// Those.
+    pub(crate) fn usual(&self, lists: &[std::path::PathBuf], before: &[Wanted]) -> Vec<Wanted> {
         let room = (self.pipelines.most() * 3 / 4).saturating_sub(before.len());
         let mut all = super::usual::wanted(lists, before);
         // (One that is not on disk would be compiled beside the game. That is for the step before play.)
         all.retain(|(of, quad)| self.pipelines.missing(of, *quad).is_ok_and(|(what, _)| what == super::pipelines::Missing::Nothing));
         all.truncate(room);
         all.iter().for_each(|(of, quad)| drop(self.pipelines.prepare(of, *quad)));
-        all.len()
+        all
+    }
+
+    /// The engine has just created what no list knows ([`super::met`]): made now, not when a draw stands still for it.
+    pub(crate) fn soon(&self, of: &Pipeline) {
+        // (Not behind the thousands a start makes ahead: it is drawn with in the next frames, and takes up to half a second.)
+        if self.pipelines.most() > KEPT && may_fade(of) {
+            drop(self.pipelines.prepare_next(of, true));
+        }
+        drop(self.pipelines.prepare_next(of, false));
+        let named = [("compute", of.compute), ("mesh", of.mesh), ("vertex", of.vertex), ("pixel", of.pixel)];
+        let named: Vec<_> = named.iter().filter_map(|(stage, hash)| hash.map(|h| format!("{stage} {h:016x}"))).collect();
+        tracing::info!("PC renderer: a pipeline no list has is made as soon as it was created: {}", named.join(" with "));
     }
 
     /// Has the driver compile what is in this PC's own list ([`super::met`]) and not kept yet: some pipelines more after each run. How many that were.
@@ -166,7 +180,7 @@ impl Programs {
                 let (samples, sample_mask) = of.graphics.as_ref().map_or((1, 1), |g| (g.samples.Count.max(1), g.sample_mask));
                 self.counts.objects.fetch_add(1, Relaxed);
                 let light = light::part_of(&of);
-                Some(Arc::new(Program { light, role: super::recorder::estimate::role_of(&of), of, words: words.clone(), whole, quad: OnceLock::new(), raw, samples, sample_mask }))
+                Some(Arc::new(Program { light, role: super::recorder::estimate::role_of(&of), bounded: super::runaway::bounds(of.compute), of, words: words.clone(), whole, quad: OnceLock::new(), raw, samples, sample_mask }))
             }
             Err(why) => {
                 self.counts.unknown.fetch_add(1, Relaxed);
@@ -263,7 +277,7 @@ impl Programs {
         format!(
             "pipelines: {} objects of the engine's ({} not understood), {} made in {:.0} ms of threads (longest {:.0} ms), {} of them from disk in {:.0} ms, {} gone again ({} \
              may stay), {} waiting, {} failed; \
-             {} draws left out until theirs is there, {} for good; waited {} ms; {} root signatures; {}; {} drawn with so far, in all runs",
+             {} draws left out until theirs is there, {} for good; waited {} ms, {} of them were being made ahead; {} root signatures; {}; {} drawn with so far, in all runs",
             n(&c.objects),
             n(&c.unknown),
             s.made,
@@ -278,6 +292,7 @@ impl Programs {
             n(&c.late),
             n(&c.without),
             n(&c.waited_us) / 1000,
+            s.raised,
             s.signatures,
             self.pipelines.kept(),
             self.drawn.as_ref().map_or(0, Drawn::len)

@@ -32,6 +32,11 @@ pub(crate) fn all() -> HashMap<String, String> {
     file().map_or_else(HashMap::new, |(_, text)| lines(&text))
 }
 
+/// Where Darner's file is, if there is one.
+pub fn path() -> Option<PathBuf> {
+    file().map(|(path, _)| path)
+}
+
 /// One line of Darner's file, by its name in small letters.
 pub fn kept(name: &str) -> Option<String> {
     all().remove(name)

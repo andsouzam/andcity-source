@@ -17,6 +17,17 @@ use super::generate::{self, Generator};
 
 #[path = "fsr_files.rs"]
 pub(super) mod files;
+
+/// Whether the player lacks AMD's files and they can be fetched for them from the menu.
+pub(crate) fn to_fetch() -> bool {
+    files::first(&files::places(files::home().as_deref())).is_err() && super::xess::fetcher().is_some()
+}
+
+/// Has them fetched, which takes as long as the download does. The game knows of them from its next start on.
+pub(crate) fn fetch() -> Result<(), String> {
+    super::xess::fetched_by(&super::xess::fetcher().ok_or("darner.exe was not found")?, "get-fsr", super::xess::PATIENCE)?;
+    files::first(&files::places(files::home().as_deref())).map(|_| ()).map_err(|looked| format!("they are not there: {looked}"))
+}
 #[path = "fsr_generated.rs"]
 pub(super) mod generated;
 
@@ -390,11 +401,12 @@ impl Context {
     ///
     /// # Safety
     /// `desc` is the engine's description of a picture; `list` is open and ours, and what is named stays until the card is through with it.
-    pub(super) unsafe fn record(&mut self, list: &ID3D12GraphicsCommandList7, desc: *const u8, textures: [Option<&ID3D12Resource>; OUT + 1], sharpness: f32) -> Result<(), String> {
+    pub(super) unsafe fn record(&mut self, list: &ID3D12GraphicsCommandList7, desc: *const u8, textures: [Option<&ID3D12Resource>; OUT + 1], sharpness: f32, reset: bool) -> Result<(), String> {
         // SAFETY: by contract.
         let mut picture = unsafe { desc.cast::<Picture>().read_unaligned() };
         picture.header.next = std::ptr::null_mut();
         picture.list = list.as_raw();
+        picture.reset |= u8::from(reset);
         for (n, (named, texture)) in picture.textures.iter_mut().zip(textures).enumerate() {
             *named = texture.map_or(NONE, |t| describe(t, if n == OUT { WRITTEN } else { READ }));
         }

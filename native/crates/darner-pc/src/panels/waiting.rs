@@ -238,7 +238,7 @@ fn make() -> Option<HWND> {
         let mut screen: MONITORINFO = std::mem::zeroed();
         screen.cbSize = size_of::<MONITORINFO>() as u32;
         GetMonitorInfoW(monitor, &mut screen);
-        let r = screen.rcWork;
+        let r = crate::system::screens::first().map_or(screen.rcWork, |s| s.free);
         let (more, style) = (WS_EX_LAYERED | WS_EX_APPWINDOW, WS_POPUP | WS_SYSMENU | WS_MINIMIZEBOX);
         // (How large everything is shown is the screen's: the window is there first, and then as large as that makes it.)
         let window = CreateWindowExW(more, class.as_ptr(), name.as_ptr(), style, r.left, r.top, 1, 1, null_mut(), null_mut(), module, null());

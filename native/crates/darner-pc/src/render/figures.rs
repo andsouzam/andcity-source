@@ -32,7 +32,7 @@ pub(crate) struct Made {
     /// The upscaler in the place of the engine's own and the size the engine draws in for it.
     pub(crate) upscaler: Option<(&'static str, [u32; 2])>,
     pub(crate) hdr: bool,
-    /// 0: off, 1: on, 2: with the card at its highest clock.
+    /// 0: off, 1: on, 2: with the card at its highest clock, 3: it rests for XeSS's own ([`reflex::RESTING`]).
     pub(crate) reflex: u8,
     pub(crate) rays: bool,
     pub(crate) reconstruction: rr::State,

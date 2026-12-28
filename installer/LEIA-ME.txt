@@ -44,17 +44,19 @@ DICAS E CONTROLES
   busca, GPS, teleporte com duplo clique ou pelo controle: analogicos
   movem/cursor, LT/RT zoom, LB/RB categorias, setas no HUD), "Conquistas"
   (reconhecimento de conquistas em saves pre-existentes), "Homestead"
-  (v0.5.2) e "Sair" (aba Jogo). Feche com Esc / B para voltar a pausa.
+  (v0.5.3) e "Sair" (aba Jogo). Feche com Esc / B para voltar a pausa.
 - Trainer (Opcional): fica oculto por padrao; para ligar/desligar, acesse
   "Menu AndCity > Jogo > Mostrar aba Trainer".
 - F1 / F10: abre a sobreposicao rapida completa sobre o jogo (ajustes
   finos de iluminacao, sombras, texturas, efeitos, Trainer quando
   habilitado, Online e aba Mapa). F3 alterna estatisticas na tela.
 - Graficos, Tela & Avancados: aba Tela dividida em Saida, Latency, HDR e
-  Imagem; aba Graficos com secao propria para DLSS 5 (estilo, passagens e
-  escala de 15% a 100%), Modo VRAM e subpagina Graficos >> Avancados com
-  distancias de objetos/LOD, tesselacao/geometria/renderizacao, agua e
-  iluminacao/texturas. Presets unificados Console / Qualidade (Xbox
+  Imagem (agora com seletor de Monitor, proporcao 3:2, controle para F7 e
+  ocultacao de aviso de shaders em jogo); aba Graficos com secao propria
+  para DLSS 5 (estilo, passagens e escala de 15% a 100%), Reflexos em
+  detalhes maximos, Reflexos RT distantes opt-in, Modo VRAM e subpagina
+  Graficos >> Avancados com distancias de objetos/LOD, tesselacao, agua
+  e iluminacao/texturas. Presets unificados Console / Qualidade (Xbox
   Series S, Series X, PS5, PS5 Pro e perfis PC) sem prender resolucao ou
   aspecto Ultrawide; geracao de quadros 2x/3x/4x com protecao contra
   cortes de camera/teleportes, NVIDIA Reflex + Frame Warp e V-Sync.
@@ -62,7 +64,7 @@ DICAS E CONTROLES
   dentro do jogo em "Menu AndCity > Saves > Importar save..." (de Clancy,
   Tequila, VODKA <= 0.9.2, larp-more-better ou ZIP em Saves; pela Tela
   Inicial aplica sem reiniciar o executavel).
-- Homestead (v0.5.2): compre casas, apartamentos, garagens, docas e
+- Homestead (v0.5.3): compre casas, apartamentos, garagens, docas e
   oficinas abrindo pelo Menu de Pausa > "Homestead", botao rapido no F1
   (View + Menu), tecla H a pe no modo livre ou segurando L3 + R3 no
   controle. IMPORTANTE: salve o jogo manualmente apos comprar imoveis.
@@ -75,16 +77,17 @@ Este pacote utiliza como base principal o projeto Darner e suas
 atualizacoes, somado a contribuicoes, codigos e referencias de varios
 projetos da comunidade:
 - Darner (TrustNo1, GPL-3.0-or-later) -- base principal
-- Hustler (CoinTosser), clancy-larp (ka1qux, mandy, coroq), tequila (v0.7.2)
+- Hustler (CoinTosser), clancy-larp (ka1qux v3.1.1, mandy, coroq),
+  tequila (v0.8.1)
 - LarpCity, larp (CNF), VIctory & VIctory Bogdy
-- TrueKeys (FiveNine v0.6.3; icones Kenney CC0 e DejaVu Sans Bold)
-- Meritline (SumoNoir / iamdopamine -- Conquistas e integracao na Pausa)
+- TrueKeys (FiveNine v0.6.3+; icones Kenney CC0 e DejaVu Sans Bold)
+- Meritline (SumoNoir / iamdopamine v1.8.2 -- Conquistas e Pausa)
 - WorldSmith Trainer VI ("worldsmith by worldsmithh"; arte Cavs; VISE)
 - Menyoo DX12 (joeplenty -- modo Online MYCP/MYRL e catalogo de armas)
 - Vodka (skuza <= 0.9.2), vodka-fw (tomk134) & reflex2-framewarp-reshade
 - larp-more-better (Sair do jogo no menu Jogo e Beer RR)
 - ImpulseTriggersVI (okone1995), DriveLab, gta6master
-- Homestead v0.5.2 (seven -- com mod-sdk de jack, Home-Sweet-Home,
+- Homestead v0.5.3 (seven -- com mod-sdk de jack, Home-Sweet-Home,
   Kerosene, vicehook de 0x000NULL, vicerpf, bcpack-rs, silicon-rans)
 - Vice Mapa (andsouzam/vice-mapa, CC BY 4.0)
 - Modo VRAM (OSPDavid/modo-vram, MIT -- referencia de suspensao do shell)

@@ -138,6 +138,8 @@ struct Facts {
     kept: Kept,
     memory: Option<Memory>,
     warm: Option<(String, temps::Heat)>,
+    /// Its lanes to the PC, if they are too few.
+    lanes: Option<u32>,
     specs: Vec<String>,
     graphs: [Vec<f32>; GRAPHS],
     /// What the panel itself costs a frame (microseconds).
@@ -201,7 +203,8 @@ impl Facts {
                 Some((name, _)) => metric("UPSCALER", name.to_uppercase() + rays, if missing { theme::AMBER } else { theme::CYAN }),
                 None => metric("UPSCALER", "TITLE'S OWN".to_owned() + rays, if missing { theme::AMBER } else { theme::MUTED }),
             });
-            rows.push(metric("REFLEX", ["OFF", "ON", "ON + BOOST"][usize::from(self.made.reflex.min(2))].into(), on(self.made.reflex > 0)));
+            let reflex = ["OFF", "ON", "ON + BOOST", "RESTS (XESS)"][usize::from(self.made.reflex.min(render::reflex::RESTING))];
+            rows.push(metric("REFLEX", reflex.into(), on(self.made.reflex > 0)));
             rows.push(if self.made.rays { strong("RAY TRACING", "HARDWARE (DXR)".into(), theme::PINK) } else { metric("RAY TRACING", "OFF".into(), theme::MUTED) });
             parts.push(rows);
         }
@@ -219,6 +222,7 @@ impl Facts {
                 ]);
             }
             rows.extend(n.card.map(|busy| small("GPU", format!("{busy:.0}%"), theme::MUTED)));
+            rows.extend(self.lanes.map(|lanes| metric("PCIE LANES", format!("ONLY {lanes}"), theme::CORAL)));
             parts.push(rows);
         }
         if let Some((value, heat)) = self.warm.clone().filter(|_| look.has(Part::Warm)) {
@@ -240,12 +244,32 @@ impl Facts {
                 rows.push(metric("GAME RAM", format!("{:.1} GB", gigabytes(m.game)), theme::TEXT));
                 rows.push(small("COMMIT", format!("{:.1} GB", gigabytes(m.committed)), theme::MUTED));
             }
+            let cache = crate::render::host_cache::stats();
+            if cache.limit > 0 || cache.used > 0 || cache.entries > 0 {
+                let pct = if cache.limit > 0 { (cache.used.saturating_mul(100) / cache.limit).min(100) } else { 0 };
+                let value = format!("{:.2}/{:.2} GB ({pct}%)", gigabytes(cache.used), gigabytes(cache.limit));
+                let colour = if cache.limit == 0 { theme::MUTED } else if pct >= 90 { theme::AMBER } else { theme::TEXT };
+                rows.push(metric("RAM CACHE", value, colour));
+                let saved = if cache.saved >= 1 << 30 { format!("{:.1} GB", gigabytes(cache.saved)) } else { format!("{} MiB", cache.saved >> 20) };
+                let restores = if cache.restores >= 10_000 { format!("{}k", cache.restores / 1000) } else { cache.restores.to_string() };
+                let errors = if cache.errors > 0 { format!(" · {} ERR", cache.errors) } else { String::new() };
+                rows.push(small("CACHE SAVED", format!("{saved} · {restores} restores{errors}"), if cache.errors > 0 { theme::AMBER } else { theme::MUTED }));
+                if cache.captures > 0 || cache.expired > 0 {
+                    let late = if cache.expired_asked > 0 { format!(" · {} late", cache.expired_asked) } else { String::new() };
+                    rows.push(small("CACHE KEPT", format!("{} captured · {} expired{late}", cache.captures, cache.expired), theme::MUTED));
+                }
+            }
             if let Some([own, beside]) = self.card {
                 let of = |[used, given]: [u64; 2]| format!("{:.1}/{:.1} GB", gigabytes(used), gigabytes(given));
                 // (What only stays for later goes as soon as anything needs the room: with it alone the card is not full.)
                 let full = own[1] > 0 && own[0].saturating_sub(self.kept.later) as f64 > own[1] as f64 * 0.85;
                 rows.push(metric("VRAM", of(own), if full { theme::CORAL } else { theme::TEXT }));
                 rows.push(small("SHARED", of(beside), theme::MUTED));
+                // (Windows counts it as the card's all the same: without this row a slow card looks as if it had room.)
+                let strayed = crate::render::strayed::bytes();
+                if strayed >= crate::render::strayed::WORTH_A_WORD {
+                    rows.push(small("MOVED OUT", format!("{:.1} GB", gigabytes(strayed)), theme::AMBER));
+                }
             }
             parts.push(rows);
         }
@@ -401,6 +425,7 @@ impl Overlay {
             kept: render::figures::kept(),
             memory,
             warm: if look.has(Part::Warm) { temps::row(temps::gpu()) } else { None },
+            lanes: temps::few_lanes(),
             specs: specs::lines(memory.map_or(0, |m| m.all)),
             graphs: self.graphs.each_ref().map(|g| g.iter().copied().collect()),
             cost: self.cost,

@@ -7,7 +7,7 @@
 //! holds what the reset let go of. The upscaler itself is told anew by every reset, so a change of it is only a context of another kind
 //! ([`super::dlss`]). All from Darner's `dlss.rs` (GPL-3.0-or-later).
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::*};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering::*};
 use std::time::{Duration, Instant};
 
 use darner_game::hooks::Hooks;
@@ -46,9 +46,12 @@ impl Who {
 /// Those of ours, the best first.
 const OURS: [Who; 3] = [Who::Dlss, Who::Fsr, Who::Xess];
 
-/// Whether there is one of ours at all.
-pub(super) fn any() -> bool {
-    OURS.into_iter().any(Who::there)
+/// Whether the engine's calls to its upscaler's library come to us, by whether there is a card for ours. Not by which of ours are there: Intel's
+/// comes only when it is chosen, which may be in play, and the places of these calls are filled once, at the start. While none of ours is in use
+/// the engine is told its own ([`told`]) and calls none of them; with one in use and nobody behind the calls it divides by the nought it was
+/// left with, and the game ends.
+pub(super) fn takes_calls() -> bool {
+    super::card::get().is_some()
 }
 
 /// An upscaler and how much of the output's width and height is drawn for it (bits of a float).
@@ -101,6 +104,30 @@ fn meant(which: u32, there: impl Fn(Who) -> bool) -> Who {
 fn asked() -> Choice {
     let who = meant(ASKED.load(Relaxed), Who::there);
     Choice { who, part: if who == Who::Own { crate::scale::wished() } else { ASKED_PART.load(Relaxed) } }
+}
+
+/// Those of ours were looked for: one that is not there will not come in this start.
+static LOOKED: AtomicBool = AtomicBool::new(false);
+
+/// For the menu: that the one chosen is not to be had. Nothing where it works, or where nothing certain is known.
+pub(crate) fn status() -> String {
+    if !LOOKED.load(Relaxed) {
+        return String::new();
+    }
+    not_there(ASKED.load(Relaxed), Who::there, super::dlss::is_file_missing())
+}
+
+fn not_there(which: u32, there: impl Fn(Who) -> bool, file: bool) -> String {
+    let said = match which {
+        1 if there(Who::Dlss) => "",
+        1 if file => "DLSS is not in use: its file is missing (`darner get-dlss` fetches it). The game's own upscaler works instead.",
+        1 if there(Who::Fsr) => "DLSS is not in use: it does not start on this card. The game's own upscaler works instead. FSR works here.",
+        1 => "DLSS is not in use: it does not start on this card. The game's own upscaler works instead.",
+        2 if !there(Who::Fsr) => "FSR is not in use: its library was not loaded. The game's own upscaler works instead.",
+        3 if !there(Who::Xess) => "XeSS is not in use: its library was not loaded. The game's own upscaler works instead.",
+        _ => "",
+    };
+    said.into()
 }
 
 /// How much of the output's width is drawn if it goes as the player wishes; none: the engine's own upscaler has the say.
@@ -183,10 +210,12 @@ static REQUEST: AtomicUsize = AtomicUsize::new(0);
 /// The engine's thread for drawing begins a frame. (Called by [`super::reflex`], which takes the place of the function for that.)
 pub(crate) fn frame_begins() {
     static SINCE: Mutex<Option<(Choice, Instant)>> = Mutex::new(None);
+    crate::engine::full_reflections::frame_begins();
     let request = REQUEST.load(Relaxed);
     let Some(taken) = *held(&TAKEN) else { return };
     let (wish, mut since) = (asked(), held(&SINCE));
-    if wish == taken || request == 0 {
+    // (Something else of the player's that the engine takes up when it makes everything anew.)
+    if (wish == taken && !crate::engine::full_reflections::waits()) || request == 0 {
         *since = None;
         return;
     }
@@ -250,6 +279,7 @@ extern "system" fn size(fsr: usize, width: *mut i32, height: *mut i32, of_width:
 
 /// The engine's reset is about to set its sizes: what is wished counts from here on.
 extern "system" fn resetting() {
+    crate::engine::full_reflections::resetting();
     let wish = asked();
     let was = held(&TAKEN).replace(wish);
     super::rr::made_by(wish.who == Who::Dlss);
@@ -272,6 +302,7 @@ pub unsafe fn install(base: usize, hooks: &'static Hooks, kept: bool) -> Result<
         super::fsr::install(&card.device);
         super::xess_sr::install(&card.device);
         super::xess::install();
+        LOOKED.store(true, Relaxed);
     }
     super::generate::camera_is(base, hooks);
     ABLE.store(base + mode.caps, Relaxed);
@@ -283,6 +314,7 @@ pub unsafe fn install(base: usize, hooks: &'static Hooks, kept: bool) -> Result<
         unsafe { darner_loader::detour(base + f.rva, f.entry, f.rip_relative, ours, original) }.map_err(|e| format!("the engine: {what} at +{:#x}: {e}", f.rva))?;
     }
     tracing::info!("upscaler: {}", asked());
+    // (Without rays it makes no picture, and the engine would keep a ray for each pixel for nothing: that stays until the game ends.)
     if asked().who == Who::Dlss && super::rr::on() && super::light::rays() {
         // SAFETY: by contract.
         unsafe { super::rr::filters_off(base) };
@@ -305,6 +337,22 @@ mod tests {
         assert_eq!((drawn(2560, 1.0), drawn(1440, 1.0)), (2560, 1440));
         assert_eq!((drawn(2560, 2.0 / 3.0), drawn(1440, 2.0 / 3.0)), (1704, 960));
         assert_eq!((drawn(1080, 1.0), drawn(4, 0.5)), (1080, 8));
+    }
+
+    #[test]
+    fn the_menu_says_when_the_one_chosen_is_not_to_be_had() {
+        let says = |which, has: &[Who], file| not_there(which, |who| has.contains(&who), file);
+        let all = [Who::Dlss, Who::Fsr, Who::Xess];
+        for which in [NOTHING, 0, 1, 2, 3, 4] {
+            assert_eq!(says(which, &all, false), "", "{which}");
+        }
+        assert!(says(1, &[Who::Fsr], false).contains("FSR works here"));
+        assert!(!says(1, &[], false).contains("FSR"));
+        assert!(says(1, &[Who::Fsr], true).contains("get-dlss"));
+        assert!(says(2, &[Who::Dlss], false).starts_with("FSR is not in use"));
+        assert!(says(3, &[Who::Dlss], false).starts_with("XeSS is not in use"));
+        // Nothing chosen, or off, asks for none of them.
+        assert_eq!((says(NOTHING, &[], false), says(0, &[], false)), (String::new(), String::new()));
     }
 
     #[test]

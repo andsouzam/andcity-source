@@ -39,8 +39,8 @@ const WORTH: [u32; 54] = [
 /// Of these the game does not say how they are come by.
 const SECRET: std::ops::RangeInclusive<usize> = 46..=49;
 
-/// Darner's own texts, by language.
-static TEXTS: [(&str, &str); 9] = [
+/// Darner's own texts, by language, named as [`darner_core::i18n::language_tag`] names them.
+static TEXTS: [(&str, &str); 12] = [
     ("en", include_str!("../../../../locales/en.json")),
     ("cs", include_str!("../../../../locales/cs.json")),
     ("de", include_str!("../../../../locales/de.json")),
@@ -48,8 +48,11 @@ static TEXTS: [(&str, &str); 9] = [
     ("fr", include_str!("../../../../locales/fr.json")),
     ("it", include_str!("../../../../locales/it.json")),
     ("pl", include_str!("../../../../locales/pl.json")),
-    ("pt", include_str!("../../../../locales/pt-BR.json")),
+    ("pt-BR", include_str!("../../../../locales/pt-BR.json")),
     ("ru", include_str!("../../../../locales/ru.json")),
+    ("tr", include_str!("../../../../locales/tr.json")),
+    ("zh-CN", include_str!("../../../../locales/zh-CN.json")),
+    ("zh-TW", include_str!("../../../../locales/zh-TW.json")),
 ];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -167,8 +170,8 @@ fn texts() -> &'static str {
 }
 
 fn language(tag: &str) -> &'static str {
-    let first = tag.trim().split(['-', '_']).next().unwrap_or_default();
-    TEXTS.iter().find(|(name, _)| name.eq_ignore_ascii_case(first)).unwrap_or(&TEXTS[0]).1
+    let known = darner_core::i18n::language_tag(tag);
+    TEXTS.iter().find(|(name, _)| Some(*name) == known).unwrap_or(&TEXTS[0]).1
 }
 
 fn text(key: &str) -> String {
@@ -378,6 +381,13 @@ mod tests {
             }
         }
         assert!(language("pt-BR") == TEXTS[7].1 && language("xx") == TEXTS[0].1);
+        // Every language F1 offers has its texts here, too.
+        for (tag, _) in darner_core::i18n::languages() {
+            assert!(TEXTS.iter().any(|(name, all)| *name == tag && language(tag) == *all), "{tag}");
+        }
+        for (asked, tag) in [("tr-TR", "tr"), ("zh_CN.UTF-8", "zh-CN"), ("zh-Hans-CN", "zh-CN"), ("zh-HK", "zh-TW"), ("zh-Hant-TW", "zh-TW"), ("de-AT", "de")] {
+            assert!(TEXTS.iter().any(|(name, all)| *name == tag && language(asked) == *all), "{asked}");
+        }
         assert_eq!(text_in(r#"  "a": "x \"y\" \u00e9\\","#, "a").as_deref(), Some(r#"x "y" é\"#));
     }
 

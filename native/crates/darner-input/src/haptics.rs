@@ -563,6 +563,11 @@ pub(super) fn dualsense_open(any: bool) {
     follow_pad(|| LOST.store(!any, Ordering::Release));
 }
 
+/// A DualSense or Edge is open over HID, regardless of audio playback.
+pub(super) fn dualsense_connected() -> bool {
+    !LOST.load(Ordering::Acquire)
+}
+
 /// A Steam Controller came or went, or its row of the menu changed: whether the mixer's haptics go to its grips.
 pub(super) fn follow_grips() {
     static ONE: Mutex<()> = Mutex::new(());

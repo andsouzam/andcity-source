@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 use std::sync::{Arc, OnceLock};
 use std::sync::atomic::{AtomicU32, Ordering::*};
+use std::time::Instant;
 
 use windows::Win32::Foundation::{HMODULE, HWND};
 use windows::Win32::Graphics::Direct3D12::*;
@@ -158,7 +159,7 @@ fn folder() -> &'static Result<PathBuf, String> {
 }
 
 /// `darner.exe`, which can fetch them: it leaves word where it is ("..|..", as for `rr/made.rs`), and else is in the folder above this program's.
-fn fetcher() -> Option<PathBuf> {
+pub(super) fn fetcher() -> Option<PathBuf> {
     let said = std::env::var("DARNER_NATIVE_RAW_BY").ok().and_then(|by| Some(PathBuf::from(by.split('|').next()?)));
     let above = || Some(std::env::current_exe().ok()?.parent()?.parent()?.join("darner.exe"));
     said.filter(|exe| exe.is_file()).or_else(|| above().filter(|exe| exe.is_file()))
@@ -171,23 +172,27 @@ pub(crate) fn to_fetch() -> bool {
 
 /// Has them fetched, which takes as long as the download does. The game knows of them from its next start on.
 pub(crate) fn fetch() -> Result<(), String> {
-    fetched_by(&fetcher().ok_or("darner.exe was not found")?, std::time::Duration::from_secs(900))?;
+    fetched_by(&fetcher().ok_or("darner.exe was not found")?, "get-xess", PATIENCE)?;
     files::first(&files::places_of_intels(files::home().as_deref())).map(|_| ()).map_err(|looked| format!("they are not there: {looked}"))
 }
 
-fn fetched_by(exe: &Path, patience: std::time::Duration) -> Result<(), String> {
+/// How long a download may take.
+pub(super) const PATIENCE: std::time::Duration = std::time::Duration::from_secs(900);
+
+/// Has `exe` do `what`, its word for fetching somebody's files.
+pub(super) fn fetched_by(exe: &Path, what: &str, patience: std::time::Duration) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
     use std::process::{Command, Stdio};
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let none = Stdio::null;
     let mut other = Command::new(exe);
-    other.arg("get-xess").stdin(none()).stdout(none()).stderr(none()).creation_flags(CREATE_NO_WINDOW);
+    other.arg(what).stdin(none()).stdout(none()).stderr(none()).creation_flags(CREATE_NO_WINDOW);
     let mut other = other.spawn().map_err(|e| format!("starting {}: {e}", exe.display()))?;
     let since = std::time::Instant::now();
     loop {
         match other.try_wait().map_err(|e| e.to_string())? {
             Some(ended) if ended.success() => return Ok(()),
-            Some(ended) => return Err(format!("`darner get-xess` ended with {ended}")),
+            Some(ended) => return Err(format!("`darner {what}` ended with {ended}")),
             None if since.elapsed() >= patience => {
                 let _ = other.kill();
                 let _ = other.wait();
@@ -322,6 +327,8 @@ struct Now {
     troubles: u32,
     trouble: String,
     first: bool,
+    /// When the frame before was told of.
+    told: Option<Instant>,
     /// Since the last line: presents, those told of, pictures it says it showed.
     figures: [u64; 3],
 }
@@ -400,7 +407,7 @@ impl Proxy {
             }
             HERE.store(properties.most.min(generate::MOST), Relaxed);
             tracing::info!("frame generation: the window's buffers are XeSS's, which makes up to {} to a frame here and shows them itself", properties.most);
-            let now = Now { id: 0, last: 0, count: 0, on: false, troubles: 0, trouble: String::new(), first: true, figures: Default::default() };
+            let now = Now { id: 0, last: 0, count: 0, on: false, troubles: 0, trouble: String::new(), first: true, told: None, figures: Default::default() };
             Ok((swap.cast().map_err(crate::d3d::err("XeSS's swap chain"))?, Proxy { api, flags, now: RefCell::new(now), fg, xell }))
         }
     }
@@ -450,6 +457,9 @@ impl Proxy {
             return;
         };
         let said = &work.inputs.said;
+        let at = Instant::now();
+        // (None before it, or a pause: it takes 0 for not known.)
+        let milliseconds = now.told.replace(at).filter(|_| now.on).map_or(0.0, |last| at.saturating_duration_since(last).as_secs_f32() * 1000.0);
         let told = (|| {
             if flags(said) != self.flags {
                 return Err(format!("its depth or movements are of another kind ({:#x}, not {:#x})", flags(said), self.flags));
@@ -478,7 +488,7 @@ impl Proxy {
                 vectors_scale: said.vectors_scale.map(|v| if v == 0.0 { 1.0 } else { v }),
                 // (What it had before a pause is of another time.)
                 reset: (said.reset || !now.on).into(),
-                milliseconds: 0.0,
+                milliseconds,
             };
             // SAFETY: a context of ours, a description that is there for the call.
             well("its camera", unsafe { (self.api.tell_constants)(self.fg.0, now.id, &constants) })?;

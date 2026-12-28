@@ -17,7 +17,7 @@ pub(super) struct Shape {
     pub(super) smaller: Option<Size>,
 }
 
-/// Computes the output width for `aspect` (`1=16:10`, `2=21:9`, `3=32:9`, `4=4:3`) at height `h`,
+/// Computes the output width for `aspect` (`1=16:10`, `2=21:9`, `3=32:9`, `4=4:3`, `5=3:2`) at height `h`,
 /// preserving Darner's canonical sizes at 1080p/1440p and scaling cleanly for all other heights.
 fn aspect_width(h: u32, aspect: usize) -> Option<u32> {
     match (aspect, h) {
@@ -28,6 +28,7 @@ fn aspect_width(h: u32, aspect: usize) -> Option<u32> {
         (2, _) => Some((((u64::from(h) * 43 / 18) + 1) & !1) as u32),
         (3, _) => Some((((u64::from(h) * 32 / 9) + 1) & !1) as u32),
         (4, _) => Some((((u64::from(h) * 4 / 3) + 1) & !1) as u32),
+        (5, _) => Some((((u64::from(h) * 3 / 2) + 1) & !1) as u32),
         _ => None,
     }
 }
@@ -82,6 +83,8 @@ mod tests {
         assert_eq!(at((2560, 1080), 0, 0.0, false), ((2560, 1080), None, false));
         assert_eq!(at((3440, 1440), 0, 0.0, false), ((3440, 1440), None, false));
         assert_eq!(at((2560, 1440), 2, 0.0, false), ((3440, 1440), None, false));
+        assert_eq!(at((2560, 1440), 5, 0.0, false), ((2160, 1440), None, false));
+        assert_eq!(at((2560, 1440), 6, 0.0, false), ((2560, 1440), None, false));
         assert_eq!(at((1920, 1080), 2, 0.0, false), ((2560, 1080), None, false));
         assert_eq!(at((1920, 1080), 1, 0.0, false), ((1728, 1080), None, false));
         assert_eq!(at((2560, 1440), 3, 0.0, true), ((5120, 1440), None, false));

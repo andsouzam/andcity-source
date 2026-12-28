@@ -43,6 +43,8 @@ impl<F: Copy> Call<F> {
     }
 }
 
+pub(crate) mod ps5_speed_limiter;
+
 type Object = *mut u8;
 
 engine! {

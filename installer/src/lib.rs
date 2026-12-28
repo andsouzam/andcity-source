@@ -535,10 +535,20 @@ pub fn is_user_state_entry(rel_lower: &str) -> bool {
         || rel_lower.starts_with("home/data/7952987a/profiles/")
         || rel_lower.starts_with("home/data/7952987a/storage/")
         || rel_lower.starts_with("home/data/7952987a/online/")
-        || rel_lower.starts_with("mods/homestead/homestead-")
+        || is_homestead_player_file(rel_lower)
         || rel_lower == "mods/homestead/homestead.log"
         || rel_lower == "mods/homestead/profile.txt"
         || rel_lower.ends_with(".lock")
+}
+
+/// The player's own Homestead records (`homestead-layout.*`, `homestead-ledger.*`, ...). Shipped assets that share
+/// the prefix, such as `homestead-keys.png`, are not among them and are refreshed by updates.
+fn is_homestead_player_file(rel_lower: &str) -> bool {
+    const PLAYER: [&str; 9] =
+        ["layout", "ledger", "profile", "settings", "pets", "farm", "partner", "offers", "vehicles"];
+    rel_lower
+        .strip_prefix("mods/homestead/homestead-")
+        .is_some_and(|rest| PLAYER.iter().any(|p| rest.starts_with(p) && rest[p.len()..].starts_with('.')))
 }
 
 /// Reports whether a ZIP entry belongs to the bundled Homestead mod (`mods/homestead.dll` or `mods/Homestead/`).
@@ -1730,6 +1740,9 @@ mod tests {
         }
         assert!(!is_user_state_entry("gtavi.exe"));
         assert!(!is_user_state_entry("native/darner_native.dll"));
+        assert!(is_user_state_entry("mods/homestead/homestead-ledger.tsv"));
+        assert!(!is_user_state_entry("mods/homestead/homestead-keys.png"), "shipped asset must be refreshed");
+        assert!(!is_user_state_entry("mods/homestead/listings.tsv"));
     }
 
     #[test]

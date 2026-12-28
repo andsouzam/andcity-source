@@ -1,6 +1,6 @@
 # GTAVI (AndCity) — Source Code (`Darner` Fork)
 
-> **Código-fonte completo** das adaptações **GTAVI (AndCity)** sobre o projeto base **[Darner](https://git.gtahub.st/TrustNo1/Darner)** (`TrustNo1`, **GPL-3.0-or-later**), incluindo a engine/runtime nativa (`crates/`, `apps/`, `native/`, `shaders/`, `locales/`) e o código do launcher/instalador Click-and-Play (`installer/`).
+> **Código-Fonte completo** das adaptações **GTAVI (AndCity)** sobre o projeto base **[Darner](https://git.gtahub.st/TrustNo1/Darner)** (`TrustNo1`, **GPL-3.0-or-later**), incluindo a engine/runtime nativa (`crates/`, `apps/`, `native/`, `shaders/`, `locales/`) e o código do launcher/instalador Click-and-Play (`installer/`), atualizado seletivamente com Darner `v2026.12.27.01`+, Tequila `v0.8.1`, Clancy `v3.1.1`, Meritline `v1.8.2` e Homestead `v0.5.3`.
 >
 > - **Releases Binárias & Instalador (`Click-and-Play`):** [`andsouzam/gtavi-releases`](https://github.com/andsouzam/gtavi-releases)
 > - **Licença & Créditos:** **GNU GPL-3.0-or-later** ([LICENSE](LICENSE)) — veja todas as atribuições completas em [NOTICE.md](NOTICE.md), [CREDITS.md](CREDITS.md) e no repositório de releases.

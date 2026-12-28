@@ -20,14 +20,18 @@ if (-not $Title) { $Title = "GTAVI (AndCity) $ReleaseTag" }
 if (-not $Notes) {
     $Notes = @"
 Atualizacao $ReleaseTag do GTAVI (AndCity):
-- **Correcoes de Interface e Configuracao:**
-  - **Cortina Estilizada ao Reiniciar para Aplicar Configuracoes:** ao clicar em **Reiniciar agora** apos alterar opcoes graficas ou de tela, a tela estilizada Vice-Dusk do AndCity agora cobre todo o processo de reinicializacao e recarregamento automatico do ultimo save ate a entrada efetiva em Leonida, ocultando a antiga tela de espera/auto-confirmacao do jogo base.
-  - **Atalho `[Y]` na Aba `Tela` (Modo Tela Cheia):** corrigido o atalho `Y` do joystick na aba **Tela** do menu de configuracoes em tela cheia, que agora abre corretamente a confirmacao traduzida de restaurar os padroes da aba em vez de entrar no painel `Studio` nao traduzido.
-  - **Reset Completo dos INIs Iniciais em `Jogo > Resetar configuracoes padrao`:** restaura integralmente os arquivos iniciais padrao originais do AndCity (`settings.ini`, `menu_style.ini` e opcoes `dlss5.ini`) preservando seus saves, perfis e pastas.
-- **Recursos Recentes (Base `v2026.12.27.05` inclusa):**
-  - Modal unificado de atualizacao no tema Vice-Dusk, correcoes de fantasmas em veiculos (Darner upstream), RenoDX HDR, objetos RT mais distantes e sombras nitidas (Tequila v0.8.0), guardas anti-crash e suporte automatico a `mods\vise` (Clancy v3.0.0) e **Modo VRAM**.
+- **Nucleo, Motor & Memoria (Darner `v2026.12.27.01`+ / Clancy `v3.1.1` / Tequila `v0.8.1`):**
+  - Novos guardas de estabilidade do executavel 1.0.2.1 (`clancy-larp v3.1.1`): `empty_pools`, `missing_link`, `page_guards`, `no_pages`, `light_slots`, `world_check` e protecao para falhas de inicializacao.
+  - Desempenho e memoria de textura: cache RAM->VRAM com limite automatico em 25% da RAM e reenvio quando ha espaco livre, remocao dos cortes em heaps de textura (`tequila v0.8.1`), leitores escalares alinhados (`clancy v3.1.1`), ajuste correto de mip level pelos samplers do upscaler e correcao no algoritmo D3D12 do driver de video.
+- **Tela, Graficos & Controles (`F1` / Menu AndCity):**
+  - **Seletor de Monitor**, suporte a **Proporcao 3:2**, **Tecla F7** configuravel e opcao para ocultar o **aviso de shaders durante o jogo**.
+  - **Reflexos em Detalhes Maximos (`Full Reflections`)** portado do Clancy `v3.1.1` e **Reflexos RT Distantes (`Far RT Objects`)** agora opt-in para reduzir custo de CPU (`tequila v0.8.1`).
+  - **TrueKeys & Controles:** **Aceleracao gradual no teclado (`GasRiseMs`)**, modo de prompts **Auto (sem mouse)**, limitador de velocidade adaptavel no **R2 do DualSense**, leitura aprimorada do Switch Pro Controller e calibracao exata das teclas A/Crouch/Jump/Reload.
+- **Mod & Conquistas:**
+  - **Homestead atualizado para `v0.5.3`**.
+  - **Meritline `v1.8.2` + Localizacao:** novo ajuste de som de navegacao no Hub, correcoes de Alt+Enter / Alt+Tab / foco, catalogo oficial de conquistas em ingles e todas as 12 traducoes sincronizadas com a identidade **AndCity**.
 - **Aviso de GPU:**
-  - Este projeto tem foco exclusivo em **PLACAS DE VIDEO NVIDIA**; nao oferecemos melhorias dedicadas nem garantias de funcionamento em GPUs AMD.
+  - Este projeto tem foco exclusivo em **PLACAS DE VIDEO NVIDIA**; correcoes especificas para GPUs AMD nao sao garantidas nem aplicadas como prioridade.
 "@
 }
 

@@ -361,6 +361,7 @@ pub(super) struct Dispatch<'a> {
     pub(super) color: &'a Arc<Tex>,
     pub(super) depth: &'a Arc<Tex>,
     pub(super) vectors: &'a Arc<Tex>,
+    pub(super) clean: [Option<&'a ID3D12Resource>; 2],
     pub(super) exposure: Option<&'a Arc<Tex>>,
     pub(super) output: &'a ID3D12Resource,
     pub(super) jitter: [f32; 2],
@@ -478,16 +479,22 @@ impl Context {
         };
         let jitter = if negate_jitter() { [-d.jitter[0], -d.jitter[1]] } else { d.jitter };
 
-        let mut read: Vec<&Arc<Tex>> = [Some(d.color), Some(d.depth), Some(d.vectors), d.exposure].into_iter().flatten().collect();
+        let mut read: Vec<&Arc<Tex>> = [
+            if d.clean[0].is_some() { None } else { Some(d.color) },
+            Some(d.depth),
+            if d.clean[1].is_some() { None } else { Some(d.vectors) },
+            d.exposure,
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
         read.sort_by_key(|t| t.id);
         read.dedup_by_key(|t| t.id);
-        for t in &read {
-            turn(list, &t.resource, Is::Home, Is::Read);
-        }
+        read.iter().map(|t| &t.resource).chain(d.clean.iter().flatten().copied()).for_each(|t| turn(list, t, Is::Home, Is::Read));
 
         let params = ExecuteParams {
-            color: d.color.resource.as_raw(),
-            velocity: d.vectors.resource.as_raw(),
+            color: d.clean[0].unwrap_or(&d.color.resource).as_raw(),
+            velocity: d.clean[1].unwrap_or(&d.vectors.resource).as_raw(),
             depth: d.depth.resource.as_raw(),
             exposure_scale: exposure_res,
             responsive_mask: std::ptr::null_mut(),
@@ -509,9 +516,7 @@ impl Context {
         let result = unsafe { (api.execute)(self.runtime.handle, list.as_raw(), &params) };
         s.evaluated = result >= SUCCESS;
 
-        for t in &read {
-            turn(list, &t.resource, Is::Read, Is::Home);
-        }
+        read.iter().map(|t| &t.resource).chain(d.clean.iter().flatten().copied()).for_each(|t| turn(list, t, Is::Read, Is::Home));
         if result < SUCCESS {
             once_failed("executing", result);
             return Err(format!("XeSS execute refused ({})", result_name(result)));

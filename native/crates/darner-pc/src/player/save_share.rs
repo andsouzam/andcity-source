@@ -454,7 +454,7 @@ fn rename(from: &Path, to: &Path) -> io::Result<()> {
     let began = Instant::now();
     loop {
         match std::fs::rename(from, to) {
-            Err(e) if matches!(e.raw_os_error().map(|n| n as u32), Some(ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION)) && began.elapsed() < PATIENCE => {
+            Err(e) if in_use(&e) && began.elapsed() < PATIENCE => {
                 std::thread::sleep(PAUSE);
             }
             done => {
@@ -467,9 +467,90 @@ fn rename(from: &Path, to: &Path) -> io::Result<()> {
     }
 }
 
-/// Whether an import waits for the next start.
+/// The renames of an import, so that they can be taken back.
+#[derive(Default)]
+struct Moves {
+    done: Vec<(PathBuf, PathBuf)>,
+    /// Folders made for what was moved one by one, and those it left empty.
+    made: Vec<PathBuf>,
+    left: Vec<PathBuf>,
+}
+
+impl Moves {
+    /// Moves a folder. One that somebody keeps open (a window of the Explorer, a program that watches it) has no other name for as long as that lasts:
+    /// what is in it goes one by one then, and the folder stays.
+    fn put(&mut self, from: &Path, to: &Path) -> io::Result<()> {
+        if !to.is_dir() {
+            match rename(from, to) {
+                Ok(()) => {
+                    self.done.push((from.to_owned(), to.to_owned()));
+                    return Ok(());
+                }
+                Err(e) if !in_use(&e) => return Err(named(from, &e)),
+                Err(_) => tracing::info!("save import: a folder stays in use: what is in it is moved one by one"),
+            }
+        }
+        self.each(from, to)
+    }
+
+    fn each(&mut self, from: &Path, to: &Path) -> io::Result<()> {
+        if !to.is_dir() {
+            std::fs::create_dir(to).map_err(|e| named(to, &e))?;
+            self.made.push(to.to_owned());
+        }
+        self.left.push(from.to_owned());
+        let entries: Vec<_> = std::fs::read_dir(from)?.collect::<io::Result<_>>()?;
+        for entry in entries {
+            let (from, to) = (entry.path(), to.join(entry.file_name()));
+            if entry.file_type()?.is_dir() {
+                // (Who is in the way has been waited for already.)
+                if to.is_dir() || std::fs::rename(&from, &to).is_err() {
+                    self.each(&from, &to)?;
+                    continue;
+                }
+            } else {
+                rename(&from, &to).map_err(|e| named(&from, &e))?;
+            }
+            self.done.push((from, to));
+        }
+        Ok(())
+    }
+
+    /// Everything where it was; the first thing that would not go back.
+    fn undo(self) -> io::Result<()> {
+        let mut first = Ok(());
+        for (from, to) in self.done.into_iter().rev() {
+            if let Err(error) = rename(&to, &from) {
+                first = first.and(Err(named(&to, &error)));
+            }
+        }
+        // (Only what is empty goes.)
+        self.made.iter().rev().for_each(|dir| _ = std::fs::remove_dir(dir));
+        first
+    }
+
+    /// The folders that were left empty go, but for those somebody keeps.
+    fn finish(self) {
+        self.left.iter().rev().for_each(|dir| _ = std::fs::remove_dir(dir));
+    }
+}
+
+fn in_use(e: &io::Error) -> bool {
+    matches!(e.raw_os_error().map(|n| n as u32), Some(ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION))
+}
+
+fn named(path: &Path, e: &io::Error) -> io::Error {
+    io::Error::new(e.kind(), format!("{}: {e}", path.display()))
+}
+
+/// Whether there is a file in a folder, however deep.
+fn has_file(dir: &Path) -> bool {
+    std::fs::read_dir(dir).is_ok_and(|entries| entries.flatten().any(|e| e.file_type().is_ok_and(|t| if t.is_dir() { has_file(&e.path()) } else { true })))
+}
+
+/// Whether an import waits for the next start. (Empty folders of one that was put in place are none.)
 pub fn staged(data: &Path) -> bool {
-    data.join(PENDING).join(NEEDED).is_dir()
+    has_file(&data.join(PENDING).join(NEEDED))
 }
 
 /// Puts a staged import in place: the save there now is zipped first (into
@@ -519,29 +600,18 @@ pub fn apply(data: &Path, share: &Path, stamp: &str) -> io::Result<Option<PathBu
 
     // Retain the original directories and the queued import until every
     // replacement is in place. Reverse only the renames that succeeded.
-    let mut moves = Vec::with_capacity(2 * parts.len() + 1);
-    let mut move_path = |from: PathBuf, to: PathBuf| -> io::Result<()> {
-        rename(&from, &to)?;
-        moves.push((from, to));
-        Ok(())
-    };
+    let mut moves = Moves::default();
     let applied = (|| {
         for part in originals {
-            move_path(data.join(part), previous.join(part))?;
+            moves.put(&data.join(part), &previous.join(part))?;
         }
         for part in parts {
-            move_path(prepared.join(part), data.join(part))?;
+            moves.put(&prepared.join(part), &data.join(part))?;
         }
-        move_path(pending, work.path().join("queued"))
+        moves.put(&pending, &work.path().join("queued"))
     })();
     if let Err(error) = applied {
-        let mut restore_error = None;
-        for (from, to) in moves.into_iter().rev() {
-            if let Err(error) = rename(&to, &from) {
-                let _ = restore_error.get_or_insert(error);
-            }
-        }
-        if let Some(restore_error) = restore_error {
+        if let Err(restore_error) = moves.undo() {
             let recovery = work.keep();
             return Err(io::Error::new(
                 error.kind(),
@@ -553,6 +623,7 @@ pub fn apply(data: &Path, share: &Path, stamp: &str) -> io::Result<Option<PathBu
         }
         return Err(error);
     }
+    moves.finish();
     Ok(Some(backup.unwrap_or_else(|| data.join(PARTS[0]))))
 }
 
@@ -629,11 +700,9 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn a_locked_storage_directory_leaves_the_live_and_queued_saves_intact() {
+    fn a_locked_file_of_the_storage_leaves_the_live_and_queued_saves_intact() {
         use std::os::windows::fs::OpenOptionsExt;
-        use windows_sys::Win32::Storage::FileSystem::{
-            FILE_FLAG_BACKUP_SEMANTICS, FILE_SHARE_READ, FILE_SHARE_WRITE,
-        };
+        use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
 
         let data = Scratch::new_in(&std::env::temp_dir(), "larp-save-share-t").unwrap();
         let share = Scratch::new_in(&std::env::temp_dir(), "larp-save-share-t").unwrap();
@@ -644,15 +713,13 @@ mod tests {
         put(&live_storage, "current storage");
         put(&share.path().join("replacement").join(SLOT), "replacement progress");
         put(&share.path().join("replacement/storage/cache"), "replacement storage");
+        put(&data.path().join("storage/another/one"), "another");
         stage(data.path(), share.path(), "replacement").unwrap();
 
-        let held = std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
-            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
-            .open(data.path().join("storage"))
-            .unwrap();
-        assert!(apply(data.path(), share.path(), "locked").is_err());
+        let held = std::fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE).open(&live_storage).unwrap();
+        let said = apply(data.path(), share.path(), "locked").unwrap_err().to_string();
+        assert!(said.contains("cache"), "{said}");
+        assert_eq!(read(&data.path().join("storage/another/one")), "another");
         assert_eq!(read(&data.path().join(SLOT)), "current progress");
         assert_eq!(read(&data.path().join(&settings)), "current settings");
         assert_eq!(read(&live_storage), "current storage");
@@ -665,6 +732,38 @@ mod tests {
         assert_eq!(read(&data.path().join(&settings)), "updated settings");
         assert_eq!(read(&live_storage), "replacement storage");
         assert!(!staged(data.path()));
+    }
+
+    /// As with a window of the Explorer on them: the folders keep their names, what is in them changes.
+    #[cfg(windows)]
+    #[test]
+    fn an_import_goes_into_folders_that_somebody_keeps_open() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_BACKUP_SEMANTICS, FILE_SHARE_READ, FILE_SHARE_WRITE};
+
+        let data = Scratch::new_in(&std::env::temp_dir(), "larp-save-share-t").unwrap();
+        let share = Scratch::new_in(&std::env::temp_dir(), "larp-save-share-t").unwrap();
+        let old = format!("saves/{USER}/{SCID}/OLD~0123456789abcdef/v1/0");
+        let settings = format!("saves/{USER}/{SCID}/{SETTINGS}~0123456789abcdef/v1/0");
+        put(&data.path().join(SLOT), "current progress");
+        put(&data.path().join(&old), "a slot the import lacks");
+        put(&data.path().join(&settings), "current settings");
+        put(&share.path().join("replacement").join(SLOT), "replacement progress");
+        stage(data.path(), share.path(), "replacement").unwrap();
+        let keep = |path: PathBuf| std::fs::OpenOptions::new().read(true).custom_flags(FILE_FLAG_BACKUP_SEMANTICS).share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE).open(path).unwrap();
+        let held = [data.path().join(format!("saves/{USER}/{SCID}")), data.path().join(PENDING).join("saves")].map(keep);
+        apply(data.path(), share.path(), "kept open").unwrap().unwrap();
+        assert_eq!(read(&data.path().join(SLOT)), "replacement progress");
+        assert_eq!(read(&data.path().join(&settings)), "current settings");
+        assert!(!data.path().join(format!("saves/{USER}/{SCID}/OLD~0123456789abcdef")).exists());
+        // What is left of the import is no other one.
+        assert!(data.path().join(PENDING).join("saves").is_dir() && !staged(data.path()));
+        assert_eq!(apply(data.path(), share.path(), "again").unwrap(), None);
+        drop(held);
+        put(&share.path().join("third").join(SLOT), "third progress");
+        stage(data.path(), share.path(), "third").unwrap();
+        apply(data.path(), share.path(), "third").unwrap().unwrap();
+        assert_eq!(read(&data.path().join(SLOT)), "third progress");
     }
 
     #[cfg(windows)]
