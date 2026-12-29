@@ -158,8 +158,7 @@ const LONG: Duration = Duration::from_millis(20);
 /// How many of those are told of.
 const TOLD: u64 = 64;
 
-/// How many states stay on a PC with so many bytes of memory. What is there already nobody waits for: made during play one takes 2 ms, but now and then
-/// 90, when Windows is putting its file of them in order ([`super::finished`]).
+/// How many states stay on a PC with `memory` bytes of system RAM.
 pub(crate) fn kept_with(memory: u64) -> usize {
     match memory >> 30 {
         0..20 => KEPT,
@@ -168,15 +167,34 @@ pub(crate) fn kept_with(memory: u64) -> usize {
     }
 }
 
-/// As many as stay on this one.
+/// How many states stay on a PC given both `sys_ram` and `vram` bytes.
+/// On <= 12 GiB GPUs (especially 8 GB cards paired with 32-64 GB system RAM), each resident PSO
+/// costs ~0.3-1+ MiB in driver/VRAM allocations, so cap PSO residency by VRAM headroom.
+pub(crate) fn kept_with_memory(sys_ram: u64, vram: u64) -> usize {
+    let by_ram = kept_with(sys_ram);
+    if vram == 0 {
+        return by_ram;
+    }
+    let by_vram = match vram >> 30 {
+        0..=9 => KEPT / 2, // <= ~9.9 GiB (8 GB cards): cap at 2,048 resident PSOs
+        10..=13 => KEPT,   // 10-13 GiB (12 GB cards): cap at 4,096 resident PSOs
+        _ => by_ram,       // >= 14 GiB: use system RAM tier
+    };
+    by_ram.min(by_vram)
+}
+
+/// As many as stay on this PC.
 pub(crate) fn kept_here() -> usize {
+    if let Some(cap) = std::env::var("DARNER_PIPELINE_CAP").ok().and_then(|v| v.trim().parse::<usize>().ok()).filter(|&n| n >= 256) {
+        return cap;
+    }
     // SAFETY: a plain question; the structure says how large it is.
     let memory = unsafe {
         let mut all: MEMORYSTATUSEX = std::mem::zeroed();
         all.dwLength = size_of::<MEMORYSTATUSEX>() as u32;
         if GlobalMemoryStatusEx(&mut all) == 0 { 0 } else { all.ullTotalPhys }
     };
-    kept_with(memory)
+    kept_with_memory(memory, super::card_memory())
 }
 /// So many turns a state stays at least after a draw wanted it.
 pub(crate) const STAYS: u32 = 60;
@@ -1751,7 +1769,12 @@ pub(crate) mod tests {
     fn a_pc_with_more_memory_keeps_more_of_them() {
         // Windows says a little less than there is.
         assert_eq!([8, 16, 32, 64].map(|gb: u64| kept_with((gb << 30) - (900 << 20))), [KEPT, KEPT, 2 * KEPT, 4 * KEPT]);
-        assert!(kept_here() >= KEPT);
+        assert_eq!(kept_with_memory(32 << 30, 8 << 30), KEPT / 2);
+        assert_eq!(kept_with_memory(64 << 30, 8 << 30), KEPT / 2);
+        assert_eq!(kept_with_memory(64 << 30, 12 << 30), KEPT);
+        assert_eq!(kept_with_memory(32 << 30, 16 << 30), 2 * KEPT);
+        assert_eq!(kept_with_memory(64 << 30, 16 << 30), 4 * KEPT);
+        assert!(kept_here() >= KEPT / 2);
         // A thread that sleeps is not at work.
         let at_work = AtWork::now();
         std::thread::sleep(Duration::from_millis(30));

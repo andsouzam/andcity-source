@@ -668,8 +668,10 @@ pub fn is_user_state_entry(rel_lower: &str) -> bool {
 /// The player's own Homestead records (`homestead-layout.*`, `homestead-ledger.*`, ...). Shipped assets that share
 /// the prefix, such as `homestead-keys.png`, are not among them and are refreshed by updates.
 fn is_homestead_player_file(rel_lower: &str) -> bool {
-    const PLAYER: [&str; 9] =
-        ["layout", "ledger", "profile", "settings", "pets", "farm", "partner", "offers", "vehicles"];
+    const PLAYER: [&str; 11] = [
+        "layout", "ledger", "profile", "settings", "pets", "farm", "partner", "offers", "vehicles",
+        "lamps", "parked",
+    ];
     rel_lower
         .strip_prefix("mods/homestead/homestead-")
         .is_some_and(|rest| PLAYER.iter().any(|p| rest.starts_with(p) && rest[p.len()..].starts_with('.')))

@@ -10,6 +10,7 @@ use std::sync::{Mutex, OnceLock};
 use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::Media::timeBeginPeriod;
 use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
+use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows_sys::Win32::System::SystemInformation::GROUP_AFFINITY;
 use windows_sys::Win32::System::Threading::*;
 use windows_sys::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
@@ -74,12 +75,52 @@ fn near_nothing_is_nothing() {
 struct Begins {
     routine: LPTHREAD_START_ROUTINE,
     own: *mut c_void,
+    awaited: bool,
+}
+
+type AvSetMmThreadFn = unsafe extern "system" fn(*const u16, *mut u32) -> HANDLE;
+
+fn avrt_set_mm() -> Option<AvSetMmThreadFn> {
+    static FN: OnceLock<Option<AvSetMmThreadFn>> = OnceLock::new();
+    *FN.get_or_init(|| {
+        const AVRT: [u16; 9] = [b'a' as u16, b'v' as u16, b'r' as u16, b't' as u16, b'.' as u16, b'd' as u16, b'l' as u16, b'l' as u16, 0];
+        // SAFETY: static null-terminated UTF-16 DLL name and ASCII export symbol.
+        unsafe {
+            let module = LoadLibraryW(AVRT.as_ptr());
+            if module.is_null() {
+                return None;
+            }
+            let proc = GetProcAddress(module, c"AvSetMmThreadCharacteristicsW".as_ptr().cast())?;
+            Some(std::mem::transmute::<unsafe extern "system" fn() -> isize, AvSetMmThreadFn>(proc))
+        }
+    })
+}
+
+fn mmcss_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("DARNER_MMCSS").is_none_or(|v| v != "0"))
+}
+
+/// Registers the calling thread with Windows MMCSS under `"Games"` (no-op if disabled or unavailable).
+pub(crate) fn join_games_mmcss() {
+    if !mmcss_enabled() {
+        return;
+    }
+    const GAMES: [u16; 6] = [b'G' as u16, b'a' as u16, b'm' as u16, b'e' as u16, b's' as u16, 0];
+    if let Some(set_mm) = avrt_set_mm() {
+        let mut task = 0u32;
+        // SAFETY: valid static UTF-16 `"Games"` task name and stack task-index output.
+        let _ = unsafe { set_mm(GAMES.as_ptr(), &mut task) };
+    }
 }
 
 unsafe extern "system" fn begins(at: *mut c_void) -> u32 {
     // SAFETY: made by `create` for this thread alone.
-    let Begins { routine, own } = *unsafe { Box::from_raw(at.cast::<Begins>()) };
+    let Begins { routine, own, awaited } = *unsafe { Box::from_raw(at.cast::<Begins>()) };
     near_nothing_is_nothing();
+    if awaited {
+        join_games_mmcss();
+    }
     // SAFETY: the engine's routine, with what it wants to have there.
     routine.map_or(0, |routine| unsafe { routine(own) })
 }
@@ -92,7 +133,9 @@ unsafe extern "system" fn create(
     flags: u32,
     number: *mut u32,
 ) -> HANDLE {
-    let at = Box::into_raw(Box::new(Begins { routine, own }));
+    let base = super::base();
+    let awaited = base != 0 && unsafe { draws(base, routine.map_or(0, |r| r as usize), own as usize) };
+    let at = Box::into_raw(Box::new(Begins { routine, own, awaited }));
     // SAFETY: as the engine asked, with ours in front.
     unsafe {
         let thread = CreateThread(security, stack, Some(begins), at.cast(), flags, number);
@@ -100,13 +143,13 @@ unsafe extern "system" fn create(
             drop(Box::from_raw(at));
         } else if HOLDS.load(Relaxed) {
             // (A number that was another thread's before is no longer that one's.)
-            let (which, draws) = (GetThreadId(thread), super::base() != 0 && draws(super::base(), routine.map_or(0, |r| r as usize), own as usize));
+            let which = GetThreadId(thread);
             let mut held = lock(&HELD);
             let held = held.get_or_insert_default();
-            if draws && held.insert(which) {
+            if awaited && held.insert(which) {
                 SetThreadPriority(thread, at_most(THREAD_PRIORITY_HIGHEST, processors()));
-                tracing::info!("threads: one that draws ({which}) stands as high as the game's other workers");
-            } else if !draws {
+                tracing::info!("threads: awaited worker ({which}) stands as high as the game's other workers");
+            } else if !awaited {
                 held.remove(&which);
             }
         }
@@ -132,8 +175,12 @@ unsafe fn draws(base: usize, routine: usize, own: usize) -> bool {
     const BEGINS: usize = 0x221_5EA0;
     const DRAWS: usize = 0x23C_EFB0;
     const RECORDS: usize = 0x43C_4140;
+    const SUBMITS: usize = 0x0248_1E90;
+    const SHORT_BURSTS: usize = 0x02A8_B060;
     // SAFETY: by contract; what begins there reads the same word.
-    routine == base + BEGINS && own != 0 && [DRAWS, RECORDS].contains(&unsafe { (own as *const usize).read_unaligned() }.wrapping_sub(base))
+    routine == base + BEGINS
+        && own != 0
+        && [DRAWS, RECORDS, SUBMITS, SHORT_BURSTS].contains(&unsafe { (own as *const usize).read_unaligned() }.wrapping_sub(base))
 }
 
 fn processors() -> usize {
@@ -226,7 +273,7 @@ mod tests {
             // SAFETY: a block of the test's.
             unsafe { draws(BASE, BASE + begins, own.as_ptr() as usize) }
         };
-        assert!(of(0x221_5EA0, 0x23C_EFB0) && of(0x221_5EA0, 0x43C_4140));
+        assert!(of(0x221_5EA0, 0x23C_EFB0) && of(0x221_5EA0, 0x43C_4140) && of(0x221_5EA0, 0x0248_1E90) && of(0x221_5EA0, 0x02A8_B060));
         assert!(!of(0x221_5EA0, 0x221_C1F0) && !of(0x1234, 0x23C_EFB0));
     }
 

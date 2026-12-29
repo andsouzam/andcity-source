@@ -787,6 +787,7 @@ fn filled(s: &State, ctx: usize, block: usize, pointer: usize, bytes: usize) {
 
 /// In place of the engine's call that has the frame heaps begin anew.
 extern "system" fn heaps_turn() {
+    crate::engine::spin_fixes::advance_epoch();
     let Some(s) = STATE.get() else { return };
     super::reflex::frame_built();
     listening("the frame heaps' turn", |s| {

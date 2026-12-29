@@ -1027,3 +1027,51 @@ fn a_frame_in_which_nothing_leaves_does_without_the_books() {
     (0..FRAMES).for_each(|_| f.frame());
     assert_eq!(f.first_left.load(Relaxed), u64::MAX, "it left in the frame it was due in");
 }
+
+#[test]
+fn identical_loaded_handles_deduplicate_once_shown_and_skip_mutable_objects() {
+    let Some(b) = Bench::new() else { return };
+    let (p, f) = (&b.port, &b.port);
+    // Before settle(), a second handle with identical bytes must not deduplicate yet.
+    let early_file = File::new(described(3, 128, 128, 1, 8, 98), 63);
+    let h_early_1 = p.hand_out_loaded(&Loaded { desc: early_file.key, memory: early_file.tiled.as_ptr() as usize, size: early_file.tiled.len() as u64, row_prefix_len: 0 });
+    let h_early_2 = p.hand_out_loaded(&Loaded { desc: early_file.key, memory: early_file.tiled.as_ptr() as usize, size: early_file.tiled.len() as u64, row_prefix_len: 0 });
+    assert_eq!(f.counts.loaded_dedup_hits.load(Relaxed), 0);
+    f.settle();
+    let t_early_1 = b.texture(h_early_1).expect("early texture 1");
+    let t_early_2 = b.texture(h_early_2).expect("early texture 2");
+    assert!(!Arc::ptr_eq(&t_early_1, &t_early_2));
+
+    // Once shown on the card, an identical immutable Loaded handle reuses the same Tex.
+    let file = File::new(described(3, 128, 128, 1, 8, 98), 64);
+    let h1 = p.hand_out_loaded(&Loaded { desc: file.key, memory: file.tiled.as_ptr() as usize, size: file.tiled.len() as u64, row_prefix_len: 0 });
+    f.settle();
+    let t1 = b.texture(h1).expect("shown texture");
+    let h2 = p.hand_out_loaded(&Loaded { desc: file.key, memory: file.tiled.as_ptr() as usize, size: file.tiled.len() as u64, row_prefix_len: 0 });
+    assert_eq!(f.counts.loaded_dedup_hits.load(Relaxed), 1);
+    assert!(f.counts.loaded_dedup_saved_bytes.load(Relaxed) > 0);
+    let t2 = b.texture(h2).expect("deduplicated texture");
+    assert!(Arc::ptr_eq(&t1, &t2));
+
+    // Asking for a mutable ID3D12Resource object marks the shared Tex and prevents later dedup reuse.
+    assert!(matches!(f.object_asked(h2, &file.key), Asked::Given));
+    let h3 = p.hand_out_loaded(&Loaded { desc: file.key, memory: file.tiled.as_ptr() as usize, size: file.tiled.len() as u64, row_prefix_len: 0 });
+    f.settle();
+    let t3 = b.texture(h3).expect("mutable object fork");
+    assert!(!Arc::ptr_eq(&t1, &t3));
+    assert_eq!(f.counts.loaded_dedup_hits.load(Relaxed), 1);
+
+    // Distinct pixel bytes with matching descriptor never alias.
+    let other = File::new(described(3, 128, 128, 1, 8, 98), 65);
+    let h4 = p.hand_out_loaded(&Loaded { desc: other.key, memory: other.tiled.as_ptr() as usize, size: other.tiled.len() as u64, row_prefix_len: 0 });
+    f.settle();
+    let t4 = b.texture(h4).expect("distinct texture");
+    assert!(!Arc::ptr_eq(&t3, &t4));
+    assert_eq!(f.counts.loaded_dedup_hits.load(Relaxed), 1);
+
+    for h in [h_early_1, h_early_2, h1, h2, h3, h4] {
+        p.release(h);
+    }
+    f.frame();
+    b.quiet();
+}

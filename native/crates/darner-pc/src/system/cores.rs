@@ -33,7 +33,8 @@ type Cache = (u16, u64, u32);
 struct Pieces {
     /// The names Windows has for the processors of the piece the game is kept to.
     best: Vec<u32>,
-    all: Vec<u32>,
+    /// Processors for background workers (all CPUs on 2-CCD chips, non-sim CCXs on 4+ small-CCX chips).
+    back: Vec<u32>,
     said: String,
 }
 
@@ -54,7 +55,39 @@ fn best(all: &[One], caches: &[Cache]) -> Option<Pieces> {
     let of = pieces.values().find(|of| bytes(of) == most)?;
     let (first, last) = (of.iter().map(|one| one.number).min()?, of.iter().map(|one| one.number).max()?);
     let said = format!("one of {} pieces, with {} MiB of cache: {} processors, {first} to {last}", pieces.len(), most >> 20, of.len());
-    Some(Pieces { best: of.iter().map(|one| one.id).collect(), all: all.iter().map(|one| one.id).collect(), said })
+    Some(Pieces { best: of.iter().map(|one| one.id).collect(), back: all.iter().map(|one| one.id).collect(), said })
+}
+
+/// Small-cache multi-CCX Ryzens (e.g. 3900X: 4+ L3 pieces of >=3 physical cores each).
+/// Pins default simulation work to the first half and keeps background I/O/shader workers on the second half.
+fn split_small_caches(all: &[One]) -> Option<Pieces> {
+    let mut pieces: BTreeMap<(u16, u8), Vec<One>> = BTreeMap::new();
+    for one in all {
+        pieces.entry((one.group, one.cache)).or_default().push(*one);
+    }
+    let groups: Vec<Vec<One>> = pieces
+        .into_values()
+        .filter(|of| of.iter().map(|one| one.core).collect::<BTreeSet<_>>().len() >= 3)
+        .collect();
+    if groups.len() < 4 {
+        return None;
+    }
+    let half = groups.len() / 2;
+    let sim: Vec<u32> = groups[..half].iter().flat_map(|g| g.iter().map(|o| o.id)).collect();
+    let back: Vec<u32> = groups[half..].iter().flat_map(|g| g.iter().map(|o| o.id)).collect();
+    let said = format!("first {} of {} cache pieces ({} sim, {} background/render processors)", half, groups.len(), sim.len(), back.len());
+    Some(Pieces { best: sim, back, said })
+}
+
+/// On single-CCD CPUs (>=6 cores, no CCD split), keep background maintenance (trim, ahead prewarm) off core 0.
+fn single_ccd_background(all: &[One]) -> Option<Vec<u32>> {
+    let cores: BTreeSet<(u16, u8)> = all.iter().map(|o| (o.group, o.core)).collect();
+    if cores.len() < LEAST {
+        return None;
+    }
+    let first = *cores.first()?;
+    let rest: Vec<u32> = all.iter().filter(|o| (o.group, o.core) != first).map(|o| o.id).collect();
+    (!rest.is_empty()).then_some(rest)
 }
 
 /// Reads what Windows writes as entries that begin with, or say behind another word, how long they are. `ask` fills the room and says how much it takes.
@@ -98,10 +131,27 @@ fn caches() -> Vec<Cache> {
     entries(4, ask).iter().filter(|e| e.len() >= 50 && e[8] == 3).map(of).collect()
 }
 
-fn pieces() -> Option<&'static Pieces> {
-    static PIECES: OnceLock<Option<Pieces>> = OnceLock::new();
+struct Topology {
+    pieces: Option<Pieces>,
+    background_rest: Option<Vec<u32>>,
+}
+
+fn topology() -> &'static Topology {
+    static TOPO: OnceLock<Topology> = OnceLock::new();
     // (Wine places its threads as Linux does, and not all of its versions know these calls.)
-    PIECES.get_or_init(|| if crate::panels::on_wine() { None } else { best(&processors(), &caches()) }).as_ref()
+    TOPO.get_or_init(|| {
+        if crate::panels::on_wine() {
+            return Topology { pieces: None, background_rest: None };
+        }
+        let (all, caches) = (processors(), caches());
+        let pieces = best(&all, &caches).or_else(|| split_small_caches(&all));
+        let background_rest = if pieces.is_none() { single_ccd_background(&all) } else { None };
+        Topology { pieces, background_rest }
+    })
+}
+
+fn pieces() -> Option<&'static Pieces> {
+    topology().pieces.as_ref()
 }
 
 /// Whether this processor has pieces to choose from.
@@ -132,11 +182,22 @@ pub(crate) fn keep(on: bool) {
     }
 }
 
-/// This thread works behind the game: it goes where there is room, whatever [`keep`] says.
+/// This thread works behind the game: it goes where there is room, whatever [`keep`] says
+/// (on small-cache multi-CCX Ryzens, isolated onto the non-simulation side).
 pub(crate) fn anywhere() {
     if let Some(pieces) = pieces() {
         // SAFETY: a wish for this thread, with names Windows gave.
-        unsafe { SetThreadSelectedCpuSets(GetCurrentThread(), pieces.all.as_ptr(), pieces.all.len() as u32) };
+        unsafe { SetThreadSelectedCpuSets(GetCurrentThread(), pieces.back.as_ptr(), pieces.back.len() as u32) };
+    }
+}
+
+/// Like [`anywhere`], also moving low-priority background maintenance off core 0 on single-CCD >=6-core CPUs.
+pub(crate) fn background() {
+    let t = topology();
+    let set = t.pieces.as_ref().map(|p| &p.back).or(t.background_rest.as_ref());
+    if let Some(ids) = set {
+        // SAFETY: valid CPU set IDs returned by Windows for this process.
+        unsafe { SetThreadSelectedCpuSets(GetCurrentThread(), ids.as_ptr(), ids.len() as u32) };
     }
 }
 
@@ -157,8 +218,21 @@ mod tests {
     fn numbers(cores: usize, threads: usize, sizes: &[u32]) -> Option<(u32, usize)> {
         let (all, caches) = made(cores, threads, sizes);
         let best = best(&all, &caches)?;
-        assert_eq!(best.all.len(), all.len());
+        assert_eq!(best.back.len(), all.len());
         Some((best.best[0] - 256, best.best.len()))
+    }
+
+    #[test]
+    fn small_cache_four_ccx_splits_halves_and_single_ccd_avoids_core0_for_background() {
+        let (all, _) = made(3, 2, &[16, 16, 16, 16]);
+        let split = split_small_caches(&all).expect("4x3-core CCX should split");
+        assert_eq!((split.best.len(), split.back.len()), (12, 12));
+        assert!(split.best.iter().all(|id| !split.back.contains(id)));
+
+        let (six_core, _) = made(6, 2, &[32]);
+        let bg = single_ccd_background(&six_core).expect("6-core single-CCD background set");
+        assert_eq!(bg.len(), 10);
+        assert!(!bg.contains(&256) && !bg.contains(&257));
     }
 
     #[test]

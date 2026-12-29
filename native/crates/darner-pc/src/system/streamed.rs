@@ -462,8 +462,10 @@ impl Pool {
         if let Some(page) = first.filter(|page| slot == 0 && self.blocks.get(page).is_some_and(|block| block.slots == slots))
             && let Some(block) = self.blocks.remove(&page)
         {
+            crate::engine::native_jobs::prepare::assets::released(at, slots as usize * SLOT);
             return self.give(page, block.order, block.pages());
         }
+        crate::engine::native_jobs::prepare::assets::released(at, slots as usize * SLOT);
         // Page by page.
         let pieces = |page: u32| {
             (0..(slot + slots).div_ceil(SLOTS)).map(move |i| {
@@ -605,6 +607,7 @@ extern "system" fn begin(bytes: usize, _memory: usize) -> bool {
             }
         }
         let awaited = asked.map_or((|_, _| false) as fn(usize, usize) -> bool, |asked| asked.awaited);
+        crate::engine::native_jobs::prepare::assets::open(at..at + bytes);
         POOL.set(Mutex::new(Pool::new(at, bytes, figures, awaited))).is_ok()
     }
 }

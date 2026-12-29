@@ -11,6 +11,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 
+use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL};
 
 use crate::{Sound, lock};
@@ -131,9 +132,21 @@ impl Sound {
     }
 
     fn run(&self) {
-        // SAFETY: the thread's own handle and a priority there is.
-        if let Err(e) = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) } {
-            tracing::warn!("sound: a decoding thread keeps the usual priority: {e}");
+        // Isolate audio decode workers under Windows MMCSS `"Pro Audio"` so render priority boosts don't starve audio.
+        unsafe {
+            const AVRT: [u16; 9] = [b'a' as u16, b'v' as u16, b'r' as u16, b't' as u16, b'.' as u16, b'd' as u16, b'l' as u16, b'l' as u16, 0];
+            const PRO_AUDIO: [u16; 10] = [b'P' as u16, b'r' as u16, b'o' as u16, b' ' as u16, b'A' as u16, b'u' as u16, b'd' as u16, b'i' as u16, b'o' as u16, 0];
+            let m = LoadLibraryW(windows::core::PCWSTR(AVRT.as_ptr()));
+            if let Ok(module) = m
+                && let Some(p) = GetProcAddress(module, windows::core::PCSTR(c"AvSetMmThreadCharacteristicsW".as_ptr().cast()))
+            {
+                type SetMm = unsafe extern "system" fn(*const u16, *mut u32) -> *mut core::ffi::c_void;
+                let mut task = 0u32;
+                let _ = std::mem::transmute::<unsafe extern "system" fn() -> isize, SetMm>(p)(PRO_AUDIO.as_ptr(), &mut task);
+            }
+            if let Err(e) = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) {
+                tracing::warn!("sound: a decoding thread keeps the usual priority: {e}");
+            }
         }
         lock(&self.crew.orders).awake += 1;
         loop {

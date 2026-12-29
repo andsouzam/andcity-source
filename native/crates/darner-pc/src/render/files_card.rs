@@ -290,6 +290,10 @@ pub(super) struct Tex {
     made: Mutex<Stand>,
     /// The card has been told what to fill it with.
     filled: AtomicBool,
+    /// Upload completed and the texture is safely shareable across immutable Loaded handles.
+    shown: AtomicBool,
+    /// Mutable native texture objects referencing this texture (disables sharing).
+    objects: AtomicU32,
     /// An upload into it failed: it must not be shown, copied into, or kept as a snapshot source.
     failed: AtomicBool,
     /// Handles that have shown it. (Some do not any more.)
@@ -331,6 +335,8 @@ impl Tex {
             levels: l.mips - base,
             made: Mutex::new(Stand::New),
             filled: AtomicBool::new(false),
+            shown: AtomicBool::new(false),
+            objects: AtomicU32::new(0),
             failed: AtomicBool::new(false),
             by: Mutex::default(),
         })
@@ -342,6 +348,22 @@ impl Tex {
 
     pub(super) fn mark_failed(&self) {
         self.failed.store(true, Relaxed);
+    }
+
+    pub(super) fn mark_shown(&self) {
+        self.shown.store(true, Relaxed);
+    }
+
+    pub(super) fn is_shown(&self) -> bool {
+        self.shown.load(Relaxed)
+    }
+
+    pub(super) fn inc_objects(&self) {
+        self.objects.fetch_add(1, Relaxed);
+    }
+
+    pub(super) fn has_objects(&self) -> bool {
+        self.objects.load(Relaxed) != 0
     }
 
     /// Where it lies now; it is made if it was not. `None`: the card would not, or an upload into it failed.

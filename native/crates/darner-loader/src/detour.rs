@@ -49,6 +49,8 @@ const REACH: usize = 0x6000_0000;
 
 /// Our pages and how much of each is used.
 static PAGES: Mutex<Vec<(usize, usize)>> = Mutex::new(Vec::new());
+/// Variable-size near stub pages (packed at 16-byte alignment up to [`PAGE`]).
+static STUBS: Mutex<Vec<(usize, usize)>> = Mutex::new(Vec::new());
 
 #[derive(Debug, thiserror::Error)]
 pub enum DetourError {
@@ -469,6 +471,121 @@ pub unsafe fn call_stub(target: usize, old: &[u8], stub: &[u8]) -> Result<(), De
     new[1..5].copy_from_slice(&to.to_le_bytes());
     // SAFETY: as this function's contract.
     unsafe { patch(target, old, &new) }
+}
+
+/// Relative 5-byte `jmp rel32` encoding from `at` to `to`, or `None` if out of 32-bit range.
+pub fn jump_op(at: usize, to: usize) -> Option<[u8; 5]> {
+    let rel = i32::try_from(to as i64 - (at as i64 + 5)).ok()?;
+    let [a, b, c, d] = rel.to_le_bytes();
+    Some([0xE9, a, b, c, d])
+}
+
+/// 14-byte indirect absolute jump (`jmp [rip+0]; <to>`).
+pub fn absolute_jump(to: usize) -> [u8; 14] {
+    let mut code = [0u8; 14];
+    code[..6].copy_from_slice(&JUMP);
+    code[6..].copy_from_slice(&to.to_le_bytes());
+    code
+}
+
+/// Allocates and seals an executable stub built by `build(stub_addr)` within `rel32` reach of `at`, returning `[0xE9, rel32...]`.
+///
+/// # Safety
+/// `at` and `build` must produce valid machine code for `at`'s execution context.
+pub unsafe fn emit_near_stub(
+    at: usize,
+    build: impl FnOnce(usize) -> Option<Vec<u8>>,
+) -> Option<[u8; 5]> {
+    // SAFETY: delegates to range variant covering the branch site.
+    unsafe { emit_near_stub_reaching(at, at..at + 5, build) }
+}
+
+/// Like [`emit_near_stub`], ensuring the stub also reaches both ends of `reach`.
+///
+/// # Safety
+/// `at` and `build` must produce valid machine code for `at`'s execution context.
+pub unsafe fn emit_near_stub_reaching(
+    at: usize,
+    reach: std::ops::Range<usize>,
+    build: impl FnOnce(usize) -> Option<Vec<u8>>,
+) -> Option<[u8; 5]> {
+    let span = reach.start.min(at)..reach.end.max(at + 5);
+    let mut pages = STUBS.lock().unwrap_or_else(|e| e.into_inner());
+    let anchor = span.start + (span.end - span.start) / 2;
+    let index = match pages.iter().position(|&(page, used)| {
+        page.abs_diff(span.start) <= REACH && page.abs_diff(span.end) <= REACH && used < PAGE
+    }) {
+        Some(i) => i,
+        None => {
+            let page = crate::tls::near(anchor, 0).ok()? as usize;
+            pages.push((page, 0));
+            pages.len() - 1
+        }
+    };
+    let (page, used) = pages[index];
+    let stub = page + used;
+    let avail = PAGE - used;
+    let body = build(stub).filter(|b| !b.is_empty() && b.len() <= avail)?;
+    let jmp = jump_op(at, stub)?;
+    // SAFETY: our own executable stub page allocated above; sealed RX after writing.
+    unsafe {
+        let mut was = 0u32;
+        if VirtualProtect(page as *const _, PAGE, PAGE_EXECUTE_READWRITE, &mut was) == 0 {
+            return None;
+        }
+        std::ptr::copy_nonoverlapping(body.as_ptr(), stub as *mut u8, body.len());
+        VirtualProtect(page as *const _, PAGE, PAGE_EXECUTE_READ, &mut was);
+        FlushInstructionCache(GetCurrentProcess(), stub as *const _, body.len());
+    }
+    pages[index].1 = (used + body.len()).next_multiple_of(16);
+    Some(jmp)
+}
+
+/// Replaces `old` at `target` with a relative `jmp` to `stub` placed in a near page (remainder padded with `nop`).
+///
+/// Puts `stub` (position-independent code that jumps to a continuation/epilogue) in a near page
+/// and writes a relative `jmp` over `old` at `target` (whole instructions, 5..=64 bytes; trailing
+/// bytes become `nop`). On an error the code is as it was.
+///
+/// # Safety
+/// Same requirements as [`call_stub`], except control jumps cleanly into `stub` rather than calling it.
+pub unsafe fn jump_stub(target: usize, old: &[u8], stub: &[u8]) -> Result<(), DetourError> {
+    const MAX_JUMP_STUB_DISPLACED: usize = 64;
+    if !(5..=MAX_JUMP_STUB_DISPLACED).contains(&old.len()) {
+        return Err(DetourError::Length(old.len()));
+    }
+    if stub.is_empty() || stub.len() > PAGE {
+        return Err(DetourError::Length(stub.len()));
+    }
+    // SAFETY: mapped image checked by `patch` below, and `stub` lives in a near RX page.
+    let jmp = unsafe { emit_near_stub(target, |_| Some(stub.to_vec())) }.ok_or(DetourError::NoRoom(target))?;
+    let mut new = vec![0x90u8; old.len()];
+    new[..5].copy_from_slice(&jmp);
+    // SAFETY: caller guarantees whole instructions without internal branch targets.
+    unsafe { patch(target, old, &new) }
+}
+
+/// Restores `original` bytes at `target` without comparing against the current memory contents
+/// (used for rollback after partial patch sequences).
+///
+/// # Safety
+/// `target` is mapped code of at least `original.len()` bytes, and no thread is executing them.
+pub unsafe fn restore_bytes(target: usize, original: &[u8]) -> Result<(), DetourError> {
+    let len = original.len();
+    if len == 0 {
+        return Err(DetourError::Length(0));
+    }
+    // SAFETY: mapped code, by contract.
+    unsafe {
+        let mut before = 0u32;
+        if VirtualProtect(target as *const _, len, PAGE_EXECUTE_READWRITE, &mut before) == 0 {
+            return Err(DetourError::Protect(target));
+        }
+        std::ptr::copy_nonoverlapping(original.as_ptr(), target as *mut u8, len);
+        VirtualProtect(target as *const _, len, before, &mut before);
+        FlushInstructionCache(GetCurrentProcess(), target as *const _, len);
+    }
+    Ok(())
 }
 
 #[cfg(test)]

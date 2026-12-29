@@ -94,6 +94,7 @@ mod met;
 mod mirror;
 mod filled;
 mod objects;
+pub(crate) use objects::wait_polled;
 mod on256;
 pub(crate) mod idle;
 mod pace;

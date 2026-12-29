@@ -16,7 +16,7 @@ use windows_sys::Win32::System::Memory::{
     MEM_COMMIT, MEM_MAPPED, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE_READ, PAGE_GUARD, PAGE_NOCACHE, PAGE_READONLY, PAGE_WRITECOMBINE, VirtualQuery, VirtualUnlock,
 };
 use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
-use windows_sys::Win32::System::Threading::GetCurrentProcess;
+use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL};
 
 const MIB: u64 = 1 << 20;
 const GIB: u64 = 1 << 30;
@@ -215,6 +215,9 @@ fn has() -> u64 {
 
 /// The thread's work: looks once a second, and gives a little back at a time.
 fn work() {
+    // SAFETY: plain calls for this maintenance thread.
+    let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) };
+    super::cores::background();
     const LOOKS: Duration = Duration::from_secs(1);
     const AT_A_TIME: usize = 4 << 20;
     const BETWEEN: Duration = Duration::from_millis(16);

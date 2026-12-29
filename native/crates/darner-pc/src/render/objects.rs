@@ -5,8 +5,9 @@
 //! and is closed, waits for a word and writes one; a queue is given lists, signals a fence and shows a picture; a fence says where its word
 //! is. Those are here. A call of any other is said once in the log, with its place in the table and who made it.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering::AcqRel, Ordering::Relaxed};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
 
 use super::engine;
 use super::labels;
@@ -360,6 +361,16 @@ struct Fence {
     word: Arc<Word>,
 }
 
+impl Drop for Fence {
+    fn drop(&mut self) {
+        if let Some(map) = POLL_WORDS.get() {
+            map.write().unwrap_or_else(|e| e.into_inner()).remove(&self.word.address());
+        }
+    }
+}
+
+static POLL_WORDS: OnceLock<RwLock<HashMap<u64, Weak<Word>>>> = OnceLock::new();
+
 static FENCES: Table<20> = Table({
     let mut f = object::<Fence, 20>(none!(FENCE: 0 1));
     f[8] = says as Method; // 0x40
@@ -374,7 +385,37 @@ static FENCES: Table<20> = Table({
 pub(super) fn fence(value: u64) -> usize {
     let word = Arc::<Word>::default();
     word.reached(value);
+    POLL_WORDS
+        .get_or_init(RwLock::default)
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(word.address(), Arc::downgrade(&word));
     given(Fence { head: Head::new(&FENCES), word })
+}
+
+/// If `address` belongs to one of our fence `Word`s and `target` is valid, wait up to 2 ms on OS address notification
+/// instead of spinning in `Sleep(0)`. Returns `true` when the word reached `target` or was handled by OS wait.
+pub(crate) fn wait_polled(address: u64, target: u64) -> bool {
+    const TITLE_COMPARES_BELOW: u64 = 1 << 55;
+    if address == 0 || target >= TITLE_COMPARES_BELOW {
+        return false;
+    }
+    let Some(map) = POLL_WORDS.get() else {
+        return false;
+    };
+    let word = map
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&address)
+        .and_then(Weak::upgrade);
+    let Some(word) = word else {
+        return false;
+    };
+    if word.now() >= TITLE_COMPARES_BELOW {
+        return false;
+    }
+    word.wait_for_up_to(target, 2);
+    word.wait_for_up_to(target, 0)
 }
 
 /// The calling thread sleeps until the fence at `fence` is at least at `value`. `false`: that is none of ours.

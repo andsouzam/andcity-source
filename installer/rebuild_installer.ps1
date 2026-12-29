@@ -79,6 +79,7 @@ New-Item -ItemType Directory -Force -Path $outDir | Out-Null
 # installer/launcher starts reliably on any 64-bit Windows PC.
 Remove-Item Env:RUSTFLAGS -ErrorAction SilentlyContinue
 $env:GTAVI_RELEASE_TAG = $ReleaseTag
+$env:DARNER_BUILD_ID = $ReleaseTag
 
 Write-Host "[1/6] Testando e compilando GTAVI.exe, setup.exe e pack_installer.exe ($ReleaseTag)..."
 Push-Location $pkgDir
@@ -178,7 +179,7 @@ if (Test-Path (Join-Path $HomesteadModsDir "homestead.dll")) {
         New-Item -ItemType Directory -Force -Path $hsDir | Out-Null
         Copy-Item (Join-Path $HomesteadModsDir "homestead.dll") (Join-Path $mDir "homestead.dll") -Force
         Copy-Item (Join-Path $HomesteadModsDir "Homestead\*") $hsDir -Recurse -Force
-        foreach ($pattern in @("homestead-layout.*", "homestead-ledger.*", "homestead-profile.*", "homestead-settings.*", "homestead-pets.*", "homestead-farm.*", "homestead-partner.*", "homestead-offers.*", "homestead-vehicles.*", "*.lock", "*.log", "profile.txt")) {
+        foreach ($pattern in @("homestead-layout.*", "homestead-ledger.*", "homestead-profile.*", "homestead-settings.*", "homestead-pets.*", "homestead-farm.*", "homestead-partner.*", "homestead-offers.*", "homestead-vehicles.*", "homestead-lamps.*", "homestead-parked.*", "*.lock", "*.log", "profile.txt")) {
             Get-ChildItem $hsDir -Filter $pattern -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
         }
     }
@@ -190,7 +191,7 @@ if (Test-Path (Join-Path $stage "dlss-int8\dlssg_sm86")) {
 Get-ChildItem $stage -Include "*.log","*.lock" -Recurse -File -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
 
 # Strict pre-pack privacy/cleanliness audit on BOTH full Setup stage and incremental update patch.
-$forbiddenPattern = '(^|/)(saves|saves-backup[^/]*|profiles|storage|temp|online|achievements)/|(settings\.ini|menu_style\.ini|profiles\.txt|profiles-meta\.ini|active-profile\.txt|dlss5\.ini|darner-settings-export\.ini|bindings\.ini|avatar-512\.bgra|game-path\.txt|profile\.txt|crashes\.log)$|homestead-(layout|ledger|profile|settings|pets|farm|partner|offers|vehicles)\.'
+$forbiddenPattern = '(^|/)(saves|saves-backup[^/]*|profiles|storage|temp|online|achievements)/|(settings\.ini|menu_style\.ini|profiles\.txt|profiles-meta\.ini|active-profile\.txt|dlss5\.ini|darner-settings-export\.ini|bindings\.ini|avatar-512\.bgra|game-path\.txt|profile\.txt|crashes\.log)$|homestead-(layout|ledger|profile|settings|pets|farm|partner|offers|vehicles|lamps|parked)\.'
 foreach ($dir in @($stage, $patchStage)) {
     $leaked = Get-ChildItem $dir -Recurse -File -ErrorAction SilentlyContinue | ForEach-Object {
         $_.FullName.Substring($dir.Length + 1).Replace('\', '/')

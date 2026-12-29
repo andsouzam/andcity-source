@@ -53,7 +53,7 @@ pub use movies::libraries;
 pub(crate) use darner_core::patience::Patience;
 pub(crate) use saves::{campaign_active as campaign_save_active, free_on_disk as free_on, roomy, settle as saves_settle};
 pub(crate) use skip::{intro_playing, skip_films};
-pub(crate) use threads::{hold_render_threads, somebody_waits};
+pub(crate) use threads::{hold_render_threads, join_games_mmcss, somebody_waits};
 pub use window::Messages;
 
 /// In [`Game::owned`]: whatever the game asks about.

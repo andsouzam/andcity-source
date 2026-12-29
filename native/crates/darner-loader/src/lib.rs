@@ -29,7 +29,9 @@ mod frame_contexts;
 mod frame_pools;
 mod script_guard;
 mod script_null;
-mod detour;
+pub mod detour;
+pub mod near;
+pub mod replace;
 pub mod vehicle_notch;
 mod hooks;
 pub mod prepare;
@@ -55,7 +57,10 @@ pub use frame_pools::wait_for_pools;
 pub use script_guard::guard_scripts;
 pub use script_null::answer_gone_objects;
 pub use after::call_after;
-pub use detour::{DetourError, call_site, call_stub, detour, jmp_site, jump_site, near_data, patch, replace, swap, take};
+pub use detour::{
+    DetourError, absolute_jump, call_site, call_stub, detour, emit_near_stub, emit_near_stub_reaching,
+    jmp_site, jump_op, jump_site, jump_stub, near_data, patch, replace, restore_bytes, swap, take,
+};
 pub use prepare::{PrepareError, PreparedImage, prepare};
 pub use relocate::{MoveError, Moved, function_ends, move_data};
 pub use replay::{MAX_ADDED, detour_found, replay_bytes, replay_dirty, replay_for, replay_install, replayed};

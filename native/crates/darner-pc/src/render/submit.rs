@@ -123,6 +123,27 @@ impl Word {
         over(if late { 3 } else { 2 });
     }
 
+    /// Bounded poll helper for title fence spin-loops (`+0x4FB_0AD0`): waits briefly without burning CPU in `Sleep(0)`.
+    pub(crate) fn wait_for_up_to(&self, value: u64, timeout_ms: u32) -> bool {
+        let there = |now: u64| now.wrapping_sub(value) & 1 << 55 == 0;
+        if there(self.now()) {
+            return true;
+        }
+        for _ in 0..32 {
+            std::hint::spin_loop();
+            if there(self.now()) {
+                return true;
+            }
+        }
+        let now = self.now();
+        if there(now) {
+            return true;
+        }
+        // SAFETY: `self.value` is valid atomic storage for the duration of this wait.
+        let _ = unsafe { WaitOnAddress(self.value.as_ptr().cast(), (&raw const now).cast(), 8, Some(timeout_ms)) };
+        there(self.now())
+    }
+
     /// `event` is set as soon as the word is at least `value`.
     pub(crate) fn tell(&self, value: u64, event: usize) {
         let mut events = lock(&self.events);
@@ -442,6 +463,7 @@ impl Submission {
 
     /// Follows the queues until the process ends.
     pub(crate) fn work(&self) {
+        crate::system::join_games_mmcss();
         // SAFETY: this thread's own. (The engine's threads wait for what it writes.)
         let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) };
         let fences: [Option<ID3D12Fence>; QUEUES] = std::array::from_fn(|which| Some(self.cards[which].done.clone()));
@@ -526,6 +548,7 @@ impl Submission {
 
     /// Begins lists anew as soon as the card is through with them, until the process ends.
     pub(crate) fn make_ready(&self) {
+        crate::system::join_games_mmcss();
         // SAFETY: this thread's own.
         let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL) };
         while self.all_ready() {

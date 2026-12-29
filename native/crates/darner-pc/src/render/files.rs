@@ -987,9 +987,17 @@ struct Counts {
     /// Textures filled again from GPU-visible snapshots, and those that could not be.
     host_restores: AtomicU64,
     host_errors: AtomicU64,
+    /// Immutable Loaded textures deduplicated by descriptor + BLAKE3 content hash.
+    loaded_dedup_hits: AtomicU64,
+    loaded_dedup_saved_bytes: AtomicU64,
     /// Snapshots being copied from VRAM to RAM, and their bytes still held in VRAM until the copy is through.
     capturing: AtomicU64,
     capture_bytes: AtomicU64,
+}
+
+fn loaded_dedup_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| !std::env::var("DARNER_LOADED_DEDUP").is_ok_and(|v| matches!(v.trim(), "0" | "off")))
 }
 
 /// See the module.
@@ -1001,6 +1009,7 @@ pub(crate) struct Files {
     reading: AtomicUsize,
     blocks: Arc<Blocks>,
     layouts: Mutex<HashMap<Key, Option<Arc<Layout>>>>,
+    loaded_dedup: Mutex<HashMap<(Key, [u8; 32]), Weak<Tex>>>,
     tell: OnceLock<Weak<dyn Shows>>,
     /// Goes up with every texture the card is through with.
     done: (Mutex<u64>, Condvar),
@@ -1115,6 +1124,7 @@ impl Files {
             reading: AtomicUsize::new(0),
             blocks: Arc::default(),
             layouts: Mutex::default(),
+            loaded_dedup: Mutex::default(),
             tell: OnceLock::new(),
             done: Default::default(),
             loads: Default::default(),
@@ -1691,6 +1701,7 @@ impl Files {
         let told = {
             let mut books = self.books();
             if let Some(tex) = tex {
+                tex.mark_shown();
                 // (Those that show something else by now are forgotten from time to time.)
                 let mut by = lock(&tex.by);
                 if by.len() >= 16 && by.len().is_power_of_two() {
@@ -1782,6 +1793,7 @@ impl Files {
 
     /// Lays loaded textures and those in the title's memory out, and looks after the latter, until the process ends.
     pub(crate) fn work_loads(&self) {
+        crate::system::cores::background();
         self.ranks.join();
         loop {
             let load = {
@@ -2092,13 +2104,15 @@ impl Files {
         let odd: Vec<String> = lock(&self.odd).iter().map(|(k, n)| format!("{k} ({n})")).collect();
         let shown = n(&c.shown).max(1);
         format!(
-            "files: {there} handles in {slots} slots ({} whole, {} that grow, {} loaded so far; {} given up), {} times finer, {} coarser, {open} changes open, {flying} on their way; \
+            "files: {there} handles in {slots} slots ({} whole, {} that grow, {} loaded so far, {} dedup / {} MiB saved; {} given up), {} times finer, {} coarser, {open} changes open, {flying} on their way; \
              {} reads with {} MiB ({} failed), {} answered from the card ({} MiB not read); {} MiB laid out in {:.0} ms; {} shown, {:.2} ms after their first bytes, {:.0} at the most; \
              {} came to nothing, {} patched; {kept} kept with {} MiB, {} let go; the processor looked into {}, took {} beginnings; {} objects; {} stale; in the title's own memory {plain}: written {} times, and {} without a word; {} read, {} the same as before, {} \
              forgotten; {}{}; host {host}, restores {host_restores}, errors {host_errors}",
             n(&c.whole),
             n(&c.in_place),
             n(&c.loaded),
+            n(&c.loaded_dedup_hits),
+            n(&c.loaded_dedup_saved_bytes) >> 20,
             n(&c.released),
             n(&c.grown),
             n(&c.shrunk),
@@ -2254,6 +2268,34 @@ impl Files {
             // SAFETY: the title has read all of the texture before it puts it in its place.
             unsafe { std::slice::from_raw_parts(l.memory as *const u8, l.size as usize) }
         };
+        let dedup_key = (loaded_dedup_enabled() && !bytes.is_empty() && layout.is_some())
+            .then(|| (key, *blake3::hash(bytes).as_bytes()));
+        let reused = dedup_key.and_then(|dk| {
+            let mut map = lock(&self.loaded_dedup);
+            match map.get(&dk).and_then(Weak::upgrade) {
+                Some(t) if t.is_shown() && !t.failed() && !t.has_objects() && t.bytes() != 0 => Some(t),
+                Some(t) if !t.failed() && !t.has_objects() => None,
+                _ => {
+                    map.remove(&dk);
+                    None
+                }
+            }
+        });
+        if let Some(tex) = reused {
+            let mut r = Record::new(key, layout, Kind::Whole);
+            (r.latest, r.shown, r.whole, r.flying) = (Some(tex.clone()), Some(tex.clone()), true, 0);
+            r.loaded = Some(Loading { named: false, told: false, objects: 0, start: bytes[..l.row_prefix_len.min(bytes.len())].into() });
+            let Some(handle) = self.books().insert(r) else { return HANDLE };
+            {
+                let mut by = lock(&tex.by);
+                if !by.contains(&handle) {
+                    by.push(handle);
+                }
+            }
+            self.counts.loaded_dedup_hits.fetch_add(1, Relaxed);
+            self.counts.loaded_dedup_saved_bytes.fetch_add(tex.bytes(), Relaxed);
+            return handle;
+        }
         let tex = layout.as_ref().filter(|_| !bytes.is_empty()).map(|l| Tex::new(&self.card, &key, l, 0));
         let mut r = Record::new(key, layout.clone(), Kind::Whole);
         (r.latest, r.whole, r.flying) = (tex.clone(), true, u32::from(tex.is_some()));
@@ -2263,6 +2305,13 @@ impl Files {
             self.odd("a loaded texture with nothing to show", || format!("{} bytes of {key:x?}", l.size));
             return handle;
         };
+        if let Some(dk) = dedup_key {
+            let mut map = lock(&self.loaded_dedup);
+            if map.len() >= 1024 && map.len().is_power_of_two() {
+                map.retain(|_, v| v.strong_count() > 0);
+            }
+            map.entry(dk).or_insert_with(|| Arc::downgrade(&tex));
+        }
         // (Its memory may go as soon as it is in its place: what waits is a copy.)
         if self.staged.fetch_add(bytes.len(), Relaxed) + bytes.len() <= STAGED {
             lock(&self.loads.0).push_back(Load { handle, tex, layout, bytes: Bytes::Kept(bytes.to_vec()) });
@@ -2328,6 +2377,12 @@ impl Files {
             return Asked::Refused;
         }
         l.objects += 1;
+        if let Some(t) = &r.latest {
+            t.inc_objects();
+        }
+        if let Some(t) = &r.shown {
+            t.inc_objects();
+        }
         self.counts.objects.fetch_add(1, Relaxed);
         Asked::Given
     }

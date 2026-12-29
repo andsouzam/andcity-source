@@ -1,4 +1,4 @@
-param(
+﻿param(
     [Parameter(Mandatory=$true)][string]$ReleaseTag,
     [string]$Title = "",
     [string]$Notes = "",
@@ -21,22 +21,14 @@ if (-not $Title) { $Title = "GTAVI (AndCity) $ReleaseTag" }
 if (-not $Notes) {
     $Notes = @'
 Atualizacao __TAG__ do GTAVI (AndCity):
-- **Menu de Pausa & Mapa de Leonida:**
-  - **Menu de Pausa reorganizado:** nova ordem (`Mapa -> Mapa de Leonida -> Jogo -> Estudio de fotos -> Homestead -> Conquistas -> Configuracoes -> Menu AndCity -> Ajuda`), com acesso restaurado ao `Mapa` nativo e remocao do item inativo `Loja`.
-  - **Mapa de Leonida refinado:** eliminada a oscilacao/cintilacao das bolhas de agrupamento (`clustering` deterministico), aumentado o espacamento de aglutinacao no zoom distante e exibicao integral dos pontos ao aproximar o zoom.
-- **Multi-Frame Generation & Controles (`MFG` / `TrueKeys`):**
-  - **MFG em RTX 40 (`mfg.rs`):** rastreamento por par `(modulo, caminho)` para desbloquear tanto `nvngx_dlssg.dll` pre-carregada quanto provedores OTA `.bin` carregados posteriormente.
-  - **Dicas na tela (`toast.rs`):** traducao da dica do `ALT` para o idioma ativo (incluindo `pt-BR`), exibicao restrita ao gameplay em teclado/mouse e remocao do aviso inicial de `H` do Homestead.
-- **Portes Seletivos do Clancy `v3.1.2` + `v3.1.3` (foco NVIDIA, 8 GB VRAM e sem ReBAR):**
-  - **Paralelismo de jobs (`job_share`):** jobs de worker passam a acordar trabalhadores em paralelo (`DARNER_NATIVE_JOB_SHARE=0` desativa).
-  - **Arenas em VRAM sem Resizable BAR (`mirror` / `filled`):** sistemas sem ReBAR passam a espelhar dados de frames e paginas gravadas diretamente para VRAM da placa com inicializacao zerada segura.
-  - **RTX 50 (drivers 616..620) & DLSS:** sombras solares tiled em `-Od` para evitar falta de memoria no compilador de driver nessas versoes; mascara de particulas/vidros enviada ao DLSS (`DLSS.Input.Bias.Current.Color.Mask`), atalhos rapidos de formato DXGI/pool, UAV nulo tipado e guarda `DARNER_SKIP_SHADERS`.
-  - **8 GB VRAM & Estabilidade WDDM:** reducao gradual do cache RAM->VRAM (`eased`), pacing na devolucao de heaps/snapshots (`GIVE_EVERY` / `BETWEEN`), histerese `NOT_SHORT`, encolhimento de buffers temporarios RT e recuperacao de residencia (`Evict`/`MakeResident`, `DARNER_CARD_RECLAIM=0` desativa).
-  - **Qualidade de vida & Seguranca:** bloqueio temporario de atalhos de Teclas de Aderencia/Alternancia/Filtro enquanto o jogo esta em primeiro plano (`DARNER_STICKY_KEYS=0` desativa), acesso de leitura em secoes `PAGE_NOACCESS` para loaders de mods, limite automatico de threads apos falhas consecutivas na compilacao de shaders, e novos caps de **25 FPS** e **50 FPS**.
-- **Atualizador & Instalador:**
-  - Suporte a manifesto de limpeza de arquivos/subpastas obsoletos (`.andcity-remove.txt`) durante atualizacoes e reinstalacoes, preservando integralmente saves, perfis, configs e dados do Homestead, alem de retry contra travas temporarias de antivirus no `pack_installer`.
-- **Base Consolidada (Darner `v2026.12.27.01`+ / Clancy `v3.1.3` / Tequila `v0.8.2` / Homestead `v0.5.3` / Meritline `v1.8.2`):**
-  - Mantidos todos os recursos anteriores: Menu AndCity em Tela Cheia, Modo VRAM, DLSS 5 (`dlss5-compat`), MFG-Unlocker `1.8.2.67`, SDL `3.4.22`, Tela Inicial com Perfis/Avatar/Importacao de Saves e pacotes Ultimate/Vintage ativos por padrao.
+- **Otimizacoes de Motor, CPU, GPU e VRAM (Portes Seletivos PengVIn para Windows + NVIDIA `1.0.2.1`):**
+  - **Caminhos Nativos AVX2/FMA & Lock-Free (`engine::native_jobs`, `DARNER_NATIVE_JOBS=0` desativa):** aceleracao SIMD de culling e selecao de visibilidade (`visibility` / `visible` com 10 submodulos), fila de simulacao/transformacoes (`simulation`), cache geracional de materiais/tabelas/extensoes ligado ao pool de streaming (`prepare::assets`), ordenacao radix e juncao de draws (`draws::order`), lookup lock-free de indices (`0x4_7DC0`), reciclagem vetorizada de buckets (`0x55A_E100`), dependencia de jobs em AVX2 (`0x4e5_4025`), além de otimizacoes em `body`, `decide`, `single`, `chores`, `alone`, `scene` e `sweeps::purge`.
+  - **Escalonamento Windows, Topologia L3 & Audio (`MMCSS`):** prioridade **MMCSS (`Pro Audio`)** para audio e workers (`darner-sound` / `darner-pc`), ajuste a topologia real de cache L3/CCD no Windows, reducao de spins/polls (`fence_polls`, `spin_fixes`, `tupdate`) e melhorias em `render::objects`/`submit`.
+  - **Estabilidade do Motor & Simulacao:** 6 guardas/correcoes de estabilidade (`script_shutdown_gc`, `ccd_pair_lookup`, `secmo_colliders`, `task_delete_sync`, `world_clear_sync`, `leg_ik_bound`) somados a otimizacoes em `mixer`, `map_types`, `entity_rates` (13 submodulos) e prefetch `L2` (`prefetch_l2`).
+  - **Eficiencia em Placas de 8 GB VRAM:** deduplicacao de handles identicos ja residentes/exibidos e controle aprimorado de eviccao e teto de pipelines (`render::{files,files_card,pipelines}`).
+- **Preservacao & Base Consolidada (`v2026.12.29.02`+):**
+  - **Limpeza segura no update:** protecao reforcada no instalador/atualizador para preservar tambem `homestead-lamps.tsv` e `homestead-parked.tsv` dos jogadores e nunca inclui-los nos pacotes.
+  - **Base completa mantida:** Darner `v2026.12.27.01`+ (`7eff0099`/`e9f69454`), Clancy `v3.1.3`, Tequila `v0.8.2`, Homestead `v0.5.3`, Meritline `v1.8.2`, Menu AndCity em Tela Cheia, Mapa de Leonida, Modo VRAM, DLSS 5 (`dlss5-compat`), MFG-Unlocker `1.8.2.67` (RTX 20/30/40/50), SDL `3.4.22`, Tela Inicial com Perfis/Avatar/Importacao e Edicao Ultimate + Pacote Vintage ativos por padrao.
 - **Aviso de GPU:**
   - Este projeto tem foco exclusivo em **PLACAS DE VIDEO NVIDIA**; correcoes especificas para GPUs AMD nao sao garantidas nem aplicadas como prioridade.
 '@.Replace('__TAG__', $ReleaseTag)
