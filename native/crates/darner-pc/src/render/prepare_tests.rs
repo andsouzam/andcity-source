@@ -479,3 +479,15 @@ fn a_new_beginning_is_not_kept_from_looking() {
     assert!(std::env::var(ANEW).is_err());
     assert_eq!((not_now("later: 5 GB are free"), not_now("0"), not_now("")), (Some("5 GB are free"), None, None));
 }
+
+#[test]
+fn windows_cache_ratio_keeps_driver_cache_when_truncated() {
+    const MIB: u64 = 1 << 20;
+    assert!(windows_cache_healthy(0, 0));
+    assert!(windows_cache_healthy(10 * MIB, 511 * MIB));
+    assert!(!windows_cache_healthy(298 * MIB, 3715 * MIB));
+    assert!(windows_cache_healthy(1500 * MIB, 3715 * MIB));
+    let code = 4000 * MIB;
+    assert!(windows_cache_healthy(code / 4, code));
+    assert!(!windows_cache_healthy(code / 4 - 1, code));
+}

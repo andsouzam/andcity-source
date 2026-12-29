@@ -195,6 +195,24 @@ fn draw_crosshair(c: &mut Canvas, f: Fit, view: &MapPageView, cx: f32, cy: f32) 
         let fit = c.fitted(&tag, face, (bw - f.px(16.0)) as i32);
         let ftw = c.text_width(fit, face);
         c.text_mid((cx - ftw as f32 * 0.5).round() as i32, (by0 + bh * 0.5).round() as i32, fit, face, FG, false);
+    } else if let Some(cl) = view.crosshair_cluster {
+        let count_s = crate::map::format_cluster_count(cl.count);
+        let tag = if view.pt {
+            format!("{count_s} locais  ·  [A] Aproximar")
+        } else {
+            format!("{count_s} POIs  ·  [A] Zoom in")
+        };
+        let face = f.face(14.0, true);
+        let tw = c.text_width(&tag, face) as f32 + f.px(24.0);
+        let bw = tw.clamp(f.px(160.0), f.px(360.0));
+        let bh = f.px(28.0);
+        let bx0 = cx - bw * 0.5;
+        let by0 = (cy - ring - bh - f.px(10.0)).max(f.px(88.0));
+        c.round_rect((bx0, by0, bx0 + bw, by0 + bh), f.px(8.0), GLASS_BG, GLASS_BG, 0.90, None);
+        c.round_rect((bx0, by0, bx0 + bw, by0 + bh), f.px(8.0), CYAN, CYAN, 0.78, Some(1.2));
+        let fit = c.fitted(&tag, face, (bw - f.px(16.0)) as i32);
+        let ftw = c.text_width(fit, face);
+        c.text_mid((cx - ftw as f32 * 0.5).round() as i32, (by0 + bh * 0.5).round() as i32, fit, face, FG, false);
     } else if view.pad_ui {
         let [gx, gy] = crate::map::map_to_game(view.crosshair_map[0], view.crosshair_map[1]);
         let _ = (gx, gy);
@@ -219,11 +237,19 @@ pub(crate) fn paint(view: &MapPageView, picture: [u32; 2]) -> Option<PaintedMap>
     let mut c = Canvas::new(w, h)?;
     let mut hits = Vec::with_capacity(32);
 
-    // 1. Fullscreen High-Res Map Tile Layer
+    // 1. Fullscreen High-Res Map Tile Layer + Cluster Bubble Count Labels
     let k = map_k_for_size(h);
     {
         let (dw, dh, bgra) = c.pixels_bgra_mut();
         rasterize_into(bgra, dw, dh, [0, 0, dw as i32, dh as i32], (0, 0), k, &view.snap);
+    }
+    for cl in crate::map::last_clusters() {
+        if cl.sx < f.px(24.0) || cl.sx > w as f32 - f.px(24.0) || cl.sy < f.px(24.0) || cl.sy > h as f32 - f.px(24.0) {
+            continue;
+        }
+        let lbl = crate::map::format_cluster_count(cl.count);
+        let pt_sz = if cl.count >= 1000 { 13.0 } else if cl.count >= 100 { 14.0 } else { 15.0 };
+        draw_halo_text_center(&mut c, cl.sx.round() as i32, cl.sy.round() as i32, &lbl, f.face(pt_sz, true), FG);
     }
 
     // 2. Top & Bottom Gradient Scrims
@@ -548,10 +574,8 @@ pub(crate) fn paint(view: &MapPageView, picture: [u32; 2]) -> Option<PaintedMap>
 
     // 11. Convert Canvas BGRA to opaque `Pane` texels (`0xFF_RR_GG_BB`)
     let (_, _, bgra) = c.pixels_bgra_mut();
-    let texels = bgra
-        .chunks_exact(4)
-        .map(|px| u32::from_le_bytes([px[0], px[1], px[2], 0xFF]))
-        .collect();
+    let mut texels = Vec::with_capacity((w as usize) * (h as usize));
+    texels.extend(bgra.chunks_exact(4).map(|px| u32::from_le_bytes([px[0], px[1], px[2], 0xFF])));
 
     Some(PaintedMap { pane: Pane { at: [0, 0], size: [w, h], texels }, hit_boxes: hits })
 }
@@ -586,6 +610,7 @@ mod tests {
             hover: None,
             focus: UiFocus::GpsBtn,
             crosshair_poi: None,
+            crosshair_cluster: None,
             crosshair_map: [240.0, 220.0],
             prompts: Prompts::Xbox,
             pad_ui: true,

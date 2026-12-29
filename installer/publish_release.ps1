@@ -20,16 +20,17 @@ if (-not $Title) { $Title = "GTAVI (AndCity) $ReleaseTag" }
 if (-not $Notes) {
     $Notes = @"
 Atualizacao $ReleaseTag do GTAVI (AndCity):
-- **Nucleo, Motor & Memoria (Darner `v2026.12.27.01`+ / Clancy `v3.1.1` / Tequila `v0.8.1`):**
-  - Novos guardas de estabilidade do executavel 1.0.2.1 (`clancy-larp v3.1.1`): `empty_pools`, `missing_link`, `page_guards`, `no_pages`, `light_slots`, `world_check` e protecao para falhas de inicializacao.
-  - Desempenho e memoria de textura: cache RAM->VRAM com limite automatico em 25% da RAM e reenvio quando ha espaco livre, remocao dos cortes em heaps de textura (`tequila v0.8.1`), leitores escalares alinhados (`clancy v3.1.1`), ajuste correto de mip level pelos samplers do upscaler e correcao no algoritmo D3D12 do driver de video.
-- **Tela, Graficos & Controles (`F1` / Menu AndCity):**
-  - **Seletor de Monitor**, suporte a **Proporcao 3:2**, **Tecla F7** configuravel e opcao para ocultar o **aviso de shaders durante o jogo**.
-  - **Reflexos em Detalhes Maximos (`Full Reflections`)** portado do Clancy `v3.1.1` e **Reflexos RT Distantes (`Far RT Objects`)** agora opt-in para reduzir custo de CPU (`tequila v0.8.1`).
-  - **TrueKeys & Controles:** **Aceleracao gradual no teclado (`GasRiseMs`)**, modo de prompts **Auto (sem mouse)**, limitador de velocidade adaptavel no **R2 do DualSense**, leitura aprimorada do Switch Pro Controller e calibracao exata das teclas A/Crouch/Jump/Reload.
-- **Mod & Conquistas:**
-  - **Homestead atualizado para `v0.5.3`**.
-  - **Meritline `v1.8.2` + Localizacao:** novo ajuste de som de navegacao no Hub, correcoes de Alt+Enter / Alt+Tab / foco, catalogo oficial de conquistas em ingles e todas as 12 traducoes sincronizadas com a identidade **AndCity**.
+- **Controles Mouse & Teclado (TrueKeys):**
+  - Corrigido o travamento da camera no mouse e do scroll ao segurar **`Z`** (`SELECT_RADAR_MODE`) para selecionar objetivos/marcacoes: agora e possivel mover a visao normalmente sem precisar soltar o `Z`, e o scroll nao troca armas acidentalmente sobre os cards.
+- **Mapa de Leonida (Tela Cheia & F1 > Mapa):**
+  - Adicionado **agrupamento (clustering)** com bolhas numeradas (`12`, `340`, `1.2k`) no zoom distante (igual ao mapa web) — clicar ou pressionar `[A]` sobre um grupo aproxima direto na regiao.
+  - Adicionado indice espacial `64x64`, exibicao apenas dos marcadores realmente visiveis/proximos com zoom aplicado e otimizacao na rasterizacao para eliminar lentidao e travamentos ao navegar/dar zoom.
+- **Nucleo & Portes Seletivos do Tequila `v0.8.2` (foco NVIDIA):**
+  - **Transicao suave de arvores (`tree_fade`):** crossfade estendido de 5 m para 10 m entre imposter e malha 3D, reduzindo pop-in ao dirigir em velocidade.
+  - **Fluidez no Mapa e Menu de Pausa (`pace`):** o jogo passa a respeitar o limite de FPS escolhido pelo jogador tambem no mapa e na pausa (acima de 30 FPS ou ilimitado).
+  - **Guarda de cache de shaders NVIDIA:** protege contra perda/truncamento do `D3DSCache` do Windows preservando o cache proprio do driver.
+- **Base Consolidada (Darner `v2026.12.27.01`+ / Clancy `v3.1.1` / Tequila `v0.8.2` / Homestead `v0.5.3` / Meritline `v1.8.2`):**
+  - Mantidos todos os recursos anteriores: Menu AndCity em Tela Cheia, Modo VRAM, DLSS 5 (`dlss5-compat`), MFG-Unlocker `1.8.2.67`, SDL `3.4.22`, Tela Inicial com Perfis/Avatar/Importacao de Saves e pacotes Ultimate/Vintage ativos por padrao.
 - **Aviso de GPU:**
   - Este projeto tem foco exclusivo em **PLACAS DE VIDEO NVIDIA**; correcoes especificas para GPUs AMD nao sao garantidas nem aplicadas como prioridade.
 "@

@@ -55,6 +55,7 @@ mod spare_jobs;
 mod tables;
 mod textures;
 pub mod threads;
+mod tree_fade;
 mod tree_keys;
 mod tree_quality;
 mod uploads;
@@ -187,6 +188,8 @@ pub unsafe fn install(base: usize) -> Result<(), String> {
     unsafe { child_guard::install(crate::title::BUILD, base) };
     // SAFETY: by contract.
     unsafe { tree_quality::install(crate::title::BUILD, base) }?;
+    // SAFETY: by contract.
+    unsafe { tree_fade::install(crate::title::BUILD, base) };
     instance_list::install(crate::title::BUILD, base);
     csm_tuning::install(crate::title::BUILD, base);
     // SAFETY: image at `base` matches `crate::title::BUILD` and title code is not running yet.

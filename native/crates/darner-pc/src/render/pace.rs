@@ -4,7 +4,7 @@
 //! goes on without, and the turn of the screen's picture, for which it does wait before each present. That holds it to its rate. Here one clock
 //! stands for all of them. It ticks once in the length of a frame, counted from its start, so that being late once does not add up; and an event
 //! happens once a tick, so no two waits for the same one end on one tick.
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -14,6 +14,8 @@ const FRAME: u32 = 0;
 const BEGINS_ANYWAY: u32 = 2;
 /// The shortest frame the engine asks for.
 const SIXTIETH: Duration = Duration::from_micros(16_667);
+/// The length it begins with.
+const THIRTIETH: Duration = Duration::from_micros(33_333);
 /// Windows wakes a thread somewhat late: the end of a wait is not slept.
 const AWAKE: Duration = Duration::from_micros(1500);
 /// While more than this is left of a wait, it is looked every so often whether the player is back ([`super::idle`]).
@@ -26,6 +28,34 @@ const LOOK: Duration = Duration::from_millis(8);
 /// film say, it never asked for another length in the logs of 1,488 starts.
 fn length(asked: Duration, cap: Option<u32>) -> Duration {
     cap.filter(|&c| c > 0).map_or(asked, |c| Duration::from_secs(1) / c)
+}
+
+// Ported from recompdev/tequila (2a47aeae) / LMB v0.9.0: on the map or pause menu the engine can
+// still ask for 33.333 ms (30 FPS). When the player wants >30 or uncapped FPS, use 60 FPS as base.
+fn on_the_map(asked: Duration, cap: Option<u32>, still: impl FnOnce() -> bool) -> Duration {
+    let begins_with = asked.abs_diff(THIRTIETH) <= Duration::from_micros(2);
+    if begins_with && cap.is_none_or(|c| c > 30) && still() { SIXTIETH } else { asked }
+}
+
+fn wanted(asked: Duration, cap: Option<u32>) -> Duration {
+    static SAID: AtomicBool = AtomicBool::new(false);
+    let taken = on_the_map(asked, cap, still);
+    if taken != asked && !SAID.swap(true, Relaxed) {
+        tracing::info!("pace: the engine asks for a frame every {asked:?} on the map or in its menu; the player's limit counts there");
+    }
+    length(taken, cap)
+}
+
+fn map_fix_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let off = |k| std::env::var(k).ok().is_some_and(|v| matches!(v.trim(), "0" | "off" | "false" | "no"));
+        !(off("DARNER_PC_MAP_FPS_FIX") || off("LARP_PC_MAP_FPS_FIX"))
+    })
+}
+
+fn still() -> bool {
+    map_fix_enabled() && (darner_input::paused() || crate::map::page::is_open())
 }
 
 // LMB v0.9.0 larp-gpu/frame.rs and overlay/ingame.rs (GPL-3.0-or-later).
@@ -112,7 +142,7 @@ impl Pace {
     /// The engine wants frames of so many microseconds (0: as it likes).
     pub(super) fn set(&self, microseconds: u32) {
         let asked = if microseconds == 0 { SIXTIETH } else { Duration::from_micros(microseconds.into()) };
-        let every = length(asked, (self.cap)()).max(loading_cap());
+        let every = wanted(asked, (self.cap)()).max(loading_cap());
         {
             let mut c = self.clock();
             c.asked = asked;
@@ -130,7 +160,7 @@ impl Pace {
             let mut c = self.clock();
             let now = Instant::now();
             // (The player may have changed it.)
-            let every = scheduled(length(c.asked, (self.cap)()), loading);
+            let every = scheduled(wanted(c.asked, (self.cap)()), loading);
             if every != c.every {
                 c.set(every, now);
             }
@@ -276,5 +306,19 @@ mod tests {
         assert_eq!(scheduled(gameplay, SIXTIETH), SIXTIETH);
         assert_eq!(scheduled(Duration::from_millis(33), SIXTIETH), Duration::from_millis(33));
         assert_eq!(scheduled(gameplay, Duration::ZERO), gameplay);
+    }
+
+    #[test]
+    fn the_map_goes_by_the_players_limit() {
+        let of = |asked, cap, open| on_the_map(asked, cap, || open);
+        assert_eq!(of(THIRTIETH, Some(240), true), SIXTIETH);
+        assert_eq!(of(THIRTIETH, None, true), SIXTIETH);
+        assert_eq!(length(of(THIRTIETH, Some(240), true), Some(240)), Duration::from_secs(1) / 240);
+        assert_eq!(length(of(THIRTIETH, None, true), None), SIXTIETH);
+        assert_eq!(of(THIRTIETH, Some(240), false), THIRTIETH);
+        assert_eq!(of(THIRTIETH, Some(30), true), THIRTIETH);
+        assert_eq!(of(50 * MS, Some(240), true), 50 * MS);
+        let unasked = |asked| on_the_map(asked, Some(240), || panic!("nobody has to look"));
+        assert_eq!(unasked(SIXTIETH), SIXTIETH);
     }
 }

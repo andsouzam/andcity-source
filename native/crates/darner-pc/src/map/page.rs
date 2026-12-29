@@ -157,6 +157,7 @@ pub(crate) struct MapPageView {
     pub hover: Option<HitAction>,
     pub focus: UiFocus,
     pub crosshair_poi: Option<(usize, String, String)>,
+    pub crosshair_cluster: Option<crate::map::ClusterBubble>,
     pub crosshair_map: [f32; 2],
     pub prompts: Prompts,
     pub pad_ui: bool,
@@ -377,6 +378,11 @@ pub(crate) fn shown() -> Option<MapPageView> {
     let crosshair_map = screen_to_map_coords(&snap, pic[0], pic[1], k, cx, cy);
     let crosshair_r = pin_hit_radius_px(snap.zoom, k, true);
     let crosshair_poi = poi_near_screen_point(&snap, pic[0], pic[1], k, cx, cy, crosshair_r);
+    let crosshair_cluster = if crosshair_poi.is_none() {
+        crate::map::cluster_near_screen_point(&snap, pic[0], pic[1], k, cx, cy)
+    } else {
+        None
+    };
 
     Some(MapPageView {
         pt: snap.pt,
@@ -393,6 +399,7 @@ pub(crate) fn shown() -> Option<MapPageView> {
         hover,
         focus,
         crosshair_poi,
+        crosshair_cluster,
         crosshair_map,
         prompts: current_prompts(pad_ui),
         pad_ui,
@@ -582,6 +589,19 @@ fn confirm_at_crosshair_or_focus(p: &mut PageState) {
 
             if same_poi || (near_poi.is_none() && near_custom) {
                 execute_teleport(p);
+                return;
+            }
+
+            if near_poi.is_none()
+                && let Some(cl) = crate::map::cluster_near_screen_point(&snap, pic[0], pic[1], k, cx, cy)
+            {
+                crate::map::zoom_to_cluster(&cl, pic[0], pic[1], sidebar);
+                let msg = if snap.pt {
+                    format!("Grupo com {} locais — aproximando", crate::map::format_cluster_count(cl.count))
+                } else {
+                    format!("Cluster of {} locations — zooming in", crate::map::format_cluster_count(cl.count))
+                };
+                set_banner(p, msg);
                 return;
             }
 
@@ -1075,7 +1095,30 @@ pub(crate) fn on_pointer(out_x: u32, out_y: u32, kind: PointerKind) {
                         && (prev_pt[1] - fy).abs() <= dbl_tol
                 });
                 p.last_click = if timed_dbl { None } else { Some((now, [fx, fy])) };
+                let sidebar = sidebar_width_px(pic, p.panel_open);
                 drop(p);
+                if !ctrl && !timed_dbl {
+                    let snap_before = snapshot();
+                    let poi_hit = poi_near_screen_point(
+                        &snap_before,
+                        pic[0],
+                        pic[1],
+                        k,
+                        fx,
+                        fy,
+                        pin_hit_radius_px(snap_before.zoom, k, false),
+                    );
+                    if poi_hit.is_none()
+                        && let Some(cl) = crate::map::cluster_near_screen_point(&snap_before, pic[0], pic[1], k, fx, fy)
+                    {
+                        crate::map::zoom_to_cluster(&cl, pic[0], pic[1], sidebar);
+                        let mut p = page();
+                        p.last_click = None;
+                        p.rev = p.rev.wrapping_add(1);
+                        notify_panels();
+                        return;
+                    }
+                }
                 let _ = select_or_pin_at_screen(fx, fy, pic[0], pic[1], false);
                 let mut p = page();
                 let after = snapshot();

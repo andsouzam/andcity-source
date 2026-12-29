@@ -36,6 +36,9 @@ const MAX_ZOOM: f32 = 36.0;
 const ZOOM_STEPS: [f32; 8] = [0.7, 1.0, 1.6, 2.8, 5.0, 9.0, 16.0, 28.0];
 
 const POI_LIST_CAP: usize = 160;
+const GRID_DIM: usize = 64;
+const GRID_CELL_UNITS: f32 = 1024.0 / GRID_DIM as f32;
+const CLUSTER_BELOW_ZOOM: f32 = 4.5;
 
 /// Major and secondary Leonida region names (`vice-mapa/public/data/labels.json`), `(label, map_x, map_y, major)`.
 pub(crate) const REGION_LABELS: &[(&str, f32, f32, bool)] = &[
@@ -85,6 +88,20 @@ pub(crate) struct Catalog {
     pub kinds: Vec<KindMeta>,
     pub kind_order: Vec<usize>,
     pub pois: Vec<Poi>,
+    pub grid: Vec<Vec<usize>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ClusterBubble {
+    pub mx: f32,
+    pub my: f32,
+    pub sx: f32,
+    pub sy: f32,
+    pub r_px: f32,
+    pub count: usize,
+    pub rgb: [u8; 3],
+    pub min_m: [f32; 2],
+    pub max_m: [f32; 2],
 }
 
 struct BaseImage {
@@ -105,6 +122,8 @@ struct ViewMetrics {
     px_per_unit: f32,
     /// POI index + canvas coordinates `[cx, cy]` for crisp hit testing.
     drawn_pins: Vec<(usize, f32, f32)>,
+    /// Clustered POI bubbles rendered when zoomed out.
+    drawn_clusters: Vec<ClusterBubble>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -275,7 +294,13 @@ fn parse_catalog() -> Catalog {
 
     let mut kind_order: Vec<usize> = (0..kinds.len()).filter(|&i| kinds[i].count > 0).collect();
     kind_order.sort_by(|&a, &b| kinds[a].name_pt.to_lowercase().cmp(&kinds[b].name_pt.to_lowercase()));
-    Catalog { kinds, kind_order, pois }
+    let mut grid = vec![Vec::new(); GRID_DIM * GRID_DIM];
+    for (idx, p) in pois.iter().enumerate() {
+        let gx = (p.x / GRID_CELL_UNITS).floor().clamp(0.0, (GRID_DIM - 1) as f32) as usize;
+        let gy = (p.y / GRID_CELL_UNITS).floor().clamp(0.0, (GRID_DIM - 1) as f32) as usize;
+        grid[gy * GRID_DIM + gx].push(idx);
+    }
+    Catalog { kinds, kind_order, pois, grid }
 }
 
 fn base_image(night: bool) -> Option<&'static BaseImage> {
@@ -1285,6 +1310,75 @@ pub(crate) fn select_or_pin_at_screen(
     select_poi_or_pin(mx, my, near_poi)
 }
 
+pub(crate) fn format_cluster_count(n: usize) -> String {
+    if n >= 1000 {
+        format!("{:.1}k", n as f32 / 1000.0)
+    } else {
+        n.to_string()
+    }
+}
+
+pub(crate) fn last_clusters() -> Vec<ClusterBubble> {
+    LAST_METRICS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_ref()
+        .map(|m| m.drawn_clusters.clone())
+        .unwrap_or_default()
+}
+
+pub(crate) fn cluster_near_screen_point(
+    snap: &MapCanvasData,
+    _dst_w: u32,
+    _dst_h: u32,
+    k: f32,
+    sx: f32,
+    sy: f32,
+) -> Option<ClusterBubble> {
+    let ppu = (snap.zoom * k).max(0.4);
+    LAST_METRICS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_ref()
+        .filter(|m| {
+            m.output_at == (0, 0)
+                && (m.center[0] - snap.center[0]).abs() < 0.05
+                && (m.center[1] - snap.center[1]).abs() < 0.05
+                && (m.px_per_unit - ppu).abs() < 0.05
+        })
+        .and_then(|m| {
+            m.drawn_clusters
+                .iter()
+                .filter_map(|cl| {
+                    let r = cl.r_px + 4.0 * k;
+                    let d2 = (cl.sx - sx).powi(2) + (cl.sy - sy).powi(2);
+                    (d2 <= r * r).then_some((*cl, d2))
+                })
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .map(|(cl, _)| cl)
+        })
+}
+
+pub(crate) fn zoom_to_cluster(cluster: &ClusterBubble, dst_w: u32, dst_h: u32, left_panel_px: u32) {
+    let k = map_k_for_size(dst_h);
+    let avail_w = (dst_w.saturating_sub(left_panel_px) as f32).max(200.0);
+    let avail_h = (dst_h as f32).max(200.0);
+    let span_x = (cluster.max_m[0] - cluster.min_m[0]).max(6.0);
+    let span_y = (cluster.max_m[1] - cluster.min_m[1]).max(6.0);
+    let target_ppu = (avail_w * 0.55 / span_x).min(avail_h * 0.55 / span_y);
+    let mid_x = (cluster.min_m[0] + cluster.max_m[0]) * 0.5;
+    let mid_y = (cluster.min_m[1] + cluster.max_m[1]) * 0.5;
+    with_state(|st| {
+        let desired_zoom = (target_ppu / k).max(st.zoom * 1.9).max(CLUSTER_BELOW_ZOOM + 0.35);
+        st.zoom = desired_zoom.clamp(MIN_ZOOM, MAX_ZOOM);
+        let new_ppu = (st.zoom * k).max(0.4);
+        st.follow_player = false;
+        st.selected_poi = None;
+        st.custom_pin = None;
+        st.center = clamp_center([mid_x - (left_panel_px as f32 * 0.5) / new_ppu, mid_y]);
+    });
+}
+
 fn select_poi_or_pin(mx: f32, my: f32, near_poi: Option<usize>) -> (bool, bool) {
     with_state(|st| {
         st.follow_player = false;
@@ -1424,6 +1518,25 @@ pub(crate) fn on_canvas_click(output_pt: (u32, u32), ctrl_or_dbl: bool) -> Optio
     let mid_y = (y0 + y1) as f32 * 0.5;
     let mx = m.center[0] + (cx - mid_x) / m.px_per_unit;
     let my = m.center[1] + (cy - mid_y) / m.px_per_unit;
+
+    if best_pin.is_none() && !ctrl_or_dbl
+        && let Some(cl) = m
+            .drawn_clusters
+            .iter()
+            .filter_map(|cl| {
+                let r = cl.r_px + 4.0 * m.k;
+                let d2 = (cl.sx - cx).powi(2) + (cl.sy - cy).powi(2);
+                (d2 <= r * r).then_some((*cl, d2))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(cl, _)| cl)
+    {
+        zoom_to_cluster(&cl, (x1 - x0).max(1) as u32, (y1 - y0).max(1) as u32, 0);
+        with_state(|st| {
+            st.drag_last_out = Some((output_pt.0 as i32, output_pt.1 as i32));
+        });
+        return None;
+    }
 
     with_state(|st| {
         st.follow_player = false;
@@ -1700,18 +1813,25 @@ pub(crate) fn rasterize_into(
                 used_tiles = true;
                 let bilinear = px_per_unit > tile_scale * 1.15;
                 let overview_img = overview;
+                let inv_ppu = 1.0 / px_per_unit;
+                let inv_tile = 1.0 / tile_units;
+                let du_dx = inv_ppu * inv_tile;
+                let start_mx = snap.center[0] + (x0 as f32 + 0.5 - mid_x) * inv_ppu;
+                let start_u = start_mx * inv_tile;
+
                 for y in y0..y1 {
-                    let my = snap.center[1] + (y as f32 + 0.5 - mid_y) / px_per_unit;
-                    let ty_cur = (my / tile_units).floor() as i32;
+                    let my = snap.center[1] + (y as f32 + 0.5 - mid_y) * inv_ppu;
+                    let v = my * inv_tile;
+                    let ty_cur = v.floor() as i32;
                     let row_idx = ty_cur - ty0;
-                    let fiy = ((my / tile_units) - ty_cur as f32) * TILE_IMG_PX;
+                    let fiy = (v - ty_cur as f32) * TILE_IMG_PX;
                     let row_out = (y * w) as usize * 4;
                     let mut cached_tx = i32::MIN;
                     let mut cached_tile: Option<&CachedTile> = None;
+                    let mut u = start_u;
 
                     for x in x0..x1 {
-                        let mx = snap.center[0] + (x as f32 + 0.5 - mid_x) / px_per_unit;
-                        let tx_cur = (mx / tile_units).floor() as i32;
+                        let tx_cur = u.floor() as i32;
                         if tx_cur != cached_tx {
                             cached_tx = tx_cur;
                             let col_idx = tx_cur - tx0;
@@ -1736,7 +1856,7 @@ pub(crate) fn rasterize_into(
                             Some(CachedTile::Bitmap(timg)) => {
                                 let iw = timg.width as i32;
                                 let ih = timg.height as i32;
-                                let fix = (((mx / tile_units) - tx_cur as f32) * TILE_IMG_PX).clamp(0.0, (iw - 1) as f32);
+                                let fix = ((u - tx_cur as f32) * TILE_IMG_PX).clamp(0.0, (iw - 1) as f32);
                                 let clamped_y = fiy.clamp(0.0, (ih - 1) as f32);
                                 let iy0 = clamped_y as i32;
                                 let ix0 = fix as i32;
@@ -1769,6 +1889,7 @@ pub(crate) fn rasterize_into(
                                 }
                             }
                             None => {
+                                let mx = u * tile_units;
                                 if mx >= TILE_MIN_X && mx < TILE_MAX_X && my >= TILE_MIN_Y && my < TILE_MAX_Y
                                     && let Some(ov) = overview_img
                                 {
@@ -1785,6 +1906,7 @@ pub(crate) fn rasterize_into(
                                 }
                             }
                         }
+                        u += du_dx;
                     }
                 }
             }
@@ -1797,11 +1919,10 @@ pub(crate) fn rasterize_into(
             let ih = img.height as i32;
             let inv_scale = IMG_SCALE / px_per_unit;
             let origin_ix = (snap.center[0] - TILE_MIN_X) * IMG_SCALE - (mid_x - x0 as f32) * inv_scale;
+            let mut fiy = (snap.center[1] + (y0 as f32 + 0.5 - mid_y) / px_per_unit - TILE_MIN_Y) * IMG_SCALE;
             let bilinear = px_per_unit > IMG_SCALE * 1.15;
 
             for y in y0..y1 {
-                let my = snap.center[1] + (y as f32 + 0.5 - mid_y) / px_per_unit;
-                let fiy = (my - TILE_MIN_Y) * IMG_SCALE;
                 let row_out = (y * w) as usize * 4;
                 if fiy < 0.0 || fiy >= (ih - 1) as f32 {
                     for x in x0..x1 {
@@ -1811,21 +1932,23 @@ pub(crate) fn rasterize_into(
                         dst_bgra[at + 2] = ocean[0];
                         dst_bgra[at + 3] = 255;
                     }
+                    fiy += inv_scale;
                     continue;
                 }
                 let iy0 = fiy as i32;
                 let wy = fiy - iy0 as f32;
                 let row_src0 = (iy0 * iw) as usize * 4;
                 let row_src1 = ((iy0 + 1).min(ih - 1) * iw) as usize * 4;
+                let mut fix = origin_ix;
 
                 for x in x0..x1 {
-                    let fix = origin_ix + (x - x0) as f32 * inv_scale;
                     let at = row_out + (x as usize) * 4;
                     if fix < 0.0 || fix >= (iw - 1) as f32 {
                         dst_bgra[at] = ocean[2];
                         dst_bgra[at + 1] = ocean[1];
                         dst_bgra[at + 2] = ocean[0];
                         dst_bgra[at + 3] = 255;
+                        fix += inv_scale;
                         continue;
                     }
                     let ix0 = fix as i32;
@@ -1854,7 +1977,9 @@ pub(crate) fn rasterize_into(
                         }
                         dst_bgra[at + 3] = 255;
                     }
+                    fix += inv_scale;
                 }
+                fiy += inv_scale;
             }
         } else {
             for y in y0..y1 {
@@ -1903,34 +2028,174 @@ pub(crate) fn rasterize_into(
         ]
     };
 
-    // 3. Visible POI markers with clean grid decluttering (selected POI always rendered on top)
+    // 3. Clustered overview bubbles (when zoomed out) or proximity-culled spatial grid pins (when zoomed in)
     let cat = catalog();
-    let mut occupied = HashSet::<(i32, i32)>::new();
-    let cell = if snap.zoom >= 4.0 { 8.0 * k } else { 12.0 * k };
     let r_pin = (if snap.zoom >= 3.0 { 4.2 } else { 3.3 }) * k;
     let mut drawn_pins = Vec::<(usize, f32, f32)>::new();
+    let mut drawn_clusters = Vec::<ClusterBubble>::new();
     let margin = 12.0 / px_per_unit;
+    let vx0 = map_left - margin;
+    let vx1 = map_right + margin;
+    let vy0 = map_top - margin;
+    let vy1 = map_bot + margin;
+    let unfiltered = snap.kind_filter.is_none() && snap.search.is_empty();
 
-    for &poi_idx in snap.filtered.iter() {
-        if Some(poi_idx) == snap.selected_poi {
-            continue;
+    if snap.zoom < CLUSTER_BELOW_ZOOM && (snap.filtered.len() > 24 || unfiltered) {
+        #[derive(Clone)]
+        struct Bucket {
+            count: usize,
+            sum_x: f32,
+            sum_y: f32,
+            min_x: f32,
+            max_x: f32,
+            min_y: f32,
+            max_y: f32,
+            first_poi: usize,
+            kinds: [(u16, u16); 6],
         }
-        let p = &cat.pois[poi_idx];
-        if p.x < map_left - margin || p.x > map_right + margin || p.y < map_top - margin || p.y > map_bot + margin {
-            continue;
+        let cluster_cell = (if snap.zoom < 2.2 { 64.0 } else { 50.0 }) * k;
+        let inv_cell = 1.0 / cluster_cell;
+        let mut buckets = std::collections::HashMap::<(i32, i32), Bucket>::new();
+
+        for &poi_idx in snap.filtered.iter() {
+            if Some(poi_idx) == snap.selected_poi {
+                continue;
+            }
+            let p = &cat.pois[poi_idx];
+            if p.x < vx0 || p.x > vx1 || p.y < vy0 || p.y > vy1 {
+                continue;
+            }
+            let [sx, sy] = to_screen(p.x, p.y);
+            let key = ((sx * inv_cell).floor() as i32, (sy * inv_cell).floor() as i32);
+            buckets
+                .entry(key)
+                .and_modify(|b| {
+                    b.count += 1;
+                    b.sum_x += p.x;
+                    b.sum_y += p.y;
+                    b.min_x = b.min_x.min(p.x);
+                    b.max_x = b.max_x.max(p.x);
+                    b.min_y = b.min_y.min(p.y);
+                    b.max_y = b.max_y.max(p.y);
+                    for slot in &mut b.kinds {
+                        if slot.1 == 0 {
+                            *slot = (p.kind_idx, 1);
+                            break;
+                        } else if slot.0 == p.kind_idx {
+                            slot.1 = slot.1.saturating_add(1);
+                            break;
+                        }
+                    }
+                })
+                .or_insert_with(|| {
+                    let mut kinds = [(0u16, 0u16); 6];
+                    kinds[0] = (p.kind_idx, 1);
+                    Bucket {
+                        count: 1,
+                        sum_x: p.x,
+                        sum_y: p.y,
+                        min_x: p.x,
+                        max_x: p.x,
+                        min_y: p.y,
+                        max_y: p.y,
+                        first_poi: poi_idx,
+                        kinds,
+                    }
+                });
         }
-        let [sx, sy] = to_screen(p.x, p.y);
-        let key = ((sx / cell).floor() as i32, (sy / cell).floor() as i32);
-        if !occupied.insert(key) {
-            continue;
+
+        for b in buckets.into_values() {
+            if b.count == 1 {
+                let p = &cat.pois[b.first_poi];
+                let [sx, sy] = to_screen(p.x, p.y);
+                let rgb = cat.kinds[usize::from(p.kind_idx)].rgb;
+                fill_circle_aa(dst_bgra, w, h, clip, sx, sy, r_pin + 1.4 * k, [12, 16, 26], 0.92);
+                fill_circle_aa(dst_bgra, w, h, clip, sx, sy, r_pin, rgb, 1.0);
+                drawn_pins.push((b.first_poi, sx, sy));
+            } else {
+                let mx = b.sum_x / b.count as f32;
+                let my = b.sum_y / b.count as f32;
+                let [cx, cy] = to_screen(mx, my);
+                let top_kind = b.kinds.iter().max_by_key(|x| x.1).map_or(0, |x| x.0);
+                let rgb = cat.kinds.get(usize::from(top_kind)).map_or([56, 224, 255], |km| km.rgb);
+                let r_px = (14.0 + (b.count as f32).log2().clamp(0.0, 10.0) * 1.45) * k;
+                fill_circle_aa(dst_bgra, w, h, clip, cx, cy, r_px + 2.5 * k, [4, 7, 14], 0.72);
+                fill_circle_aa(dst_bgra, w, h, clip, cx, cy, r_px, [15, 29, 48], 0.92);
+                ring_aa(dst_bgra, w, h, clip, cx, cy, r_px - 1.2 * k, 2.4 * k, rgb, 0.96);
+                drawn_clusters.push(ClusterBubble {
+                    mx,
+                    my,
+                    sx: cx,
+                    sy: cy,
+                    r_px,
+                    count: b.count,
+                    rgb,
+                    min_m: [b.min_x, b.min_y],
+                    max_m: [b.max_x, b.max_y],
+                });
+            }
         }
-        let rgb = cat.kinds[usize::from(p.kind_idx)].rgb;
-        fill_circle_aa(dst_bgra, w, h, clip, sx, sy, r_pin + 1.4 * k, [12, 16, 26], 0.92);
-        fill_circle_aa(dst_bgra, w, h, clip, sx, sy, r_pin, rgb, 1.0);
-        drawn_pins.push((poi_idx, sx, sy));
-        let pin_limit = if dst_w >= 800 { 950 } else { 550 };
-        if drawn_pins.len() >= pin_limit {
-            break;
+    } else {
+        let mut visible = Vec::<(f32, usize)>::new();
+        if unfiltered && !snap.filtered.is_empty() {
+            let gx0 = (vx0 / GRID_CELL_UNITS).floor().clamp(0.0, (GRID_DIM - 1) as f32) as usize;
+            let gx1 = (vx1 / GRID_CELL_UNITS).floor().clamp(0.0, (GRID_DIM - 1) as f32) as usize;
+            let gy0 = (vy0 / GRID_CELL_UNITS).floor().clamp(0.0, (GRID_DIM - 1) as f32) as usize;
+            let gy1 = (vy1 / GRID_CELL_UNITS).floor().clamp(0.0, (GRID_DIM - 1) as f32) as usize;
+            for gy in gy0..=gy1 {
+                let row_off = gy * GRID_DIM;
+                for gx in gx0..=gx1 {
+                    for &poi_idx in &cat.grid[row_off + gx] {
+                        if Some(poi_idx) == snap.selected_poi {
+                            continue;
+                        }
+                        let p = &cat.pois[poi_idx];
+                        if p.x < vx0 || p.x > vx1 || p.y < vy0 || p.y > vy1 {
+                            continue;
+                        }
+                        let d2 = (p.x - snap.center[0]).powi(2) + (p.y - snap.center[1]).powi(2);
+                        visible.push((d2, poi_idx));
+                    }
+                }
+            }
+        } else {
+            for &poi_idx in snap.filtered.iter() {
+                if Some(poi_idx) == snap.selected_poi {
+                    continue;
+                }
+                let p = &cat.pois[poi_idx];
+                if p.x < vx0 || p.x > vx1 || p.y < vy0 || p.y > vy1 {
+                    continue;
+                }
+                let d2 = (p.x - snap.center[0]).powi(2) + (p.y - snap.center[1]).powi(2);
+                visible.push((d2, poi_idx));
+            }
+        }
+        visible.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+
+        let mut occupied = HashSet::<(i32, i32)>::new();
+        let cell = if unfiltered { 20.0 * k } else { 15.0 * k };
+        let inv_cell = 1.0 / cell;
+        let pin_limit = if dst_w >= 800 {
+            if unfiltered { 140 } else { 220 }
+        } else {
+            85
+        };
+
+        for (_, poi_idx) in visible {
+            let p = &cat.pois[poi_idx];
+            let [sx, sy] = to_screen(p.x, p.y);
+            let key = ((sx * inv_cell).floor() as i32, (sy * inv_cell).floor() as i32);
+            if !occupied.insert(key) {
+                continue;
+            }
+            let rgb = cat.kinds[usize::from(p.kind_idx)].rgb;
+            fill_circle_aa(dst_bgra, w, h, clip, sx, sy, r_pin + 1.4 * k, [12, 16, 26], 0.92);
+            fill_circle_aa(dst_bgra, w, h, clip, sx, sy, r_pin, rgb, 1.0);
+            drawn_pins.push((poi_idx, sx, sy));
+            if drawn_pins.len() >= pin_limit {
+                break;
+            }
         }
     }
 
@@ -1983,6 +2248,7 @@ pub(crate) fn rasterize_into(
         center: snap.center,
         px_per_unit,
         drawn_pins,
+        drawn_clusters,
     });
 }
 
@@ -2066,5 +2332,48 @@ mod tests {
         assert_eq!(after.selected_poi, None);
         let pin = after.custom_pin.expect("custom pin set");
         assert!((pin[0] - expected[0]).abs() < 1e-2 && (pin[1] - expected[1]).abs() < 1e-2);
+    }
+
+    #[test]
+    fn overview_zoom_clusters_dense_pois_instead_of_drawing_all_dots() {
+        let _g = TEST_GUARD.lock().unwrap_or_else(PoisonError::into_inner);
+        with_state(|st| {
+            st.center = DEFAULT_CENTER;
+            st.zoom = 1.0;
+            st.category_pick = 0;
+            st.search.clear();
+            rebuild_filter(st);
+            st.selected_poi = None;
+            st.custom_pin = None;
+        });
+        let mut buf = vec![0u8; 1920 * 1080 * 4];
+        let snap = snapshot();
+        rasterize_into(&mut buf, 1920, 1080, [0, 0, 1920, 1080], (0, 0), map_k_for_size(1080), &snap);
+        let m = LAST_METRICS.lock().unwrap().as_ref().unwrap().clone();
+        assert!(!m.drawn_clusters.is_empty(), "zoomed-out atlas must produce cluster bubbles");
+        assert!(m.drawn_clusters.iter().any(|c| c.count >= 10), "expected substantial cluster counts at 1.0x");
+        assert!(m.drawn_pins.len() < 200, "unexpected flat pin flood at 1.0x: {}", m.drawn_pins.len());
+    }
+
+    #[test]
+    fn zoomed_in_culls_by_spatial_grid_and_proximity_cap() {
+        let _g = TEST_GUARD.lock().unwrap_or_else(PoisonError::into_inner);
+        let cat = catalog();
+        assert_eq!(cat.grid.len(), GRID_DIM * GRID_DIM);
+        let poi = &cat.pois[0];
+        with_state(|st| {
+            st.center = [poi.x, poi.y];
+            st.zoom = 8.0;
+            st.category_pick = 0;
+            st.search.clear();
+            rebuild_filter(st);
+            st.selected_poi = None;
+        });
+        let mut buf = vec![0u8; 1920 * 1080 * 4];
+        let snap = snapshot();
+        rasterize_into(&mut buf, 1920, 1080, [0, 0, 1920, 1080], (0, 0), map_k_for_size(1080), &snap);
+        let m = LAST_METRICS.lock().unwrap().as_ref().unwrap().clone();
+        assert!(m.drawn_clusters.is_empty(), "zoomed-in view should draw pins, not clusters");
+        assert!(m.drawn_pins.len() <= 140, "expected <=140 proximity pins, got {}", m.drawn_pins.len());
     }
 }

@@ -1765,6 +1765,25 @@ fn render_in(v: &MenuView, height: u32, out_w: u32, out_h: u32, publish_map: boo
                     let out_at = super::middle_at((c.width, c.height), out_wh);
                     let (cw, ch, bgra) = c.pixels_bgra_mut();
                     crate::map::rasterize_into(bgra, cw, ch, mrect, out_at, k, map_data);
+                    for cl in crate::map::last_clusters() {
+                        let pad = p(12.0);
+                        if cl.sx < mrect[0] as f32 + pad
+                            || cl.sx > mrect[2] as f32 - pad
+                            || cl.sy < mrect[1] as f32 + p(28.0)
+                            || cl.sy > mrect[3] as f32 - p(22.0)
+                        {
+                            continue;
+                        }
+                        let lbl = crate::map::format_cluster_count(cl.count);
+                        let face = font(if cl.count >= 1000 { 11.0 } else { 12.0 }, true);
+                        let (tw, th) = c.text_size(&lbl, face);
+                        let tx = cl.sx.round() as i32 - tw / 2;
+                        let ty = cl.sy.round() as i32 - th / 2;
+                        for (dx, dy) in [(-1, -1), (1, -1), (-1, 1), (1, 1)] {
+                            c.text(tx + dx, ty + dy, &lbl, face, theme::BG, 0);
+                        }
+                        c.text(tx, ty, &lbl, face, theme::TEXT, 0);
+                    }
                 } else {
                     c.round_rect(
                         (mrect[0] as f32, mrect[1] as f32, mrect[2] as f32, mrect[3] as f32),

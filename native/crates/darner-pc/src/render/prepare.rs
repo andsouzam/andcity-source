@@ -74,6 +74,13 @@ const BETTERED: Duration = Duration::from_secs(30);
 const CALM: Duration = Duration::from_secs(5);
 /// When so many could not be written, there is no room on the disk, and the rest would be compiled for nothing.
 const LOST: u64 = 64;
+/// Below this pipeline cache size, Windows' cache file ratio is too noisy to judge.
+const MIN_CODE_FOR_CACHE_RATIO: u64 = 512 << 20;
+
+/// Whether Windows' D3DSCache file is large enough relative to `pipelines.bin` to trust it instead of keeping the driver's own cache active.
+fn windows_cache_healthy(place_bytes: u64, code_bytes: u64) -> bool {
+    code_bytes < MIN_CODE_FOR_CACHE_RATIO || place_bytes >= code_bytes / 4
+}
 
 // ---- Whether there is anything to do -----------------------------------------------------------------------------------------------------
 
@@ -105,6 +112,10 @@ impl Ready {
         std::fs::metadata(self.folder.join(compiled::LIST)).map_or(0, |m| m.len())
     }
 
+    fn code_bytes(&self) -> u64 {
+        std::fs::metadata(self.folder.join(compiled::CODE)).map_or(0, |m| m.len())
+    }
+
     /// (Somebody may have deleted what is kept: then the list is shorter than it was, or Windows' file is another one.)
     fn is(&self) -> bool {
         let have = std::fs::read(&self.file).unwrap_or_default();
@@ -115,7 +126,24 @@ impl Ready {
         }) else {
             return false;
         };
-        len > 0 && self.kept() >= len && (name.is_empty() || Place { name, made, bytes }.is_there())
+        if len == 0 || self.kept() < len {
+            return false;
+        }
+        if name.is_empty() {
+            return true;
+        }
+        match (Place { name, made, bytes }).current_bytes() {
+            None => false,
+            Some(live_bytes) if !windows_cache_healthy(live_bytes, self.code_bytes()) => {
+                tracing::warn!(
+                    "PC renderer: Windows D3DSCache is only {} MiB for a {} MiB pipeline cache; keeping the driver's own shader cache active",
+                    live_bytes >> 20,
+                    self.code_bytes() >> 20
+                );
+                true
+            }
+            Some(_) => true,
+        }
     }
 
     /// `place`: where Windows keeps its half, if that is known.
@@ -380,7 +408,8 @@ pub(super) fn before_play(device: &ID3D12Device, places: &Places) {
     match came {
         Ok((true, names)) => {
             tracing::info!("PC renderer: everything is compiled before play: {missing} pipelines, {minutes:.1} minutes");
-            if let Err(why) = ready.say(Place::among(&names).as_ref()) {
+            let place = Place::among(&names).filter(|p| windows_cache_healthy(p.bytes, ready.code_bytes()));
+            if let Err(why) = ready.say(place.as_ref()) {
                 tracing::warn!("PC renderer: {}: {why}; the next start looks again", folder.display());
             }
         }

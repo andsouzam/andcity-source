@@ -467,6 +467,18 @@ pub static LOOK_DX: AtomicI32 = AtomicI32::new(0);
 pub static LOOK_DY: AtomicI32 = AtomicI32::new(0);
 pub static LOOK_MRAD_H: AtomicI32 = AtomicI32::new(0);
 pub static LOOK_MRAD_P: AtomicI32 = AtomicI32::new(0);
+static BLOCK_LOCKED: AtomicBool = AtomicBool::new(false);
+static LAST_LOOK_US: AtomicU64 = AtomicU64::new(0);
+
+/// True when the game's look input block is locked (`count == 0` or zeroed scales), or when no
+/// unlocked native `look_pull` has run recently (e.g. a secondary focus camera holds the view).
+pub fn native_locked() -> bool {
+    if BLOCK_LOCKED.load(Ordering::Relaxed) {
+        return true;
+    }
+    let last = LAST_LOOK_US.load(Ordering::Relaxed);
+    last == 0 || host::sys::now_us().saturating_sub(last) >= 120_000
+}
 
 /// The look function's first 18 bytes as the supported build has them (whole instructions, none
 /// relative to where they sit: register pushes, the stack frame, two vmovaps to the stack).
@@ -550,6 +562,23 @@ unsafe extern "system" fn look_pull(block: usize, flag: usize) -> u64 {
     crate::hooks::fallback_frame();
     LOOK_CALLS_SEEN.fetch_add(1, Ordering::Relaxed);
     LAST_BLOCK.store(block, Ordering::Relaxed);
+    // `0x140a050a6` zeroes heading/pitch when `[block + 0x34c] == 0`, and `0x140e4e51a`/`0x140e4e52c`
+    // multiply heading/pitch by `[block + 0x20..+0x28]` and `[block + 0x30..+0x38]`. When locked
+    // (such as holding Z on a Quick Navigation objective/marker), do not drain raw mouse deltas here
+    // so the gameplay step can fall back to `CameraMode::Look` (`LOOK_LR`/`LOOK_UD`).
+    let block_locked = {
+        let b = block as *const u8;
+        let count = b.add(0x34c).cast::<u32>().read_unaligned();
+        let s20 = b.add(0x20).cast::<f32>().read_unaligned();
+        let s24 = b.add(0x24).cast::<f32>().read_unaligned();
+        let s30 = b.add(0x30).cast::<f32>().read_unaligned();
+        let s34 = b.add(0x34).cast::<f32>().read_unaligned();
+        count == 0 || (s20 == 0.0 && s24 == 0.0) || (s30 == 0.0 && s34 == 0.0)
+    };
+    BLOCK_LOCKED.store(block_locked, Ordering::Relaxed);
+    if !block_locked {
+        LAST_LOOK_US.store(host::sys::now_us(), Ordering::Relaxed);
+    }
     if NO_COAST.load(Ordering::Relaxed) {
         // Only when all three read as plain numbers (the layout is as noted).
         let ramp = (block + 0x340 + 0x84) as *mut f32;
@@ -564,6 +593,12 @@ unsafe extern "system" fn look_pull(block: usize, flag: usize) -> u64 {
     let told = host::darner::camera();
     if let Some(told) = told {
         (told.looked)(block, engine_ms);
+    }
+    if block_locked {
+        if let Some(told) = told {
+            (told.dropped)();
+        }
+        return r;
     }
     // Off (menus, the weapon wheel's pointer): the mod's step has the mouse.
     if !NATIVE_ON.load(Ordering::Relaxed) {

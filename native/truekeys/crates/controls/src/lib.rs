@@ -41,6 +41,7 @@ mod weapons;
 #[cfg(not(test))]
 mod srclookup;
 mod worldmap;
+mod quick_nav;
 mod fishing;
 pub mod gas;
 #[cfg_attr(test, allow(dead_code))]
@@ -83,6 +84,20 @@ pub(crate) fn numpad_twin(numpad: u16) -> Option<u16> {
     })
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn discard_old_wheel(
+    fresh: i32,
+    held: &mut alloc::vec::Vec<u16>,
+    queue: &mut i32,
+    until: &mut [u64; 2],
+    next: &mut u64,
+) {
+    held.retain(|&c| !matches!(c, config::WHEEL_UP | config::WHEEL_DOWN));
+    *queue = fresh.clamp(-2, 2);
+    *until = [0; 2];
+    *next = 0;
+}
+
 #[cfg(test)]
 mod numpad_tests {
     #[test]
@@ -92,6 +107,19 @@ mod numpad_tests {
         assert_eq!(super::numpad_twin(0x64), Some(0x25));
         assert_eq!(super::numpad_twin(0x62), Some(0x28));
         assert_eq!(super::numpad_twin(0x65), None); // Num5 has no twin
+    }
+
+    #[test]
+    fn changing_page_preserves_only_the_new_wheel_sample() {
+        let mut held = alloc::vec![0x5A, super::config::WHEEL_UP, super::config::WHEEL_DOWN];
+        let mut queue = 2;
+        let mut until = [500, 600];
+        let mut next = 700;
+        super::discard_old_wheel(-1, &mut held, &mut queue, &mut until, &mut next);
+        assert_eq!(held, alloc::vec![0x5A]);
+        assert_eq!(queue, -1);
+        assert_eq!(until, [0, 0]);
+        assert_eq!(next, 0);
     }
 }
 
@@ -652,6 +680,9 @@ mod game {
         zoom_after: u64,
         /// The radio menu's section was on last tick.
         radio_was: bool,
+        /// Quick Navigation (`Z` / `SELECT_RADAR_MODE`) wheel card guard and lookback frames.
+        nav_wheel: bool,
+        nav_frames: u8,
         /// pool.rs: the cue ball is being placed; the shot's view; "adjust cue" in it and the mouse
         /// as its stick; the last tick; since when the reads are watched.
         pool_ball: bool,
@@ -2581,6 +2612,46 @@ mod game {
             chain = k.cfg.with_layer(chain, "radio_episodes");
             layers.push(String::from("radio_episodes"));
         }
+        let radar = state == "foot"
+            && !pad_mode
+            && focus.is_some()
+            && world
+            && !phone_here
+            && !k.cable
+            && !pool_shot
+            && !pool_ball
+            && !pool_cue
+            && !aim
+            && !wheel_key
+            && !minigame
+            && !k.picker_open
+            && !k.pressure_held
+            && !k.fishing_active
+            && !shop_accept
+            && !shop_tabs
+            && layers.iter().all(|n| n == "melee")
+            && crate::quick_nav::held(&k.cfg, &held, &k.virt_down);
+        hooks::learn::set_tracking(hooks::learn::NAV_READS, radar);
+        let nav_lookback = crate::quick_nav::lookback(&mut k.nav_frames, radar);
+        let nav_list = nav_lookback.is_some_and(|w| crate::quick_nav::list(|id, age| hooks::learn::read_within(id, age.min(w))));
+        let nav_card = nav_lookback.is_some_and(|w| crate::quick_nav::active(|id, age| hooks::learn::read_within(id, age.min(w))));
+        let nav_moved = (nav_list || nav_card) && crate::quick_nav::moved_to_wheel(&k.cfg, &chain);
+        if nav_moved {
+            chain = k.cfg.with_layer(chain, "quick_nav");
+            layers.push(String::from("quick_nav"));
+        }
+        let standard_nav = radar && !nav_moved && crate::quick_nav::standard_wheel(&k.cfg, &chain);
+        if core::mem::replace(&mut k.nav_wheel, nav_card) != nav_card {
+            if !nav_card {
+                crate::discard_old_wheel(wheel, &mut held, &mut k.wheel_queue, &mut k.wheel_until, &mut k.wheel_next);
+            }
+        }
+        if nav_card && standard_nav {
+            held.retain(|&code| !matches!(code, config::WHEEL_UP | config::WHEEL_DOWN));
+            k.wheel_queue = 0;
+            k.wheel_until = [0; 2];
+            k.wheel_next = 0;
+        }
         runtime::set_layers(&layers);
         let frame = hooks::learn::next_frame();
         if k.learn_map_state != state {
@@ -3090,7 +3161,7 @@ mod game {
                 }
             }
             k.cam_pending = None;
-        } else if native && live && !wheel_now && !menu_blocks_look {
+        } else if native && live && !wheel_now && !menu_blocks_look && !(radar && camera::native_locked()) {
             // The cameras take the counts themselves (camera.rs look_pull), inside their update.
             let m = k.cfg.mouse;
             let mut mult = m.sensitivity;
@@ -3162,8 +3233,14 @@ mod game {
                     cfg_mouse.camera = CameraMode::Off;
                     k.cam_pending = None;
                 } else if cfg_mouse.camera == CameraMode::Native {
-                    // Not hooked: the old way.
-                    cfg_mouse.camera = CameraMode::Direct;
+                    // When holding Z (`SELECT_RADAR_MODE`) on a locked focus cam/objective, fall back
+                    // to `CameraMode::Look` (`LOOK_LR`/`LOOK_UD`) instead of `Direct` so moving the
+                    // mouse lets the player look/break out without releasing Z.
+                    cfg_mouse.camera = if native && radar && camera::native_locked() {
+                        CameraMode::Look
+                    } else {
+                        CameraMode::Direct
+                    };
                 }
                 let keep = k.cfg.mouse;
                 k.cfg.mouse = cfg_mouse;
@@ -4045,6 +4122,8 @@ mod game {
                 scope_zooming: None,
                 zoom_after: 0,
                 radio_was: false,
+                nav_wheel: false,
+                nav_frames: 0,
                 pool_ball: false,
                 hand: None,
                 hand_raw: None,

@@ -1,19 +1,19 @@
 # AndCity Native — Checklist de Verificação de Atualizações & Release
 
-> Última auditoria completa: **2026-12-28**  
+> Última auditoria completa: **2026-12-29**  
 > Repositório principal local: `C:\Users\Anderson\darner` (branch `andcity-2026.12.25`)  
-> Instalação local de testes: `F:\games\AndCity` (versão preparada: `v2026.12.28.02`)
+> Instalação local de testes: `F:\games\AndCity` (versão preparada: `v2026.12.28.02` + portes `2026-12-29`)
 
 ---
 
-## 1. Status Atual dos Projetos Base & Complementos (Auditoria 2026-12-28)
+## 1. Status Atual dos Projetos Base & Complementos (Auditoria 2026-12-29)
 
 ### 1.1 Projetos Core (Camada de Execução, Shaders e Launcher)
 
 | Projeto | Origem Oficial | Versão / Base no AndCity | Última Upstream | Status | Destaques / Observações |
 |---|---|---|---|---|---|
 | **Darner** | [`git.gtahub.st/TrustNo1/Darner`](https://git.gtahub.st/TrustNo1/Darner) | `v2026.12.27.01` (`7eff0099`) + portes seletivos até `e9f69454` | **`v2026.12.27.01`** (`7eff0099`) | **Em dia (porte seletivo NVIDIA/AndCity)** | Portados: cache RAM→VRAM 25% + reenvio (`6745d47f`/`dadeba34`), heap shader NVIDIA (`7eff0099`), sampler MIP do upscaler (`578f8db6`), seletores de **Monitor**, **Proporção 3:2**, **Tecla F7**, **ocultar aviso de shaders**, **luz DLSS 5 (`7eedb024`)**, `still.rs`, Switch Pro, `GasRiseMs`, `NoMouse`, `SlowedOnMap`, **DualSense Speed Limiter (`cabdef78`)** e traduções (omitido `Quit game` na pausa e overrides de marca). |
-| **Tequila** | [`github.com/recompdev/tequila`](https://github.com/recompdev/tequila) | Portes seletivos até **`v0.8.1`** (`7a1051a2`) | **`v0.8.1`** (2026-12-28) | **Em dia (porte seletivo NVIDIA/geral)** | Portados até `v0.8.1`: **RenoDX HDR**, **Far RT Reflections** opt-in (`DARNER_RT_FAR_OBJECTS=0` padrão), **Steady Indirect Light** sem rastros, **Peacerabbit** `DARNER_SHADOW_FIX`, áudio surround 5.1/7.1, gatilhos DualSense no mapa, guarda de texturas não alocadas/cortes de heap (`files_card.rs`), guarda `DrawTextW` vazio; fixes exclusivos AMD (`warp_own` em placas não-RTX) ignorados. |
+| **Tequila** | [`github.com/recompdev/tequila`](https://github.com/recompdev/tequila) | Portes seletivos até **`v0.8.2`** (`dc9231d5`) | **`v0.8.2`** (2026-12-29) | **Atualizado p/ `v0.8.2` (porte seletivo NVIDIA/geral)** | Em `v0.8.2`: portados **`tree_fade` (transição de árvores 5 m→10 m, `ab869c2b`)**, **`pace` no mapa/menu pausa (`2a47aeae`)** e **guarda de cache de shaders quando `D3DSCache` truncar (`ea419880`)**; `cutscene_can_be_asked` (`70dd8b15`), `full_reflections` (`61772cc2`), filtro de folhas no GI (`34fb51b8`) e fluxo direto NVIDIA DLSS 5 já presentes. Omitidos fixes AMD/RDNA2, XeSS/XeFG barriers (`ef01cace`), PT uint stride (tequila-only `PtSlots`) e launcher UI própria do Tequila. |
 | **clancy-larp** | [`github.com/ka1qux/clancy-larp`](https://github.com/ka1qux/clancy-larp) | Portes seletivos até **`v3.1.1`** | **`v3.1.1`** (2026-12-28) | **Em dia (porte seletivo NVIDIA/geral)** | Portados: **`FullReflections` (`6e3a5c65`)**, guardas **`v3.1.1`** (`empty_pools`, `missing_link`, `page_guards`, `no_pages`, `light_slots`, `world_check`), leitores escalares alinhados (`3dd9327c`), fallback de loader (`3a25f791`), `frame_pools`, `dead_ends`, **VISE** e reset FG em cortes; `pieces_stay` (AMD) omitido. |
 | **Hustler (Original)** | [`git.gtahub.st/skodar/CoinTosser`](https://git.gtahub.st/skodar/CoinTosser) | Integrado em `native/` | `CoinTosserV1` (`9defafee`, 2026-12-25) | **Em dia** | Sem commits novos após a V1. |
 | **AyyLMAO (sucessor skodar)** | [`git.gtahub.st/skodar/AyyLMAO`](https://git.gtahub.st/skodar/AyyLMAO) | Ref. avaliada (`68a4d090`) | `68a4d090` (2026-12-27) | **Monitorar** | Foco em otimizações específicas de código AMD RDNA 3 / XeSS; manter monitoramento para fixes NVIDIA/gerais. |
