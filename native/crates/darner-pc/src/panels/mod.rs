@@ -674,16 +674,22 @@ impl Panels {
         } else {
             start_toggled
         };
-        let map_due = map_open && self.map_tick.is_none_or(|t| now >= t);
+        let map_due = map_open && !curtain_active && self.map_tick.is_none_or(|t| now >= t);
         let (map_view, map_changed) = if map_open && !curtain_active {
-            self.map_tick = Some(now + Self::MAP_GPS_TICK);
-            if picture[0] != 0 {
-                crate::map::page::prepare_for_paint(picture);
+            if map_due {
+                self.map_tick = Some(now + Self::MAP_GPS_TICK);
             }
-            let mv = crate::map::page::shown();
-            let ch = mv != self.map || (mv.is_some() && (another || of_page || map_due));
-            self.map = mv.clone();
-            (mv, ch)
+            if map_due || of_page || another || self.map.is_none() {
+                if picture[0] != 0 {
+                    crate::map::page::prepare_for_paint(picture);
+                }
+                let mv = crate::map::page::shown();
+                let ch = mv != self.map || (mv.is_some() && (another || of_page));
+                self.map = mv.clone();
+                (mv, ch)
+            } else {
+                (self.map.clone(), false)
+            }
         } else {
             self.map_tick = None;
             let had = self.map.take().is_some();

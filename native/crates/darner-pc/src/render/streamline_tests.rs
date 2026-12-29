@@ -303,3 +303,13 @@ fn dlss_int8_modes_parse_known_values() {
     assert_eq!(dlss_int8_modes("m-int8"), Ok(Some(("M-INT8", "Mixed"))));
     assert!(dlss_int8_modes("unknown").is_err());
 }
+
+#[test]
+fn stream_line_most_offered_exposes_unlocker_cap_unless_restricted_by_env() {
+    assert_eq!(most_offered_with(false, None, 0, 1), 1);
+    assert_eq!(most_offered_with(true, None, 0, 1), generate::MOST);
+    assert_eq!(most_offered_with(true, Some("0"), 0, 1), generate::MOST);
+    assert_eq!(most_offered_with(true, None, 3, 1), 3);
+    assert_eq!(most_offered_with(true, Some("1"), 0, 1), 1);
+    assert_eq!(most_offered_with(true, Some("1"), 0, 3), 3);
+}

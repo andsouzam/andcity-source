@@ -175,10 +175,29 @@ fn main() {
         );
     }
 
-    if out_path.exists() {
-        fs::remove_file(&out_path).unwrap();
+    // Retry briefly in case Windows Defender holds a transient scan lock on the newly closed PE temp file.
+    let mut last_err = None;
+    for attempt in 0..15 {
+        if attempt > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        }
+        if out_path.exists()
+            && let Err(e) = fs::remove_file(&out_path)
+        {
+            last_err = Some(e);
+            continue;
+        }
+        match fs::rename(&tmp_out, &out_path) {
+            Ok(()) => {
+                last_err = None;
+                break;
+            }
+            Err(e) => last_err = Some(e),
+        }
     }
-    fs::rename(&tmp_out, &out_path).unwrap();
+    if let Some(e) = last_err {
+        panic!("failed to move {} -> {}: {e}", tmp_out.display(), out_path.display());
+    }
 
     // Verify both trailer AND ZipArchive header validity immediately.
     let mut verify = File::open(&out_path).unwrap();

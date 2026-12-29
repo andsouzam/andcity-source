@@ -229,6 +229,21 @@ fn shown_as(format: u32) -> Option<DXGI_FORMAT> {
     })
 }
 
+/// Returns whether any overlay `Pane` opaquely covers the full viewport so frame generators
+/// pause instead of interpolating 3D world history beneath fullscreen menus or the map.
+fn has_opaque_fullscreen_pane(panes: &[Arc<Pane>], size: [u32; 2]) -> bool {
+    !size.contains(&0)
+        && panes.iter().any(|pane| {
+            let expected = pane.size[0] as usize * pane.size[1] as usize;
+            pane.at == [0, 0]
+                && pane.size[0] >= size[0]
+                && pane.size[1] >= size[1]
+                && expected > 0
+                && pane.texels.len() == expected
+                && [0, expected / 2, expected - 1].into_iter().all(|i| (pane.texels[i] >> 24) >= 0xF8)
+        })
+}
+
 impl State {
     fn show(&mut self, planes: &[Plane]) -> Result<(), String> {
         let frame = frames::so_far() + 1;
@@ -305,23 +320,26 @@ impl State {
         // (Streamline makes them at the present, or we do, never both.)
         let through = self.chain.as_ref().is_some_and(|c| c.through);
         let panes = (self.over)(size);
+        let fullscreen_ui = has_opaque_fullscreen_pane(&panes, size);
         let engines = Engines { picture: &picture, bright: planes[under].colours == BRIGHT, over: over.as_ref(), size: picture_is, canvas, format, panes: &panes };
         // (Intel's makes and shows them itself, at the present.)
-        if intels && generate::is_adaptive()
+        if !fullscreen_ui
+            && intels
+            && generate::is_adaptive()
             && let Some(chain) = &self.chain
         {
             super::fgpace::frame(&chain.swap, xess::most());
         }
-        let each = if intels { self.each() } else { 0 };
-        if !through && !intels && self.generates(&engines, self.shots.wants(frame))? {
+        let each = if intels && !fullscreen_ui { self.each() } else { 0 };
+        if !through && !intels && self.generates(&engines, self.shots.wants(frame) || fullscreen_ui)? {
             self.shown += 1;
             self.covered += u64::from(over.is_some());
             frames::shown();
             return Ok(());
         }
         self.catch_up()?;
-        let gathers = through && self.gathers();
-        let inputs = if gathers || each > 0 { generate::take() } else { None };
+        let gathers = !fullscreen_ui && through && self.gathers();
+        let inputs = if !fullscreen_ui && (gathers || each > 0) { generate::take() } else { None };
         // (Apart from it, if there is something apart. Intel's wants it in any case.)
         let apart = inputs.is_some() && (intels || over.is_some() || !panes.is_empty());
         // (A frame is not to be lost for it.)
@@ -365,8 +383,8 @@ impl State {
             } else if gathers {
                 self.warp.aside();
                 None
-            } else if self.generated.on() {
-                if intels {
+            } else if self.generated.on() || fullscreen_ui {
+                if intels || fullscreen_ui {
                     self.warp.stands_aside();
                 }
                 None
@@ -440,7 +458,9 @@ impl State {
             intel.present_begins();
         }
         let present_began = std::time::Instant::now();
-        let done = chain.present(if through { streamline::on() } else { intels || self.generated.on() });
+        let intel_on = chain.intel.as_ref().is_some_and(xess::Proxy::is_on);
+        let paced = !fullscreen_ui && if through { streamline::on() } else if intels { intel_on } else { self.generated.on() };
+        let done = chain.present(paced);
         if through {
             super::fgpace::note_present(present_began.elapsed().as_micros() as u64);
         }

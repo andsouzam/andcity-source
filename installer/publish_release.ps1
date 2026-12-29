@@ -1,9 +1,10 @@
-﻿param(
+param(
     [Parameter(Mandatory=$true)][string]$ReleaseTag,
     [string]$Title = "",
     [string]$Notes = "",
     [string]$Repo = "andsouzam/gtavi-releases",
-    [string]$SetupExe = (Join-Path $PSScriptRoot "out\GTAVI-ClickAndPlay-Setup.exe")
+    [string]$SetupExe = (Join-Path $PSScriptRoot "out\GTAVI-ClickAndPlay-Setup.exe"),
+    [switch]$AllowOverwrite
 )
 
 $ErrorActionPreference = "Stop"
@@ -18,22 +19,45 @@ foreach ($f in @($updateZip, $sumsFile, $SetupExe)) {
 
 if (-not $Title) { $Title = "GTAVI (AndCity) $ReleaseTag" }
 if (-not $Notes) {
-    $Notes = @"
-Atualizacao $ReleaseTag do GTAVI (AndCity):
-- **Controles Mouse & Teclado (TrueKeys):**
-  - Corrigido o travamento da camera no mouse e do scroll ao segurar **`Z`** (`SELECT_RADAR_MODE`) para selecionar objetivos/marcacoes: agora e possivel mover a visao normalmente sem precisar soltar o `Z`, e o scroll nao troca armas acidentalmente sobre os cards.
-- **Mapa de Leonida (Tela Cheia & F1 > Mapa):**
-  - Adicionado **agrupamento (clustering)** com bolhas numeradas (`12`, `340`, `1.2k`) no zoom distante (igual ao mapa web) — clicar ou pressionar `[A]` sobre um grupo aproxima direto na regiao.
-  - Adicionado indice espacial `64x64`, exibicao apenas dos marcadores realmente visiveis/proximos com zoom aplicado e otimizacao na rasterizacao para eliminar lentidao e travamentos ao navegar/dar zoom.
-- **Nucleo & Portes Seletivos do Tequila `v0.8.2` (foco NVIDIA):**
-  - **Transicao suave de arvores (`tree_fade`):** crossfade estendido de 5 m para 10 m entre imposter e malha 3D, reduzindo pop-in ao dirigir em velocidade.
-  - **Fluidez no Mapa e Menu de Pausa (`pace`):** o jogo passa a respeitar o limite de FPS escolhido pelo jogador tambem no mapa e na pausa (acima de 30 FPS ou ilimitado).
-  - **Guarda de cache de shaders NVIDIA:** protege contra perda/truncamento do `D3DSCache` do Windows preservando o cache proprio do driver.
-- **Base Consolidada (Darner `v2026.12.27.01`+ / Clancy `v3.1.1` / Tequila `v0.8.2` / Homestead `v0.5.3` / Meritline `v1.8.2`):**
+    $Notes = @'
+Atualizacao __TAG__ do GTAVI (AndCity):
+- **Menu de Pausa & Mapa de Leonida:**
+  - **Menu de Pausa reorganizado:** nova ordem (`Mapa -> Mapa de Leonida -> Jogo -> Estudio de fotos -> Homestead -> Conquistas -> Configuracoes -> Menu AndCity -> Ajuda`), com acesso restaurado ao `Mapa` nativo e remocao do item inativo `Loja`.
+  - **Mapa de Leonida refinado:** eliminada a oscilacao/cintilacao das bolhas de agrupamento (`clustering` deterministico), aumentado o espacamento de aglutinacao no zoom distante e exibicao integral dos pontos ao aproximar o zoom.
+- **Multi-Frame Generation & Controles (`MFG` / `TrueKeys`):**
+  - **MFG em RTX 40 (`mfg.rs`):** rastreamento por par `(modulo, caminho)` para desbloquear tanto `nvngx_dlssg.dll` pre-carregada quanto provedores OTA `.bin` carregados posteriormente.
+  - **Dicas na tela (`toast.rs`):** traducao da dica do `ALT` para o idioma ativo (incluindo `pt-BR`), exibicao restrita ao gameplay em teclado/mouse e remocao do aviso inicial de `H` do Homestead.
+- **Portes Seletivos do Clancy `v3.1.2` + `v3.1.3` (foco NVIDIA, 8 GB VRAM e sem ReBAR):**
+  - **Paralelismo de jobs (`job_share`):** jobs de worker passam a acordar trabalhadores em paralelo (`DARNER_NATIVE_JOB_SHARE=0` desativa).
+  - **Arenas em VRAM sem Resizable BAR (`mirror` / `filled`):** sistemas sem ReBAR passam a espelhar dados de frames e paginas gravadas diretamente para VRAM da placa com inicializacao zerada segura.
+  - **RTX 50 (drivers 616..620) & DLSS:** sombras solares tiled em `-Od` para evitar falta de memoria no compilador de driver nessas versoes; mascara de particulas/vidros enviada ao DLSS (`DLSS.Input.Bias.Current.Color.Mask`), atalhos rapidos de formato DXGI/pool, UAV nulo tipado e guarda `DARNER_SKIP_SHADERS`.
+  - **8 GB VRAM & Estabilidade WDDM:** reducao gradual do cache RAM->VRAM (`eased`), pacing na devolucao de heaps/snapshots (`GIVE_EVERY` / `BETWEEN`), histerese `NOT_SHORT`, encolhimento de buffers temporarios RT e recuperacao de residencia (`Evict`/`MakeResident`, `DARNER_CARD_RECLAIM=0` desativa).
+  - **Qualidade de vida & Seguranca:** bloqueio temporario de atalhos de Teclas de Aderencia/Alternancia/Filtro enquanto o jogo esta em primeiro plano (`DARNER_STICKY_KEYS=0` desativa), acesso de leitura em secoes `PAGE_NOACCESS` para loaders de mods, limite automatico de threads apos falhas consecutivas na compilacao de shaders, e novos caps de **25 FPS** e **50 FPS**.
+- **Atualizador & Instalador:**
+  - Suporte a manifesto de limpeza de arquivos/subpastas obsoletos (`.andcity-remove.txt`) durante atualizacoes e reinstalacoes, preservando integralmente saves, perfis, configs e dados do Homestead, alem de retry contra travas temporarias de antivirus no `pack_installer`.
+- **Base Consolidada (Darner `v2026.12.27.01`+ / Clancy `v3.1.3` / Tequila `v0.8.2` / Homestead `v0.5.3` / Meritline `v1.8.2`):**
   - Mantidos todos os recursos anteriores: Menu AndCity em Tela Cheia, Modo VRAM, DLSS 5 (`dlss5-compat`), MFG-Unlocker `1.8.2.67`, SDL `3.4.22`, Tela Inicial com Perfis/Avatar/Importacao de Saves e pacotes Ultimate/Vintage ativos por padrao.
 - **Aviso de GPU:**
   - Este projeto tem foco exclusivo em **PLACAS DE VIDEO NVIDIA**; correcoes especificas para GPUs AMD nao sao garantidas nem aplicadas como prioridade.
-"@
+'@.Replace('__TAG__', $ReleaseTag)
+}
+
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$zVerify = [System.IO.Compression.ZipFile]::OpenRead($updateZip)
+try {
+    $verEntry = $zVerify.Entries | Where-Object { $_.FullName -ieq "version.txt" } | Select-Object -First 1
+    if (-not $verEntry) { throw "ABORTED: GTAVI-Update.zip nao contem version.txt." }
+    $reader = [System.IO.StreamReader]::new($verEntry.Open(), [System.Text.Encoding]::UTF8)
+    try {
+        $zipVer = $reader.ReadToEnd().Trim()
+    } finally {
+        $reader.Dispose()
+    }
+    if ($zipVer -ne $ReleaseTag) {
+        throw "ABORTED: GTAVI-Update.zip esta empacotado com version.txt='$zipVer', diferente de '$ReleaseTag'. Execute rebuild_installer.ps1 -ReleaseTag '$ReleaseTag' primeiro."
+    }
+} finally {
+    $zVerify.Dispose()
 }
 
 $cred = ("protocol=https`nhost=github.com`nusername=andsouzam`n" | git credential fill)
@@ -75,6 +99,24 @@ function Sync-RepoFile([string]$LocalRelPath, [string]$RemotePath = $LocalRelPat
     Write-Host "Atualizado $RemotePath em $Repo (main)."
 }
 
+$release = $null
+try {
+    $release = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases/tags/$ReleaseTag" -Headers $headers -Method Get
+} catch {
+    if ($_.Exception.Response -and $_.Exception.Response.StatusCode.value__ -eq 404) {
+        $release = $null
+    } else {
+        throw
+    }
+}
+
+if ($release) {
+    if (-not $AllowOverwrite) {
+        throw "ABORTED: a release '$ReleaseTag' ja existe no GitHub ($($release.html_url), id=$($release.id)). Publique uma nova tag (ex: incrementando o sufixo .NN) ou passe -AllowOverwrite explicitamente."
+    }
+    Write-Host "Release $ReleaseTag ja existe (id=$($release.id)); atualizando assets (-AllowOverwrite)..."
+}
+
 Sync-RepoFile "README.md"
 Sync-RepoFile "CREDITS.md"
 $docsImgDir = Join-Path $pkgDir "docs\images"
@@ -84,15 +126,13 @@ if (Test-Path $docsImgDir) {
     }
 }
 
-$release = $null
-try {
-    $release = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases/tags/$ReleaseTag" -Headers $headers -Method Get
-    Write-Host "Release $ReleaseTag ja existe (id=$($release.id)); atualizando assets..."
-} catch {
-    if ($_.Exception.Response.StatusCode.value__ -ne 404) { throw }
-}
-
-if (-not $release) {
+if ($release) {
+    $patchBody = @{
+        name = $Title
+        body = $Notes
+    } | ConvertTo-Json
+    $release = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases/$($release.id)" -Headers $headers -Method Patch -Body ([Text.Encoding]::UTF8.GetBytes($patchBody)) -ContentType "application/json; charset=utf-8"
+} else {
     $body = @{
         tag_name = $ReleaseTag
         target_commitish = "main"

@@ -58,6 +58,13 @@ const CHUNKS_KEPT: usize = 2;
 const AHEAD: u64 = 4 << 20;
 /// Bytes of one buffer of rows kept for the RAM-VRAM cache (GPU-visible system memory).
 const SNAPSHOT_CHUNK: u64 = 16 << 20;
+/// Snapshot chunks nobody has anything in go back to Windows one at a time, so far apart. (Windows takes 0.15 ms for each MiB, and nobody else gets to
+/// the card's memory meanwhile: 3 GiB at once were two frames of 190 and 245 ms.) Until then they are there for the next snapshot.
+pub(super) const GIVE_EVERY: Duration = Duration::from_millis(25);
+/// So many heaps of textures go back at a time.
+const GONE_AT_ONCE: usize = 2;
+/// What went back so lately still counts as the snapshots': Windows does not say at once that it is free.
+const GIVEN_LATELY: Duration = Duration::from_secs(1);
 /// Why a snapshot could not be made room for: the limit is reached, not the card or the PC.
 pub(super) const SNAPSHOT_FULL: &str = "snapshot budget exhausted";
 /// Bytes of rows the card gets in one go, and textures.
@@ -200,6 +207,29 @@ struct Heap {
     /// It is ordinary memory, which the card reads over the bus ([`limit`]).
     beside: bool,
     born: Instant,
+}
+
+impl Heap {
+    /// Decides whether an emptied heap is released now. `spare` allows keeping one default-sized
+    /// GPU heap up to `KEPT` on a tight card so rapid allocations reuse it instead of thrashing.
+    fn release_empty(elapsed_kept: bool, short: bool, beside: bool, closing: &mut Option<Instant>, spare: &mut bool) -> bool {
+        if elapsed_kept {
+            return true;
+        }
+        if !short {
+            return closing.is_some();
+        }
+        if beside || !std::mem::take(spare) {
+            return true;
+        }
+        *closing = None;
+        false
+    }
+
+    fn goes(&mut self, short: bool, spare: &mut bool) -> bool {
+        let Some(empty) = self.empty else { return false };
+        Self::release_empty(empty.elapsed() >= KEPT, short, self.beside, &mut self.closing, spare)
+    }
 }
 
 /// How far the textures are with new heaps for those Windows moved out ([`Card::fetch_back`]).
@@ -504,6 +534,22 @@ struct PoolState {
     bytes: u64,
     reserved: u64,
     limit: u64,
+    /// What went back to Windows, and when ([`GIVEN_LATELY`]).
+    given: VecDeque<(Instant, u64)>,
+}
+
+impl PoolState {
+    /// Takes `most` chunks out that nobody has anything in.
+    fn empty(&mut self, most: usize) -> Vec<Arc<Chunk>> {
+        let empty: Vec<u64> = self.chunks.iter().filter(|(_, c)| c.used == 0 && Arc::strong_count(&c.chunk) == 1).map(|(&id, _)| id).take(most).collect();
+        let gone: Vec<Arc<Chunk>> = empty.into_iter().filter_map(|id| self.chunks.remove(&id)).map(|c| c.chunk).collect();
+        let bytes: u64 = gone.iter().map(|c| c.bytes).sum();
+        if bytes > 0 {
+            self.bytes = self.bytes.saturating_sub(bytes);
+            self.given.push_back((Instant::now(), bytes));
+        }
+        gone
+    }
 }
 
 /// Persistent system-memory buffers the card can read directly, where texture snapshots live.
@@ -806,6 +852,7 @@ impl Card {
                 if let Some(h) = h
                     && h.beside == beside
                     && h.closing.is_none()
+                    && (h.used > 0 || since.is_none())
                     && since.is_none_or(|s| h.born >= s)
                     && let Some(at) = h.stretches.take(bytes)
                 {
@@ -891,7 +938,7 @@ impl Card {
                     self.counts.stubborn.fetch_add(1, Relaxed);
                 }
                 closing += usize::from(h.closing.is_some());
-                if !h.beside {
+                if !h.beside && h.used > 0 {
                     all += h.bytes;
                     free += h.bytes - h.used;
                 }
@@ -959,6 +1006,9 @@ impl Card {
                 Back::No if matches!(now, Back::Over(_, _)) => {
                     if let Back::Over(_, before) = now {
                         tracing::info!("PC renderer: of {} MiB outside the card {} are left", before >> 20, outside >> 20);
+                        if outside >= super::strayed::RECLAIM_OUTSIDE && used + ROOM <= room {
+                            super::strayed::ask_reclaim();
+                        }
                     }
                 }
                 Back::No if matches!(now, Back::Moving(_, _)) => {
@@ -1209,21 +1259,38 @@ impl Card {
         Ok(Arc::new(SnapshotBlock { pool: self.snapshots.clone(), chunk_id, chunk, offset, bytes }))
     }
 
-    /// Drops snapshot chunks nobody holds any of any more.
+    /// Gives a snapshot chunk back that nobody holds any of any more, if the last one went long enough ago ([`GIVE_EVERY`]).
     pub(super) fn snapshot_trim(&self) {
-        let gone: Vec<Arc<Chunk>> = {
+        let gone = {
             let mut state = lock(&self.snapshots.state);
-            let empty: Vec<u64> = state.chunks.iter().filter(|(_, c)| c.used == 0 && Arc::strong_count(&c.chunk) == 1).map(|(&id, _)| id).collect();
-            let mut gone = Vec::new();
-            for id in empty {
-                if let Some(c) = state.chunks.remove(&id) {
-                    state.bytes = state.bytes.saturating_sub(c.chunk.bytes);
-                    gone.push(c.chunk);
-                }
+            if state.given.back().is_some_and(|(at, _)| at.elapsed() < GIVE_EVERY) {
+                return;
             }
-            gone
+            state.empty(1)
         };
         drop(gone);
+    }
+
+    /// Somebody needs room for a snapshot now: gives one such chunk back. Whether there was one.
+    pub(super) fn snapshot_make_room(&self) -> bool {
+        let gone = lock(&self.snapshots.state).empty(1);
+        !gone.is_empty()
+    }
+
+    /// Gives all such chunks back at once.
+    pub(super) fn snapshot_clear(&self) {
+        let gone = lock(&self.snapshots.state).empty(usize::MAX);
+        drop(gone);
+    }
+
+    /// Bytes of chunks somebody has something in, and bytes that are the snapshots' as Windows counts: all chunks, and those that went back just now.
+    pub(super) fn snapshot_holds(&self) -> (u64, u64) {
+        let mut state = lock(&self.snapshots.state);
+        while state.given.front().is_some_and(|(at, _)| at.elapsed() >= GIVEN_LATELY) {
+            state.given.pop_front();
+        }
+        let held = state.chunks.values().filter(|c| c.used > 0 || Arc::strong_count(&c.chunk) > 1).map(|c| c.chunk.bytes).sum();
+        (held, state.bytes + state.given.iter().map(|(_, bytes)| bytes).sum::<u64>())
     }
 
     /// Bytes of snapshot chunks and bytes dealt out of them.
@@ -1950,10 +2017,27 @@ impl Worker {
         let mut gone = Vec::new();
         if !card.keep_heaps.load(Relaxed) {
             let short = card.short.load(Relaxed);
-            for h in lock(&card.heaps).iter_mut().flatten() {
-                if h.as_ref().is_some_and(|h| h.empty.is_some_and(|e| short || h.closing.is_some() || e.elapsed() >= KEPT)) {
-                    card.counts.emptied.fetch_add(u64::from(h.as_ref().is_some_and(|h| h.closing.is_some())), Relaxed);
-                    gone.extend(h.take());
+            let moving = card.moving().is_some();
+            // (No more at a time: Windows is at it a while for each, and nobody else gets to the card's memory meanwhile.)
+            'heaps: for (kind, heaps) in lock(&card.heaps).iter_mut().enumerate() {
+                let mut spare = !moving;
+                for h in heaps {
+                    if gone.len() == GONE_AT_ONCE {
+                        break 'heaps;
+                    }
+                    let Some(is) = h else { continue };
+                    let closed = is.closing.is_some();
+                    let mut one = spare && is.bytes == HEAP[kind];
+                    let had = one;
+                    if is.empty.is_none() {
+                        continue;
+                    }
+                    card.counts.emptied.fetch_add(u64::from(closed), Relaxed);
+                    if is.goes(short, &mut one) {
+                        gone.extend(h.take());
+                    } else if had && !one {
+                        spare = false;
+                    }
                 }
             }
             card.choose();
@@ -2087,7 +2171,7 @@ mod tests {
         }
         assert_eq!(card.read(&t2, &l, 0).as_ref(), Some(&painted[&(0, 0)]));
         drop((second, t2));
-        card.snapshot_trim();
+        card.snapshot_clear();
         assert_eq!(card.snapshot_stats(), (0, 0));
         assert_eq!((gpu.complaints(), card.counts.failed.load(Relaxed)), (Vec::new(), 0), "{:?}", lock(&card.failures));
 
@@ -2754,6 +2838,23 @@ mod tests {
         assert!(places.windows(2).all(|w| w[0].0 != w[1].0 || w[0].1 + (3 << 20) <= w[1].1));
         assert!(lock(&card.room).all.len() <= CHUNKS);
         assert_eq!(gpu.complaints(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_full_card_keeps_one_empty_heap_for_a_moment() {
+        // Under memory pressure (`short`), one GPU-local default heap stays alive & clears `closing`.
+        let mut spare = true;
+        let mut closing = Some(Instant::now());
+        assert!(!Heap::release_empty(false, true, false, &mut closing, &mut spare));
+        assert!(closing.is_none() && !spare);
+        // A second empty heap goes immediately once the spare slot is taken.
+        let mut second = Some(Instant::now());
+        assert!(Heap::release_empty(false, true, false, &mut second, &mut spare));
+        // Once `KEPT` has elapsed, even the spare is released.
+        assert!(Heap::release_empty(true, true, false, &mut closing, &mut true));
+        // With plenty of room (`!short`), closing heaps go immediately and non-closing stay.
+        assert!(Heap::release_empty(false, false, false, &mut Some(Instant::now()), &mut true));
+        assert!(!Heap::release_empty(false, false, false, &mut None, &mut true));
     }
 }
 

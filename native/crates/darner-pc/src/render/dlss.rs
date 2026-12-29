@@ -148,6 +148,27 @@ fn cores() -> Vec<String> {
     keys.into_iter().filter_map(read).collect()
 }
 
+/// Preloads `nvngx_dlssg.dll` on Ada when MFG Unlocker is enabled so [`super::mfg`] can patch
+/// `ngx_mfg_gate` before capability queries and feature creation decide the frame-generation cap.
+fn preload_dlssg_provider(models: &[std::path::PathBuf]) {
+    use windows_sys::Win32::System::LibraryLoader::{LOAD_WITH_ALTERED_SEARCH_PATH, LoadLibraryExW};
+    let streamline = crate::mods::darners_folder().map(|dir| dir.join("streamline"));
+    let Some(dll) = models
+        .iter()
+        .chain(streamline.iter())
+        .map(|dir| dir.join(super::nvidia_files::GENERATE))
+        .find(|path| path.is_file())
+    else {
+        return;
+    };
+    let path = wide(&dll.to_string_lossy());
+    // SAFETY: NUL-terminated UTF-16 path to an existing DLL; module remains loaded for the process.
+    let handle = unsafe { LoadLibraryExW(path.as_ptr(), std::ptr::null_mut(), LOAD_WITH_ALTERED_SEARCH_PATH) };
+    if !handle.is_null() {
+        tracing::debug!(path = %dll.display(), "MFG Unlocker: preloaded nvngx_dlssg provider");
+    }
+}
+
 /// Gets the driver's part ready. `models`: folders with `nvngx_dlss.dll`. An error says why DLSS is not to be had.
 pub(super) fn prepare(device: &ID3D12Device, models: &[std::path::PathBuf]) -> Result<String, String> {
     use windows_sys::Win32::System::LibraryLoader::{LOAD_WITH_ALTERED_SEARCH_PATH, LoadLibraryExW};
@@ -204,6 +225,10 @@ pub(super) fn prepare(device: &ID3D12Device, models: &[std::path::PathBuf]) -> R
     let rays = [c"SuperSamplingDenoising.Available", c"SuperSamplingDenoising.NeedsUpdatedDriver", c"SuperSamplingDenoising.FeatureInitResult"].map(|n| map.get(slot::GET_I32, n));
     // (Which card it is has a say in what is told of frame generation.)
     super::mfg::card_is(device);
+    if super::mfg::enabled() && super::mfg::arch() == super::mfg::Arch::Ada {
+        preload_dlssg_provider(models);
+        super::mfg::try_unlock_loaded_providers();
+    }
     let generates = super::dlssg::able(map);
     if generates.is_ok() {
         super::mfg::try_unlock_loaded_providers();
@@ -606,6 +631,27 @@ extern "system" fn dispatch(context: *mut usize, desc: *const u8) -> u32 {
     }
 }
 
+/// Whether DLSS hears of the engine's mask of what its history knows nothing of: particles, and what is seen through. (`DARNER_NATIVE_DLSS_MASK=0`: not.)
+fn bias_wanted() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::engine::stays_on("DARNER_NATIVE_DLSS_MASK") && crate::engine::stays_on("CLANCY_NATIVE_DLSS_MASK"))
+}
+
+/// Whether a texture can be such a mask for a picture of this size: one number for each of its points.
+fn is_mask(tex: &super::textures::Tex, render: [u32; 2]) -> bool {
+    is_mask_of(tex.title.width, tex.title.height, tex.title.volume(), plain(windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT(tex.format as i32)), render)
+}
+
+fn is_mask_of(width: u64, height: u32, volume: bool, format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT, render: [u32; 2]) -> bool {
+    use windows::Win32::Graphics::Dxgi::Common::*;
+    !volume && width >= u64::from(render[0]) && height >= render[1] && matches!(format, DXGI_FORMAT_R8_UNORM | DXGI_FORMAT_R16_UNORM | DXGI_FORMAT_R16_FLOAT | DXGI_FORMAT_R32_FLOAT)
+}
+
+/// The mask of this picture, or none: the one of the picture before must not stay.
+fn tell_bias(f: &Feature, mask: Option<&super::textures::Tex>) {
+    Map(f.params as *mut Params).resource(c"DLSS.Input.Bias.Current.Color.Mask", mask.map_or(std::ptr::null_mut(), |m| m.resource.as_raw()));
+}
+
 /// # Safety
 /// The recorder's context is this thread's, and `desc` is the engine's description of a picture.
 unsafe fn evaluate(r: &mut Recorder, name: usize, desc: *const u8) -> Result<(), String> {
@@ -629,6 +675,7 @@ unsafe fn evaluate(r: &mut Recorder, name: usize, desc: *const u8) -> Result<(),
     let reset = reset || old;
     // (Nought where the engine has no such mask. Ray Reconstruction takes the first, for raw reflections.)
     let masks = if asked.fsr.is_some() || (rr::on() && rr::raw()) { [0xD8, 0x108].map(|offset| renderer.textures.get(at(offset))) } else { [None, None] };
+    let bias = if asked.fsr.is_none() && asked.xess.is_none() && bias_wanted() { renderer.textures.get(at(0xD8)).filter(|m| is_mask(m, render)) } else { None };
     let auto_exposure = asked.flags & AUTO_EXPOSURE != 0 || exposure.is_none();
     let fits = |f: &Feature, model: u32| f.model == model && f.output == output && render[0] <= f.render[0] && render[1] <= f.render[1] && (f.auto_exposure || !auto_exposure);
     if !asked.feature.as_ref().is_some_and(|f| fits(f, MODEL.load(Relaxed))) {
@@ -649,7 +696,7 @@ unsafe fn evaluate(r: &mut Recorder, name: usize, desc: *const u8) -> Result<(),
     } else {
         None
     };
-    let used: Vec<_> = [&color, &depth, &vectors, &out].into_iter().chain(&exposure).chain(masks.iter().flatten()).chain(found.iter().flat_map(|f| f.textures())).cloned().collect();
+    let used: Vec<_> = [&color, &depth, &vectors, &out].into_iter().chain(&exposure).chain(masks.iter().flatten()).chain(&bias).chain(found.iter().flat_map(|f| f.textures())).cloned().collect();
     let mut done = Err("no list to be had".to_owned());
     let mut neural = None;
     let mut inputs = None;
@@ -811,6 +858,9 @@ unsafe fn evaluate(r: &mut Recorder, name: usize, desc: *const u8) -> Result<(),
                     Err(why) => rr::refused(&why),
                 }
             }
+            if let Some(f) = &asked.feature {
+                tell_bias(f, bias.as_deref());
+            }
             asked.steady = None;
             let missed = asked.missed;
             asked.missed = missed.saturating_add(1);
@@ -829,7 +879,10 @@ unsafe fn evaluate(r: &mut Recorder, name: usize, desc: *const u8) -> Result<(),
             }
             if asked.feature.is_none() {
                 match feature(ngx, asked.flags, list.as_raw(), most, output, auto_exposure, false) {
-                    Ok(f) => asked.feature = Some(f),
+                    Ok(f) => {
+                        tell_bias(&f, bias.as_deref());
+                        asked.feature = Some(f);
+                    }
                     Err(why) => {
                         asked.refused = Some((render, output, MODEL.load(Relaxed)));
                         return Err(why);
@@ -867,6 +920,15 @@ unsafe fn evaluate(r: &mut Recorder, name: usize, desc: *const u8) -> Result<(),
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_texture_of_single_numbers_as_large_as_the_picture_is_a_mask() {
+        use windows::Win32::Graphics::Dxgi::Common::*;
+        let is = |w, h, volume, format| is_mask_of(w, h, volume, format, [1280, 720]);
+        assert!(is(1280, 720, false, DXGI_FORMAT_R8_UNORM) && is(1920, 1080, false, DXGI_FORMAT_R16_FLOAT));
+        assert!(!is(1279, 720, false, DXGI_FORMAT_R8_UNORM) && !is(1280, 719, false, DXGI_FORMAT_R8_UNORM));
+        assert!(!is(1280, 720, true, DXGI_FORMAT_R8_UNORM) && !is(1280, 720, false, DXGI_FORMAT_R8G8B8A8_UNORM));
+    }
 
     #[test]
     fn a_picture_from_before_the_pause_menu_counts_no_more() {

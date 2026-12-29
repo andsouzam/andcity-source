@@ -91,6 +91,8 @@ pub(crate) mod limit;
 pub(crate) mod mapper;
 mod meanwhile;
 mod met;
+mod mirror;
+mod filled;
 mod objects;
 mod on256;
 pub(crate) mod idle;
@@ -315,4 +317,11 @@ pub(crate) use crate::engine::stays_on;
 /// Whether rays find anything in this run: what the player chose and the card can do, settled when it is asked first.
 pub(crate) fn finds_with_rays() -> bool {
     light::rays()
+}
+
+/// Whether formats' families come from a table and the materials' constants are marked by whole words (`DARNER_NATIVE_RENDER_SHORTCUTS=0`: looked for
+/// in a list, and marked one by one). Both ways say the same.
+fn shortcuts() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| stays_on("DARNER_NATIVE_RENDER_SHORTCUTS") && stays_on("CLANCY_NATIVE_RENDER_SHORTCUTS"))
 }

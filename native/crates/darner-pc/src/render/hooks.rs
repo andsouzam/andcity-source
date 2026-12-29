@@ -8,7 +8,7 @@
 //! * **Listened to** ([`listened`]): what becomes of its lists, buffers, views, the arena and the frame.
 //!
 //! Nothing here may unwind into the engine: a panic is counted and the call returns.
-use std::cell::{Cell, UnsafeCell};
+use std::cell::{Cell, RefCell, UnsafeCell};
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Acquire, Ordering::Relaxed, Ordering::Release};
@@ -19,6 +19,7 @@ use super::buffers::Buffers;
 use super::clock;
 use super::device::Device;
 use super::engine::{self, COMPUTE_BLOCK, GRAPHICS_BLOCK, at, block, rva};
+use super::filled::{self, Filled};
 use super::given_back::GivenBack;
 use super::labels;
 use super::objects;
@@ -43,6 +44,8 @@ struct Context {
     /// A command of this context is being recorded.
     busy: Cell<bool>,
     object: Kept,
+    /// What it put into its pages of the frames' memory.
+    filled: RefCell<Filled>,
 }
 
 // SAFETY: one thread at a time records into a context of the engine's, and only that one touches what is in the cells; the engine hands
@@ -174,7 +177,7 @@ impl State {
         let c = known.unwrap_or_else(|| {
             let mut all = self.contexts.write().unwrap_or_else(|e| e.into_inner());
             all.entry(ctx).or_insert_with(|| {
-                Box::leak(Box::new(Context { ctx, inbox: Arc::default(), recorder: UnsafeCell::new(None), busy: Cell::new(false), object: Kept::default() }))
+                Box::leak(Box::new(Context { ctx, inbox: Arc::default(), recorder: UnsafeCell::new(None), busy: Cell::new(false), object: Kept::default(), filled: RefCell::default() }))
             })
         });
         LAST.set(Some(c));
@@ -410,7 +413,12 @@ extern "system" fn before(first: usize, which: u32, second: usize, third: u64) {
         listening("a segment's end", |s| {
             if let Some(c) = s.context(ctx) {
                 // SAFETY: as above.
-                unsafe { c.object.ends(ctx + if p.compute { COMPUTE_BLOCK } else { GRAPHICS_BLOCK }) };
+                let place = unsafe {
+                    let b = ctx + if p.compute { COMPUTE_BLOCK } else { GRAPHICS_BLOCK };
+                    c.object.ends(b);
+                    get::<usize>(b + filled::PLACE)
+                };
+                c.filled.borrow_mut().ends(place).for_each(|(at, bytes)| s.r.space.page_filled(at, bytes));
             }
         });
     }
@@ -536,7 +544,7 @@ macro_rules! slots {
     ($($slot:ident)*) => { $(static $slot: AtomicUsize = AtomicUsize::new(0);)* };
 }
 slots! { O_TAKE O_ASYNC_TAKE O_FIRST_USE O_VIEW O_ARENA O_MATERIAL O_CREATE O_UNLOCK O_RELEASE O_FRAME_END }
-slots! { O_TABLE_VIEW O_TABLE_UNORDERED O_TABLE_CONSTANTS O_TABLE_BYTES O_FRAMES_LAID_OUT O_FRAMES_SHARED_OUT O_PAGE O_HEAP_ROOM }
+slots! { O_TABLE_VIEW O_TABLE_UNORDERED O_TABLE_CONSTANTS O_TABLE_BYTES O_FRAMES_LAID_OUT O_FRAMES_SHARED_OUT O_PAGE O_ASYNC_PAGE O_HEAP_ROOM }
 slots! { O_VERTICES_DENTED O_VERTICES_EDITED O_VERTICES_MIXED }
 
 /// The engine is about to take a list from its pool.
@@ -757,8 +765,24 @@ extern "system" fn heap_room(bytes: u64, align: u64, heap: u64) -> u64 {
 extern "system" fn page(ctx: usize, pointer: usize, bytes: usize) -> u64 {
     let from = Instant::now();
     let result = original!(O_PAGE, fn(usize, usize, usize) -> u64, ctx, pointer, bytes);
-    listening("a page", |s| s.stock.page(from.elapsed()));
+    listening("a page", |s| {
+        s.stock.page(from.elapsed());
+        filled(s, ctx, GRAPHICS_BLOCK, pointer, bytes);
+    });
     result
+}
+extern "system" fn async_page(ctx: usize, pointer: usize, bytes: usize) -> u64 {
+    let result = original!(O_ASYNC_PAGE, fn(usize, usize, usize) -> u64, ctx, pointer, bytes);
+    listening("an async page", |s| filled(s, ctx, COMPUTE_BLOCK, pointer, bytes));
+    result
+}
+/// The context's block names the page before still; where the new one is and how much room it has stands where the engine is told.
+fn filled(s: &State, ctx: usize, block: usize, pointer: usize, bytes: usize) {
+    if let Some(c) = s.context(ctx) {
+        // SAFETY: a context of the engine's that this thread has, and two variables of its caller's, which were filled just now.
+        let (place, from, bytes) = unsafe { (get::<usize>(ctx + block + filled::PLACE), get::<usize>(pointer), get::<usize>(bytes)) };
+        c.filled.borrow_mut().page(place, from, bytes);
+    }
 }
 
 /// In place of the engine's call that has the frame heaps begin anew.
@@ -1022,6 +1046,36 @@ extern "system" fn frame_ends() -> u64 {
             s.sheets.lock().unwrap_or_else(|e| e.into_inner()).frame(r);
         });
         s.r.frame();
+        if super::strayed::take_reclaim()
+            && let Some([used, room, _]) = super::card::memory()
+            && used + super::strayed::RECLAIM_ROOM <= room
+        {
+            let outside = super::strayed::bytes();
+            if outside >= super::strayed::RECLAIM_OUTSIDE {
+                let mut items = s.r.textures.active_pageables();
+                let tex_count = items.len();
+                items.extend(s.r.rays.pageables());
+                let ray_count = items.len() - tex_count;
+                let began = std::time::Instant::now();
+                let mut done = (0usize, 0u64);
+                let ran = s.lists.with_idle(std::time::Duration::from_secs(2), || {
+                    done = super::strayed::reclaim_pageables(&s.r.device, &items);
+                });
+                if ran {
+                    tracing::info!(
+                        "PC renderer: {} MiB still outside the card after textures moved: reclaimed residency for {} of {} active textures and {} ray heaps ({} MiB) in {:.1} ms",
+                        outside >> 20,
+                        done.0,
+                        tex_count,
+                        ray_count,
+                        done.1 >> 20,
+                        began.elapsed().as_secs_f64() * 1000.0
+                    );
+                } else {
+                    tracing::warn!("PC renderer: skipped residency reclaim: queues did not drain in time");
+                }
+            }
+        }
         super::frames::ends(s.r.counts.draws.load(Relaxed));
         super::many::OURS.frame(s.r.counts.dispatches.load(Relaxed));
         super::lead::ended();
@@ -1267,6 +1321,7 @@ fn hooks() -> Vec<Hook> {
         0xCC_8170 R15_R14_R13 frames_shared_out O_FRAMES_SHARED_OUT;
         0x4E3_19C0 HEAP_ROOM heap_room O_HEAP_ROOM;
         0x49B0 R15_R14_RSI page O_PAGE;
+        0x3_1B90 R15_R14_RSI async_page O_ASYNC_PAGE;
         0x249_0DA0 ROOM room;
         0x249_2130 ROOM_ASYNC async_room;
         0xF_9F00 R15_R14_R12 material_room O_MATERIAL;

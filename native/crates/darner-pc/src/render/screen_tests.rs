@@ -37,6 +37,18 @@ fn hidden([width, height]: [u32; 2]) -> Option<usize> {
 }
 
 #[test]
+fn opaque_fullscreen_overlay_panes_pause_frame_generation() {
+    let make = |at: [u32; 2], size: [u32; 2], alpha: u32| {
+        Arc::new(Pane { at, size, texels: vec![alpha << 24; (size[0] as usize) * (size[1] as usize)] })
+    };
+    assert!(!has_opaque_fullscreen_pane(&[], [1920, 1080]));
+    assert!(!has_opaque_fullscreen_pane(&[make([24, 24], [320, 120], 0xFF)], [1920, 1080]));
+    assert!(!has_opaque_fullscreen_pane(&[make([0, 0], [1920, 1080], 0x80)], [1920, 1080]));
+    assert!(has_opaque_fullscreen_pane(&[make([0, 0], [1920, 1080], 0xFF)], [1920, 1080]));
+    assert!(has_opaque_fullscreen_pane(&[make([24, 24], [300, 100], 0xE0), make([0, 0], [2560, 1080], 0xFF)], [2560, 1080]));
+}
+
+#[test]
 fn streamlines_pictures_wait_for_the_refresh_if_the_player_wants_no_tears() {
     // Tears are fine: nobody waits, but for the player's own row.
     assert_eq!((interval(true, true, 0, false), interval(true, true, 1, false), interval(true, true, 3, false)), (0, 1, 1));

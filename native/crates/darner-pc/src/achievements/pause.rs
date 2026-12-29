@@ -70,8 +70,16 @@ const CLONE: usize = 0x019D_49E0;
 const INIT: usize = 0x0195_C2C0;
 const ASSIGN_ID: usize = 0x0066_BD60;
 const INSERT: usize = 0x0199_8580;
+const REMOVE_CHILD: usize = 0x02A2_E260;
+const MARK_DIRTY: usize = 0x0066_9E30;
+const INVALIDATE_ARR: usize = 0x0066_A390;
+const LAYOUT_UPD: usize = 0x00CD_CEB0;
 const REFRESH: usize = 0x00B8_51E0;
 const SET_FOCUS: usize = 0x0230_B020;
+const REMOVE_CHILD_CODE: &str = "56 57 48 83 EC 28 48 89 CF 48 89 D6 8B 89 6C 01";
+const MARK_DIRTY_CODE: &str = "56 48 83 EC 20 81 89 4C 01 00 00 7F FF FF FF 48";
+const INVALIDATE_ARR_CODE: &str = "56 48 83 EC 20 48 89 CE 48 8B 49 70 BA 00 08 00";
+const LAYOUT_UPD_CODE: &str = "56 48 83 EC 20 48 89 CE 48 8B 49 70 BA 00 0A 00";
 const MUTATION: [(usize, &str); 6] = [
     (CLONE, "56 57 48 83 EC 28 49 8B 00 4C 89 C6 4C 89 4C 24"),
     (INIT, "56 48 83 EC 50 48 8D 54 24 30 48 8D 44 24 2F 4C"),
@@ -1011,7 +1019,7 @@ unsafe fn inspect_game_page(host: usize, page_id: u32) -> bool {
             GAME_CLONE_DISABLED.store(true, O);
             return false;
         }
-        match unsafe { add_entry_before(base, &scene, IMPORT_LABEL, exit_label, None) }
+        match unsafe { add_entry_at(base, &scene, IMPORT_LABEL, exit_label, None, InsertAt::BeforeTemplate) }
             .and_then(|()| unsafe { scan_game_page(base, host, page_id) }.map_err(String::from))
         {
             Ok((fresh, _)) => scene = fresh,
@@ -1054,26 +1062,40 @@ unsafe fn inspect_page(host: usize) {
         }
     };
     // Achievements, Menu AndCity, Leonida Map, and Homestead if loaded (Importar Save lives in Pause > Game).
+    // Clone the audited Settings row as template, append first so all cloned widgets initialize safely,
+    // then hide stock Store ("Loja") and arrange the sidebar into the custom order:
+    // Mapa -> Mapa de Leonida -> Jogo -> Estúdio de fotos -> Homestead -> Conquistas -> Configurações -> Menu AndCity -> Ajuda.
     let mut wanted: Vec<u32> = Vec::with_capacity(4);
-    if super::kept() {
-        wanted.push(ACH_LABEL);
-    }
-    wanted.extend_from_slice(&[MENU_LABEL, MAP_LABEL]);
+    wanted.extend_from_slice(&[MAP_LABEL, MENU_LABEL]);
     if crate::mods::homestead_loaded() {
         wanted.push(HOMESTEAD_LABEL);
+    }
+    if super::kept() {
+        wanted.push(ACH_LABEL);
     }
     for label in wanted {
         if scene.rows.iter().any(|r| r.label == label) || CLONE_DISABLED.load(O) {
             continue;
         }
         // SAFETY: as above.
-        let added = unsafe { add_entry_before(base, &scene, label, SETTINGS_LABEL, Some(SETTINGS_ID)) };
+        let added = unsafe { add_entry_at(base, &scene, label, SETTINGS_LABEL, Some(SETTINGS_ID), InsertAt::AfterLastRow) };
         match added.and_then(|()| unsafe { scan(base, host) }.map_err(String::from)) {
             Ok(fresh) => scene = fresh,
             Err(why) => {
                 tracing::warn!(why, "pause menu entries: not added");
                 CLONE_DISABLED.store(true, O);
                 break;
+            }
+        }
+    }
+    if !CLONE_DISABLED.load(O) && organize_helpers_ok(base) {
+        match unsafe { organize_landing_sidebar(base, host, &mut scene) } {
+            Ok((hid_store, reordered)) if hid_store || reordered => {
+                tracing::info!(hid_store, reordered, rows = scene.rows.len(), "pause menu entries: landing menu organized");
+            }
+            Ok(_) => {}
+            Err(why) => {
+                tracing::warn!(why, "pause menu entries: could not organize landing menu");
             }
         }
     }
@@ -1336,8 +1358,21 @@ fn separate(base: usize, stock: &Tree, copy: &Tree) -> Result<usize, String> {
     Ok(edits.len())
 }
 
-/// Adds one copy of the `stock_label` row, labelled `label`, immediately above `stock_label`.
-unsafe fn add_entry_before(base: usize, scene: &Scene, label: u32, stock_label: u32, stock_id: Option<u32>) -> Result<(), String> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum InsertAt {
+    BeforeTemplate,
+    AfterLastRow,
+}
+
+fn insertion_slot(stock_index: usize, rows: &[Row], place: InsertAt) -> usize {
+    match place {
+        InsertAt::BeforeTemplate => stock_index,
+        InsertAt::AfterLastRow => rows.iter().map(|r| r.index + 1).max().unwrap_or(stock_index),
+    }
+}
+
+/// Adds one copy of the `stock_label` row, labelled `label`, at `place`.
+unsafe fn add_entry_at(base: usize, scene: &Scene, label: u32, stock_label: u32, stock_id: Option<u32>, place: InsertAt) -> Result<(), String> {
     if !helpers_ok(base) {
         return Err("helper code changed".into());
     }
@@ -1431,7 +1466,7 @@ unsafe fn add_entry_before(base: usize, scene: &Scene, label: u32, stock_label: 
         if before != after || count as usize != after.len() || after.contains(&c) || scene.rows.iter().any(|r| !row_is_live(base, scene, r)) {
             return Err("sidebar changed before the insert".into());
         }
-        let slot = stock.index;
+        let slot = insertion_slot(stock.index, &scene.rows, place);
         assign(scene.panel as *mut c_void, clone, count);
         let id = word(c, 0x134).ok_or("copy id unreadable")?;
         if id == 0 || scene.rows.iter().any(|r| word(r.node, 0x134) == Some(id)) {
@@ -1762,4 +1797,368 @@ mod tests {
         assert!(STATE_MACHINE_CODE.starts_with(&prefix));
         assert!(STATE_MACHINE_DISPLACED.len() >= 5);
     }
+
+    #[test]
+    fn landing_insert_slot_preserves_all_stock_rows_in_place() {
+        let row = |index, label| Row { index, label, node: index + 1, text: 0, focus: Vec::new() };
+        let rows = vec![row(0, 0x10), row(2, SETTINGS_LABEL), row(3, 0x20)];
+        assert_eq!(insertion_slot(2, &rows, InsertAt::BeforeTemplate), 2);
+        assert_eq!(insertion_slot(2, &rows, InsertAt::AfterLastRow), 4);
+        assert_eq!(insertion_slot(0, &[], InsertAt::AfterLastRow), 0);
+    }
+
+    #[test]
+    fn classifies_landing_rows_and_builds_requested_order_without_store() {
+        let items = vec![
+            (0usize, 0x1001, 0xAA01, Some("Mapa")),
+            (1, 0x1002, 0xAA02, Some("Jogo")),
+            (2, 0x1003, 0xAA03, Some("Loja")),
+            (3, 0x1004, 0xAA04, Some("Ajuda")),
+            (4, 0x1005, 0xAA05, Some("Estúdio de fotos")),
+            (5, SETTINGS_LABEL, 0xAA06, Some("Configurações")),
+            (6, MENU_LABEL, 0xAA07, Some("Menu AndCity")),
+            (7, MAP_LABEL, 0xAA08, Some("Mapa de Leonida")),
+            (8, HOMESTEAD_LABEL, 0xAA09, Some("Homestead")),
+            (9, ACH_LABEL, 0xAA0A, Some("Conquistas")),
+        ];
+        assert_eq!(classify_landing_role(0x1003, &["Loja"]), LandingRole::Store);
+        assert_eq!(classify_landing_role(0x1005, &["Estúdio de fotos"]), LandingRole::PhotoStudio);
+        assert_eq!(classify_landing_role(0x1005, &["Photo Mode"]), LandingRole::PhotoStudio);
+        assert_eq!(classify_landing_role(0x1001, &["Map"]), LandingRole::Map);
+        assert_eq!(classify_landing_role(0x1002, &["Game"]), LandingRole::Game);
+        assert_eq!(classify_landing_role(0x1004, &["Help"]), LandingRole::Help);
+
+        let without_store: Vec<(usize, LandingRole)> = items
+            .iter()
+            .filter_map(|&(idx, key, node, lbl)| {
+                let role = classify_landing_role(key, &[lbl.unwrap_or("")]);
+                (role != LandingRole::Store).then_some((node, role))
+            })
+            .collect();
+        let ordered = ordered_landing_nodes(&without_store);
+        assert_eq!(
+            ordered,
+            vec![
+                0xAA01, // Mapa
+                0xAA08, // Mapa de Leonida
+                0xAA02, // Jogo
+                0xAA05, // Estúdio de fotos
+                0xAA09, // Homestead
+                0xAA0A, // Conquistas
+                0xAA06, // Configurações
+                0xAA07, // Menu AndCity
+                0xAA04, // Ajuda
+            ]
+        );
+
+        assert_eq!(classify_landing_role(0x1005, &["Estúdio\u{00a0}de\u{00a0}fotos"]), LandingRole::PhotoStudio);
+        assert_eq!(classify_landing_role(0x1001, &["~w~Mapa"]), LandingRole::Map);
+
+        // Non-button widgets (e.g., spacer/divider at indices 0 and 5) stay pinned at their slots.
+        let children_with_spacers = vec![0x9990, 0xAA01, 0xAA02, 0xAA04, 0xAA05, 0x9991, 0xAA06, 0xAA08, 0xAA07, 0xAA09, 0xAA0A];
+        let button_slots = vec![1, 2, 3, 4, 6, 7, 8, 9, 10];
+        let desired = apply_button_slots(&children_with_spacers, &button_slots, &ordered).expect("slot permutation");
+        assert_eq!(
+            desired,
+            vec![0x9990, 0xAA01, 0xAA08, 0xAA02, 0xAA05, 0x9991, 0xAA09, 0xAA0A, 0xAA06, 0xAA07, 0xAA04]
+        );
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LandingRole {
+    Map,
+    LeonidaMap,
+    Game,
+    PhotoStudio,
+    Homestead,
+    Achievements,
+    Settings,
+    AndCityMenu,
+    Help,
+    Store,
+    Other,
+}
+
+impl LandingRole {
+    fn rank(self) -> u8 {
+        match self {
+            LandingRole::Map => 0,
+            LandingRole::LeonidaMap => 1,
+            LandingRole::Game => 2,
+            LandingRole::PhotoStudio => 3,
+            LandingRole::Homestead => 4,
+            LandingRole::Achievements => 5,
+            LandingRole::Settings => 6,
+            LandingRole::AndCityMenu => 7,
+            LandingRole::Help => 8,
+            LandingRole::Other => 9,
+            LandingRole::Store => 10,
+        }
+    }
+}
+
+fn organize_helpers_ok(base: usize) -> bool {
+    code(base + REMOVE_CHILD, REMOVE_CHILD_CODE)
+        && code(base + MARK_DIRTY, MARK_DIRTY_CODE)
+        && code(base + INVALIDATE_ARR, INVALIDATE_ARR_CODE)
+        && code(base + LAYOUT_UPD, LAYOUT_UPD_CODE)
+}
+
+fn normalize_landing_text(raw: &str) -> String {
+    let mut cleaned = String::with_capacity(raw.len());
+    let mut in_tag = false;
+    for ch in raw.chars() {
+        if ch == '~' {
+            in_tag = !in_tag;
+            continue;
+        }
+        if !in_tag {
+            cleaned.push(if ch.is_whitespace() { ' ' } else { ch });
+        }
+    }
+    cleaned.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+}
+
+fn classify_landing_role(label_key: u32, resolved_texts: &[&str]) -> LandingRole {
+    if label_key == MAP_LABEL {
+        return LandingRole::LeonidaMap;
+    }
+    if label_key == HOMESTEAD_LABEL {
+        return LandingRole::Homestead;
+    }
+    if label_key == ACH_LABEL {
+        return LandingRole::Achievements;
+    }
+    if label_key == SETTINGS_LABEL {
+        return LandingRole::Settings;
+    }
+    if label_key == MENU_LABEL {
+        return LandingRole::AndCityMenu;
+    }
+    for raw in resolved_texts {
+        let t = normalize_landing_text(raw);
+        if t.is_empty() {
+            continue;
+        }
+        if matches!(
+            t.as_str(),
+            "loja" | "store" | "tienda" | "boutique" | "magasin" | "geschäft" | "negozio" | "sklep" | "магазин" | "mağaza" | "商店"
+        ) || t.contains("rockstar store")
+            || t.contains("loja rockstar")
+        {
+            return LandingRole::Store;
+        }
+        if matches!(
+            t.as_str(),
+            "mapa" | "map" | "carte" | "karte" | "mappa" | "карта" | "harita" | "地圖" | "地图"
+        ) {
+            return LandingRole::Map;
+        }
+        if matches!(
+            t.as_str(),
+            "jogo" | "game" | "juego" | "jeu" | "spiel" | "gioco" | "gra" | "игра" | "oyun" | "遊戲" | "游戏"
+        ) {
+            return LandingRole::Game;
+        }
+        if matches!(
+            t.as_str(),
+            "ajuda" | "help" | "ayuda" | "aide" | "hilfe" | "aiuto" | "pomoc" | "помощь" | "yardım" | "幫助" | "帮助"
+        ) {
+            return LandingRole::Help;
+        }
+        if contains_any_term(
+            &t,
+            &[
+                "estúdio de fotos",
+                "estudio de fotos",
+                "estúdio",
+                "estudio",
+                "photo studio",
+                "photo mode",
+                "modo foto",
+                "estudio fotográfico",
+                "estudio fotografico",
+                "estúdio fotográfico",
+                "studio photo",
+                "fotostudio",
+                "galerie",
+                "galeria",
+                "gallery",
+                "snapmatic",
+                "fotos",
+                "photos",
+                "tryb foto",
+                "фото",
+                "fotoğraf",
+                "相片",
+                "照片",
+                "摄影",
+                "攝影",
+            ],
+        ) {
+            return LandingRole::PhotoStudio;
+        }
+    }
+    LandingRole::Other
+}
+
+fn ordered_landing_nodes(entries: &[(usize, LandingRole)]) -> Vec<usize> {
+    let mut keyed: Vec<((u8, usize), usize)> = entries
+        .iter()
+        .enumerate()
+        .map(|(idx, &(node, role))| ((role.rank(), idx), node))
+        .collect();
+    keyed.sort_unstable_by_key(|&(key, _)| key);
+    keyed.into_iter().map(|(_, node)| node).collect()
+}
+
+fn apply_button_slots(current: &[usize], button_slots: &[usize], ordered_buttons: &[usize]) -> Result<Vec<usize>, String> {
+    if button_slots.len() != ordered_buttons.len() {
+        return Err("button slot mismatch".into());
+    }
+    let mut desired = current.to_vec();
+    for (&slot, &node) in button_slots.iter().zip(ordered_buttons.iter()) {
+        let Some(dst) = desired.get_mut(slot) else {
+            return Err("button slot out of range".into());
+        };
+        *dst = node;
+    }
+    if !desired.iter().all(|n| current.contains(n)) || !current.iter().all(|n| desired.contains(n)) {
+        return Err("reordered nodes are not a permutation".into());
+    }
+    Ok(desired)
+}
+
+fn read_cstr(ptr_addr: usize) -> Option<String> {
+    if ptr_addr < 0x10000 {
+        return None;
+    }
+    let mut buf = [0u8; 128];
+    let mut n = 0usize;
+    while n < buf.len() {
+        let [b] = read::<1>(ptr_addr + n)?;
+        if b == 0 {
+            break;
+        }
+        buf[n] = b;
+        n += 1;
+    }
+    (n > 0).then(|| String::from_utf8_lossy(&buf[..n]).into_owned())
+}
+
+unsafe fn row_landing_role(base: usize, row: &Row) -> LandingRole {
+    if let Some(role) = match row.label {
+        MAP_LABEL => Some(LandingRole::LeonidaMap),
+        HOMESTEAD_LABEL => Some(LandingRole::Homestead),
+        ACH_LABEL => Some(LandingRole::Achievements),
+        SETTINGS_LABEL => Some(LandingRole::Settings),
+        MENU_LABEL => Some(LandingRole::AndCityMenu),
+        _ => None,
+    } {
+        return role;
+    }
+    let mut texts: Vec<String> = Vec::new();
+    if let Some(sub) = unsafe { walk(base, row.node, 128, 8) } {
+        for (p, kind) in sub {
+            if kind == TEXT_WIDGET {
+                if let Some(inline_ptr) = ptr(p, 0x190).filter(|&a| a >= 0x10000)
+                    && let Some(s) = read_cstr(inline_ptr)
+                {
+                    texts.push(s);
+                }
+                if let Some(key) = word(p, 0x198)
+                    && key != 0
+                    && let Some(s) = unsafe { resolve_label_text(key) }
+                {
+                    texts.push(s);
+                }
+            }
+        }
+    } else if row.label != 0
+        && let Some(s) = unsafe { resolve_label_text(row.label) }
+    {
+        texts.push(s);
+    }
+    let refs: Vec<&str> = texts.iter().map(String::as_str).collect();
+    classify_landing_role(row.label, &refs)
+}
+
+unsafe fn organize_landing_sidebar(base: usize, host: usize, scene: &mut Scene) -> Result<(bool, bool), String> {
+    let mut hid_store = false;
+    let store_nodes: Vec<usize> = scene
+        .rows
+        .iter()
+        .filter(|r| unsafe { row_landing_role(base, r) } == LandingRole::Store && row_is_live(base, scene, r))
+        .map(|r| r.node)
+        .collect();
+
+    if !store_nodes.is_empty() && word(scene.panel, 0x17C) == Some(0) {
+        type RemoveChild = unsafe extern "system" fn(*mut c_void, *mut c_void);
+        let remove_child: RemoveChild = unsafe { std::mem::transmute(base + REMOVE_CHILD) };
+        for store_node in store_nodes {
+            let before = unsafe { kids(base, scene.panel) }.ok_or("sidebar unreadable before store hide")?;
+            if !before.contains(&store_node) {
+                continue;
+            }
+            unsafe { remove_child(scene.panel as *mut c_void, store_node as *mut c_void) };
+            let after = unsafe { kids(base, scene.panel) }.ok_or("sidebar unreadable after store hide")?;
+            if after.len() + 1 != before.len() || after.contains(&store_node) {
+                return Err("store row hide left unexpected children".into());
+            }
+            hid_store = true;
+        }
+        if hid_store {
+            *scene = unsafe { scan(base, host) }.map_err(String::from)?;
+        }
+    }
+
+    let button_slots: Vec<usize> = scene.rows.iter().map(|r| r.index).collect();
+    let entries: Vec<(usize, LandingRole)> = scene
+        .rows
+        .iter()
+        .map(|r| (r.node, unsafe { row_landing_role(base, r) }))
+        .collect();
+    let ordered_buttons = ordered_landing_nodes(&entries);
+    let current = unsafe { kids(base, scene.panel) }.ok_or("sidebar unreadable before reorder")?;
+    let desired = apply_button_slots(&current, &button_slots, &ordered_buttons)?;
+    if current == desired {
+        return Ok((hid_store, false));
+    }
+    let Some(array) = ptr(scene.panel, 0x170).filter(|&a| a != 0) else {
+        return Err("sidebar array pointer unreadable".into());
+    };
+    if word(scene.panel, 0x16C) != Some(current.len() as u32) {
+        return Err("sidebar count changed".into());
+    }
+    for (i, (&old_ptr, &new_ptr)) in current.iter().zip(desired.iter()).enumerate() {
+        if old_ptr != new_ptr && !replace_word(array + i * 8, old_ptr, new_ptr) {
+            // Roll back any already-swapped slots so `panel` stays valid if a write failed.
+            for (j, (&orig, &cur)) in current[..i].iter().zip(desired[..i].iter()).enumerate() {
+                if orig != cur {
+                    let _ = replace_word(array + j * 8, cur, orig);
+                }
+            }
+            return Err("sidebar slot write failed".into());
+        }
+    }
+    if unsafe { kids(base, scene.panel) }.as_ref() != Some(&desired) {
+        return Err("sidebar reorder verification failed".into());
+    }
+    type MarkDirty = unsafe extern "system" fn(*mut c_void);
+    type InvalidateArr = unsafe extern "system" fn(*mut c_void);
+    type LayoutUpd = unsafe extern "system" fn(*mut c_void);
+    let mark_dirty: MarkDirty = unsafe { std::mem::transmute(base + MARK_DIRTY) };
+    let invalidate_arr: InvalidateArr = unsafe { std::mem::transmute(base + INVALIDATE_ARR) };
+    let layout_upd: LayoutUpd = unsafe { std::mem::transmute(base + LAYOUT_UPD) };
+    unsafe {
+        if let Some(parent) = ptr(scene.panel, 0x70).filter(|&p| p != 0) {
+            mark_dirty(parent as *mut c_void);
+        }
+        mark_dirty(scene.panel as *mut c_void);
+        invalidate_arr(scene.panel as *mut c_void);
+        layout_upd(scene.panel as *mut c_void);
+    }
+    *scene = unsafe { scan(base, host) }.map_err(String::from)?;
+    Ok((hid_store, true))
 }

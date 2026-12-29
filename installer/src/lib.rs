@@ -16,6 +16,8 @@ pub const GAME_PATH_FILE: &str = "game-path.txt";
 pub const LAUNCHER_EXE_NAME: &str = "GTAVI.exe";
 /// Installed release version file stored beside `GTAVI.exe`.
 pub const VERSION_FILE: &str = "version.txt";
+/// Optional removal manifest packaged in Setup / Update archives to clean up obsolete files.
+pub const REMOVAL_MANIFEST_NAME: &str = ".andcity-remove.txt";
 /// Public releases-only GitHub repository (`owner/repo`).
 pub const RELEASES_REPO: &str = "andsouzam/gtavi-releases";
 /// Public GitHub Releases API endpoint checked automatically by the launcher.
@@ -503,6 +505,128 @@ impl Default for ExtractOptions {
     }
 }
 
+/// Normalizes a ZIP path separator check and reports whether an entry is the obsolete-file removal manifest.
+pub fn is_removal_manifest_entry(rel_lower: &str) -> bool {
+    rel_lower == REMOVAL_MANIFEST_NAME
+}
+
+fn is_protected_ancestor_dir(rel_lower: &str) -> bool {
+    matches!(
+        rel_lower,
+        "home"
+            | "home/data"
+            | "home/data/7952987a"
+            | "home/data/7952987a/saves"
+            | "home/data/7952987a/profiles"
+            | "home/data/7952987a/storage"
+            | "home/data/7952987a/online"
+            | "home/achievements"
+            | "home/logs"
+            | "mods"
+            | "mods/homestead"
+    )
+}
+
+fn parse_removal_target(raw_line: &str) -> Option<(String, bool)> {
+    let trimmed = raw_line.trim();
+    if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with(';') {
+        return None;
+    }
+    let normalized = trimmed.replace('\\', "/");
+    let stripped = normalized.strip_prefix("./").unwrap_or(&normalized);
+    if stripped.starts_with('/') || stripped.contains(':') || stripped.bytes().any(|b| b < 0x20) {
+        return None;
+    }
+    let is_dir = stripped.ends_with('/');
+    let rel = stripped.trim_end_matches('/');
+    if rel.is_empty() {
+        return None;
+    }
+    if rel.split('/').any(|seg| seg.is_empty() || seg == "." || seg == "..") {
+        return None;
+    }
+    let rel_lower = rel.to_ascii_lowercase();
+    if is_user_state_entry(&rel_lower)
+        || is_protected_ancestor_dir(&rel_lower)
+        || matches!(
+            rel_lower.as_str(),
+            ".andcity-remove.txt" | "gtavi.exe" | "gtavi.ico"
+        )
+    {
+        return None;
+    }
+    Some((rel.to_owned(), is_dir))
+}
+
+fn remove_file_with_retry(path: &Path) -> bool {
+    for attempt in 0..6u32 {
+        match fs::remove_file(path) {
+            Ok(()) => return true,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return false,
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied && attempt + 1 < 6 => {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Err(_) => return false,
+        }
+    }
+    false
+}
+
+fn prune_obsolete_dir(root: &Path, dir: &Path, rel_prefix: &str, removed: &mut usize) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for ent in entries.flatten() {
+        let child = ent.path();
+        let name = ent.file_name().to_string_lossy().into_owned();
+        let child_rel = if rel_prefix.is_empty() {
+            name
+        } else {
+            format!("{rel_prefix}/{name}")
+        };
+        let child_lower = child_rel.to_ascii_lowercase();
+        if is_user_state_entry(&child_lower) {
+            continue;
+        }
+        let Ok(meta) = fs::symlink_metadata(&child) else {
+            continue;
+        };
+        if meta.file_type().is_dir() {
+            prune_obsolete_dir(root, &child, &child_rel, removed);
+            let _ = fs::remove_dir(&child);
+        } else if remove_file_with_retry(&child) {
+            *removed += 1;
+        }
+    }
+    if dir != root {
+        let _ = fs::remove_dir(dir);
+    }
+}
+
+/// Deletes obsolete files (and optionally obsolete non-user directories ending in `/`) listed in
+/// `.andcity-remove.txt`, while guarding against path traversal and preserving all user state.
+pub fn apply_removal_manifest(install_dir: &Path, manifest_text: &str) -> usize {
+    let mut removed = 0usize;
+    for line in manifest_text.lines() {
+        let Some((rel, is_dir)) = parse_removal_target(line) else {
+            continue;
+        };
+        let target = install_dir.join(rel.replace('/', "\\"));
+        let Ok(meta) = fs::symlink_metadata(&target) else {
+            continue;
+        };
+        if is_dir {
+            if meta.file_type().is_dir() {
+                prune_obsolete_dir(install_dir, &target, &rel, &mut removed);
+                let _ = fs::remove_dir(&target);
+            }
+        } else if !meta.file_type().is_dir() && remove_file_with_retry(&target) {
+            removed += 1;
+        }
+    }
+    removed
+}
+
 /// Normalizes a ZIP path separator check and reports whether an entry belongs to optional extras.
 pub fn is_optional_save_or_extra(rel_slash: &str) -> bool {
     let lower = rel_slash.to_ascii_lowercase();
@@ -625,6 +749,9 @@ where
             continue;
         };
         let rel_slash = rel.to_string_lossy().replace('\\', "/");
+        if is_removal_manifest_entry(&rel_slash.to_ascii_lowercase()) {
+            continue;
+        }
         if (!opts.include_saves_and_extras && is_optional_save_or_extra(&rel_slash))
             || (!opts.include_homestead && is_homestead_file(&rel_slash))
         {
@@ -638,6 +765,7 @@ where
     let mut files_written: usize = 0;
     let mut files_processed: usize = 0;
     let mut buf = vec![0u8; 256 * 1024];
+    let mut removal_manifest: Option<String> = None;
 
     for i in 0..entry_count {
         let mut file = archive.by_index(i).map_err(io::Error::other)?;
@@ -645,6 +773,14 @@ where
             continue;
         };
         let rel_slash = rel.to_string_lossy().replace('\\', "/");
+        let rel_lower = rel_slash.to_ascii_lowercase();
+        if is_removal_manifest_entry(&rel_lower) && !file.is_dir() {
+            let mut text = String::new();
+            if file.read_to_string(&mut text).is_ok() {
+                removal_manifest = Some(text);
+            }
+            continue;
+        }
         if (!opts.include_saves_and_extras && is_optional_save_or_extra(&rel_slash))
             || (!opts.include_homestead && is_homestead_file(&rel_slash))
         {
@@ -659,7 +795,6 @@ where
             fs::create_dir_all(parent)?;
         }
         // Preserve all existing user configs, profiles, saves, and Homestead records on reinstall.
-        let rel_lower = rel_slash.to_ascii_lowercase();
         let preserve_existing = is_user_state_entry(&rel_lower) && out_path.is_file();
         if preserve_existing {
             done_bytes = done_bytes.saturating_add(file.size());
@@ -709,6 +844,10 @@ where
             bytes_total: total_uncompressed,
             current_file: rel_slash,
         });
+    }
+
+    if let Some(manifest) = &removal_manifest {
+        apply_removal_manifest(dest_dir, manifest);
     }
 
     on_progress(&ExtractProgress {
@@ -1997,6 +2136,68 @@ mod tests {
         let outcome = import_external_report(&report, &home, Some(&loc)).unwrap();
         assert!(outcome.files_copied >= 1);
         assert_eq!(outcome.achievements_merged, 1);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn removal_manifest_deletes_obsolete_files_and_guards_user_state() {
+        let root = scratch_dir("removal-manifest");
+        fs::create_dir_all(root.join("mods/dead_addon")).unwrap();
+        fs::create_dir_all(root.join("mods/Homestead")).unwrap();
+        fs::create_dir_all(root.join("home/data/7952987A/saves")).unwrap();
+        fs::write(root.join("mods/dead_script.asi"), b"OLD").unwrap();
+        fs::write(root.join("mods/dead_addon/plugin.dll"), b"OLD").unwrap();
+        fs::write(root.join("mods/Homestead/homestead-ledger.tsv"), b"USER_TSV").unwrap();
+        fs::write(root.join("home/data/7952987A/settings.ini"), b"USER_INI").unwrap();
+        fs::write(root.join("home/data/7952987A/saves/slot0"), b"SAVE").unwrap();
+        fs::write(root.join("GTAVI.exe"), b"KEEP_EXE").unwrap();
+
+        let manifest = "\
+# comentario
+mods/dead_script.asi
+mods/dead_addon/
+../outside.txt
+home/data/7952987a/settings.ini
+home/data/7952987a/
+mods/homestead/
+mods/Homestead/homestead-ledger.tsv
+GTAVI.exe
+";
+        let removed = apply_removal_manifest(&root, manifest);
+        assert_eq!(removed, 2);
+        assert!(!root.join("mods/dead_script.asi").exists());
+        assert!(!root.join("mods/dead_addon").exists());
+        assert!(root.join("home/data/7952987A/settings.ini").is_file());
+        assert!(root.join("home/data/7952987A/saves/slot0").is_file());
+        assert!(root.join("mods/Homestead/homestead-ledger.tsv").is_file());
+        assert!(root.join("GTAVI.exe").is_file());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn extract_zip_archive_runs_removal_manifest_on_reinstall_without_writing_manifest() {
+        let root = scratch_dir("extract-removal");
+        let out_dir = root.join("install");
+        fs::create_dir_all(out_dir.join("mods")).unwrap();
+        fs::write(out_dir.join("mods/old_mod.asi"), b"OLD_ASI").unwrap();
+
+        let mut zip_cursor = io::Cursor::new(Vec::new());
+        {
+            let mut zw = zip::ZipWriter::new(&mut zip_cursor);
+            let opts = zip::write::SimpleFileOptions::default();
+            zw.start_file("darner.exe", opts).unwrap();
+            zw.write_all(b"NEW_EXE").unwrap();
+            zw.start_file(REMOVAL_MANIFEST_NAME, opts).unwrap();
+            zw.write_all(b"mods/old_mod.asi\n").unwrap();
+            zw.finish().unwrap();
+        }
+
+        zip_cursor.set_position(0);
+        let stats = extract_zip_archive(zip_cursor, &out_dir, ExtractOptions::default(), |_, _, _| {}).unwrap();
+        assert_eq!(stats.files_written, 1);
+        assert!(out_dir.join("darner.exe").is_file());
+        assert!(!out_dir.join("mods/old_mod.asi").exists());
+        assert!(!out_dir.join(REMOVAL_MANIFEST_NAME).exists());
         let _ = fs::remove_dir_all(&root);
     }
 }

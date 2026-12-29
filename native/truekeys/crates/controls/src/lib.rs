@@ -33,7 +33,7 @@ mod meditation;
 mod meter_font;
 mod runfiles;
 #[cfg_attr(not(windows), allow(dead_code))]
-mod toast;
+pub mod toast;
 mod ui;
 mod peek;
 mod picker;
@@ -1212,10 +1212,13 @@ mod game {
     ];
 
     /// The door / safe keypad's buttons: hidden mappings on one D-pad direction each, made when a
-    /// keypad opens (binding ids as above). They go to W / S / A / D instead of the arrows: the
-    /// player can't walk while a keypad is open, and Space presses the digit. Its left (0x2014A)
-    /// would otherwise go with the other D-pad-left-only mappings to the radio menu's key (F15).
-    const KEYPAD_BY_BINDING: [(u32, u16); 4] = [(0x201F6, 0x57), (0x2010E, 0x53), (0x2014A, 0x41), (0x20269, 0x44)];
+    /// keypad opens (binding ids as above). They go to the walk keys (`Config::walk_keys`, as the
+    /// stick prompts do: W / S / A / D, or Z / S / Q / D where the player walks with those) instead
+    /// of the arrows: the player can't walk while a keypad is open, and Space presses the digit.
+    /// Its left (0x2014A) would otherwise go with the other D-pad-left-only mappings to the radio
+    /// menu's key (F15).
+    /// Each entry: binding id, walk direction (up, down, left, right), key when none is bound.
+    const KEYPAD_BY_BINDING: [(u32, usize, u16); 4] = [(0x201F6, 0, 0x57), (0x2010E, 1, 0x53), (0x2014A, 2, 0x41), (0x20269, 3, 0x44)];
 
     /// Slow jobs, a few times a second: bindings file, field of view, log.
     /// The slow work (settings reload, caught mappings, scans, reports), a few times a second.
@@ -1280,7 +1283,10 @@ mod game {
                         // action it belongs with (when that action has one), before the
                         // by-source rules below.
                         let by_binding = HIDDEN_BY_BINDING.iter().find(|&&(b, _)| b == binding).and_then(|&(_, a)| key_of(a));
-                        let keypad = KEYPAD_BY_BINDING.iter().find(|&&(b, _)| b == binding).map(|&(_, vk)| vk);
+                        let keypad = KEYPAD_BY_BINDING
+                            .iter()
+                            .find(|&&(b, ..)| b == binding)
+                            .map(|&(_, way, vk)| k.cfg.walk_keys()[way].unwrap_or(vk));
                         let (tag, key) = if by_binding.is_some() {
                             ("DPADMAP", by_binding)
                         } else if keypad.is_some() {
@@ -2076,7 +2082,8 @@ mod game {
             k.log.line("DEVICE host_pad = auto needs the pad hooks, the input update hook and the supported build's listener registry, which are not all there: the host's pad is ignored");
         }
         let switched = if auto && auto_ok {
-            k.device.step(now, keys_down, moved, pad_seen && focus.is_some() || host_presses)
+            let pad = crate::device::pad_counts(pad_seen, focus.is_some(), host::darner::pads_behind_windows());
+            k.device.step(now, keys_down, moved, pad || host_presses)
         } else {
             k.device.reset()
         };
@@ -2157,7 +2164,7 @@ mod game {
                 }
             }
         }
-        if now >= k.note_until && k.pressure_note.due(world, state != "menu", now) && k.cfg.pressure_note {
+        if now >= k.note_until && k.pressure_note.due(world, crate::toast::playing_with_keys(state, pad_mode), now) && k.cfg.pressure_note {
             if let Some(key) = k.cfg.pressure_key {
                 let text = crate::toast::text(&config::key_name(key));
                 // SAFETY: the supported image is mapped at `base`; this is the per-frame step.
@@ -3066,6 +3073,7 @@ mod game {
         }
         let pressure_key = pressure_live
             && k.cfg.pressure_key.is_some_and(|p| held.contains(&p) || (focus.is_some() && crate::confine::key_down(p)));
+        let pressure_key = k.pressure_toggle.fresh(pressure_key, pressure_live);
         let (pressure_dx, pressure_dy) = if pressure_live && (pressure_key || k.pressure_toggle.latched) {
             camera::NATIVE_ON.store(false, Ordering::Release);
             camera::take()

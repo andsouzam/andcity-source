@@ -87,7 +87,7 @@ pub(super) fn is_adaptive() -> bool {
 }
 
 /// How many extra frames the player currently asks for (`0` = off, [`ADAPTIVE`] = `auto`).
-pub(super) fn asked_count() -> u32 {
+pub(crate) fn asked_count() -> u32 {
     ASKED.load(Relaxed)
 }
 
@@ -119,19 +119,6 @@ fn answers() -> [Result<u32, String>; 3] {
             }
         }
     })
-}
-
-/// Maximum extra frames supported by DLSS on this card (at least 1).
-pub(super) fn max_offered_dlss() -> u32 {
-    if super::streamline::dlss_fg_unlocker_active() {
-        return MOST;
-    }
-    OFFERED[0]
-        .get()
-        .and_then(|res| res.as_ref().ok().copied())
-        .map(super::mfg::most)
-        .unwrap_or(1)
-        .max(1)
 }
 
 /// What its library says of this card.
@@ -263,8 +250,7 @@ pub(super) fn asked_of_streamline() -> u32 {
         return 0;
     }
     if raw == ADAPTIVE {
-        let most = if super::streamline::dlss_fg_unlocker_active() { MOST } else { super::streamline::most_offered() };
-        super::fgpace::each(most)
+        super::fgpace::each(super::streamline::most_offered())
     } else {
         forced(raw)
     }

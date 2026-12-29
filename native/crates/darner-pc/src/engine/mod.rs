@@ -26,6 +26,7 @@ pub mod full_reflections;
 mod hair;
 mod image;
 mod instance_list;
+mod job_share;
 pub(crate) mod jobs;
 pub mod map_cursor;
 mod node_lock;
@@ -162,6 +163,7 @@ pub unsafe fn install(base: usize) -> Result<(), String> {
         textures::install(base)?;
         small::install(base, hooks)?;
         jobs::install(base)?;
+        job_share::install(base);
         order::install(base, hooks)?;
         effects::install(base)?;
         first_person::install(base, hooks)?;

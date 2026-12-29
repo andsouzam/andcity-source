@@ -986,6 +986,33 @@ struct Programs {
 /// card for good; on RX 7000 cards it runs. Car windows may look darker without. (From VODKA, GPL-3.0-or-later: VGLALALA.)
 const GLASS: u64 = 0xcad3_ecfd_cdcf_2a7d;
 
+/// `DARNER_SKIP_SHADERS=<hex,hex,...>` (or `CLANCY_SKIP_SHADERS`): pipelines using any of these shader hashes (VS, MS, PS, or CS) are left out, for isolating driver hangs.
+fn parse_skip_shaders(text: &str) -> Box<[u64]> {
+    let mut hashes: Vec<u64> = text
+        .split([',', ';', ' ', '\t'])
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .filter_map(|s| u64::from_str_radix(s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")).unwrap_or(s), 16).ok())
+        .collect();
+    hashes.sort_unstable();
+    hashes.dedup();
+    hashes.into_boxed_slice()
+}
+
+fn skipped_by_user(hash: u64) -> bool {
+    static SKIPPED: std::sync::OnceLock<Box<[u64]>> = std::sync::OnceLock::new();
+    let list = SKIPPED.get_or_init(|| {
+        let combined = ["DARNER_SKIP_SHADERS", "CLANCY_SKIP_SHADERS"].into_iter().filter_map(|k| std::env::var(k).ok()).collect::<Vec<_>>().join(",");
+        let hashes = parse_skip_shaders(&combined);
+        if !hashes.is_empty() {
+            let names: Vec<String> = hashes.iter().map(|h| format!("{h:016x}")).collect();
+            tracing::info!("PC renderer: leaving out pipelines using shaders from DARNER_SKIP_SHADERS: {}", names.join(", "));
+        }
+        hashes
+    });
+    list.binary_search(&hash).is_ok()
+}
+
 /// Whether the renderer's card goes without the pixel program `hash`.
 fn left_out(hash: u64, card: Option<Radeon>) -> bool {
     hash == GLASS && matches!(card, Some(Radeon::Rdna2 | Radeon::Later))
@@ -1150,9 +1177,10 @@ impl Recipe {
         Ok((first, pixel, name, false))
     }
 
-    /// See [`left_out`].
+    /// See [`left_out`] and [`skipped_by_user`].
     fn is_left_out(&self) -> bool {
-        matches!(&self.programs.pixel, Pixel::Of(p) if left_out(p.hash, card::radeon()))
+        skipped_by_user(self.programs.first.hash)
+            || matches!(&self.programs.pixel, Pixel::Of(p) if skipped_by_user(p.hash) || left_out(p.hash, card::radeon()))
     }
 
     /// Whether it would be that other form now.
@@ -1475,6 +1503,13 @@ pub(crate) mod tests {
         let of = |card| left_out(GLASS, card);
         assert_eq!([Some(Radeon::Rdna2), Some(Radeon::Later), Some(Radeon::Rdna3), None].map(of), [true, true, false, false]);
         assert!(!left_out(GLASS + 1, Some(Radeon::Rdna2)));
+    }
+
+    #[test]
+    fn skip_shaders_parses_hex_lists() {
+        let got = parse_skip_shaders("aad44729dfb5ab59, 0x0260409b066ffdbe; not_hex, AAD44729DFB5AB59 ");
+        assert_eq!(&*got, &[0x0260_409b_066f_fdbe, 0xaad4_4729_dfb5_ab59]);
+        assert!(parse_skip_shaders("").is_empty());
     }
 
     #[test]

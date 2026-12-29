@@ -352,6 +352,7 @@ pub(crate) unsafe fn install(base: usize, game: &Path) {
     let Some(folder) = folder() else { return };
     crate::mouselook::watched_elsewhere(base);
     truekeys_controls::darner_camera::tell_of_camera(&CAMERA);
+    truekeys_controls::toast::set_language(darner_core::i18n::language());
     let folder = folder.as_os_str().encode_wide().chain([u16::from(b'\\')]).collect();
     // SAFETY: the caller's promise.
     let began = unsafe { truekeys_runtime::truekeys_start(base, folder, held_out, |line| tracing::info!("TrueKeys: {}", line.trim_end())) };

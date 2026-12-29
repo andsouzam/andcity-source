@@ -32,10 +32,9 @@ impl Mode {
         }
     }
 
-    /// Whether a picture that is narrower than 16:9 (16:10, 4:3) gets an interface of its own shape: only if somebody asks for it. The engine's own
-    /// is squeezed into it.
+    /// Whether a picture that is narrower than 16:9 (16:10, 4:3) gets an interface of its own shape.
     fn applies_to_narrow(self, width: u32, height: u32) -> bool {
-        self == Self::Enabled && width != 0 && u64::from(width) * 9 * 101 < u64::from(height) * 16 * 100
+        self != Self::Disabled && width != 0 && u64::from(width) * 9 * 101 < u64::from(height) * 16 * 100
     }
 }
 
@@ -176,17 +175,16 @@ mod tests {
     }
 
     #[test]
-    fn a_narrow_picture_has_an_interface_of_its_shape_if_it_is_asked_for() {
+    fn a_narrow_picture_has_an_interface_of_its_shape() {
         for (w, h, expected) in [(2560, 1600, (3840, 2400)), (1920, 1200, (3840, 2400)), (1920, 1440, (3840, 2880)), (1280, 1024, (3840, 3072))] {
-            assert_eq!(plane(w, h, Mode::Enabled), expected);
-            assert!([Mode::Auto, Mode::Disabled].iter().all(|&mode| plane(w, h, mode) == INTERFACE));
+            assert_eq!([Mode::Auto, Mode::Enabled, Mode::Disabled].map(|mode| plane(w, h, mode)), [expected, expected, INTERFACE]);
             assert!(bytes_for(w, h, expected) > bytes(w, h));
         }
         assert_eq!(Layout::from_menu(Some("enabled"), Some("80")).plane(2560, 1600), (4800, 3000));
         assert_eq!(Layout::from_menu(Some("enabled"), Some("120")).plane(2560, 1600), (3200, 2000));
         // A rounded 16:9 is none, and neither is a wide one, or nothing at all.
         for (w, h) in [(1360, 768), (3840, 2160), (0, 0), (0, 1600), (1, u32::MAX)] {
-            assert_eq!(plane(w, h, Mode::Enabled), INTERFACE, "{w}x{h}");
+            assert_eq!([Mode::Auto, Mode::Enabled].map(|mode| plane(w, h, mode)), [INTERFACE; 2], "{w}x{h}");
         }
         assert_eq!(plane(5120, 1440, Mode::Enabled), (7680, 2160));
     }
@@ -198,7 +196,7 @@ mod tests {
             assert_eq!(ui, (expected, 2160));
             assert_eq!(bytes_for(w, h, ui), Some(mib << 20));
         }
-        for (w, h) in [(3840, 2160), (1920, 1080), (1280, 1024)] {
+        for (w, h) in [(3840, 2160), (1920, 1080), (1366, 768)] {
             assert_eq!(plane(w, h, Mode::Auto), INTERFACE);
             assert_eq!(bytes_for(w, h, plane(w, h, Mode::Auto)), bytes(w, h));
         }

@@ -14,6 +14,8 @@ mod log_behind;
 pub mod logging;
 #[path = "../../../../crates/darner-core/src/masked.rs"]
 pub mod masked;
+#[path = "../../../../crates/darner-core/src/mfg_ui.rs"]
+pub mod mfg_ui;
 pub mod pad;
 pub mod patience;
 pub mod policy;

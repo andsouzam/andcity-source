@@ -293,6 +293,54 @@ impl Submission {
         self.flush(which, &mut lock(&self.cards[which].going));
     }
 
+    /// Drains all queues while holding their locks so no new work is submitted, then runs `f` with the GPU idle.
+    /// Returns `false` if any queue did not finish within `timeout` or the device is lost.
+    pub(crate) fn with_idle(&self, timeout: Duration, f: impl FnOnce()) -> bool {
+        let mut guards: [MutexGuard<'_, Going>; QUEUES] = std::array::from_fn(|i| lock(&self.cards[i].going));
+        let mut targets = [0u64; QUEUES];
+        for (i, g) in guards.iter_mut().enumerate() {
+            self.flush(i, g);
+            g.signalled += 1;
+            targets[i] = g.signalled;
+            // SAFETY: each queue signals its own fence.
+            if unsafe { self.cards[i].queue.Signal(&self.cards[i].done, targets[i]) }.is_err() {
+                return false;
+            }
+        }
+        let deadline = Instant::now() + timeout;
+        // SAFETY: manual-reset event closed before returning.
+        let Ok(event) = (unsafe { CreateEventW(None, false, false, None) }) else { return false };
+        let mut ok = true;
+        for (i, &want) in targets.iter().enumerate() {
+            // SAFETY: plain fence query and bounded wait on our event.
+            unsafe {
+                let done = self.cards[i].done.GetCompletedValue();
+                if done == u64::MAX {
+                    ok = false;
+                    break;
+                }
+                if done >= want {
+                    continue;
+                }
+                if self.cards[i].done.SetEventOnCompletion(want, event).is_err() {
+                    ok = false;
+                    break;
+                }
+                let left = deadline.saturating_duration_since(Instant::now()).as_millis().min(u32::MAX as u128) as u32;
+                if WaitForSingleObject(event, left).0 != 0 || self.cards[i].done.GetCompletedValue() < want {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        // SAFETY: event created above.
+        let _ = unsafe { CloseHandle(event) };
+        if ok {
+            f();
+        }
+        ok
+    }
+
     fn flush(&self, which: usize, g: &mut Going) {
         if g.group.is_empty() {
             return;
@@ -361,7 +409,7 @@ impl Submission {
             super::crash::told(&self.device);
         }
         // (Behind that: a batch that is through finds the words it wrote in memory before its own is.)
-        self.signals.look();
+        self.signals.look(&self.mapper);
         for (card, &done) in self.cards.iter().zip(&done) {
             loop {
                 let l = {
@@ -635,6 +683,9 @@ struct Late {
     fence: ID3D12Fence,
     /// The card writes it: the memory follows the fence. Else a queue waits for one that nobody was seen to write: the fence follows the memory.
     by_card: bool,
+    /// The memory has come to it: what was written before goes to the card first ([`Mapper::copies_sent`]), and then the fence gets what the memory
+    /// said before that. (By then it may say more, of what was written later.)
+    behind: Option<(u64, u64)>,
 }
 
 /// The words the engine's queues wait for each other with, by address.
@@ -701,7 +752,7 @@ impl Signals {
         let Some((fence, _)) = self.fence(address, Some(value)) else { return };
         // SAFETY: a fence that lives as long as `self`.
         let _ = unsafe { queue.Signal(&fence, value) };
-        self.is_late(Late { address, value, fence, by_card: true });
+        self.is_late(Late { address, value, fence, by_card: true, behind: None });
     }
 
     fn wait(&self, queue: &ID3D12CommandQueue, address: u64, value: u64) {
@@ -715,7 +766,7 @@ impl Signals {
         // (One that was set once and for all is waited for again and again.)
         if !followed && !there {
             self.strange.fetch_add(1, Relaxed);
-            self.is_late(Late { address, value, fence, by_card: false });
+            self.is_late(Late { address, value, fence, by_card: false, behind: None });
         }
     }
 
@@ -743,12 +794,12 @@ impl Signals {
     }
 
     /// Lets memory and fences say the same.
-    fn look(&self) {
+    fn look(&self, mapper: &Mapper) {
         if !self.any_late() {
             return;
         }
         let mut late = lock(&self.late);
-        late.retain(|l| {
+        late.retain_mut(|l| {
             // SAFETY: a plain query.
             if l.by_card && unsafe { l.fence.GetCompletedValue() } < l.value {
                 return true;
@@ -763,11 +814,22 @@ impl Signals {
                 labels::went("in memory", 0, l.address, l.value);
                 return false;
             }
-            if now >= l.value {
-                // SAFETY: nobody else signals it (see [`Self::fence`], which takes this lock).
-                let _ = unsafe { l.fence.Signal(now) };
+            // (Once it was seen to be there, the queue goes on, though the word may fall while the copies are on their way.)
+            if now < l.value && l.behind.is_none() {
+                return true;
             }
-            now < l.value
+            let (n, said) = *l.behind.get_or_insert_with(|| (mapper.copies_sent(), now));
+            if !mapper.is_there(n) {
+                return true;
+            }
+            // SAFETY: nobody else signals it (see [`Self::fence`], which takes this lock).
+            unsafe {
+                // (Another wait for the same word may have brought it further.)
+                if l.fence.GetCompletedValue() < said {
+                    let _ = l.fence.Signal(said);
+                }
+            }
+            false
         });
         self.any.store(!late.is_empty(), Release);
     }

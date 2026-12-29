@@ -22,6 +22,7 @@ mod reads;
 mod saves;
 pub(crate) mod screens;
 mod services;
+mod shortcuts;
 mod skip;
 mod store;
 mod streamed;

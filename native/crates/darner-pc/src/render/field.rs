@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
 
 use windows::Win32::Graphics::Direct3D12::*;
-use windows::core::w;
+use windows::core::{Interface, w};
 
 use super::card;
 use super::mapper::{Mapper, Row};
@@ -259,6 +259,15 @@ impl Field {
     pub(super) fn bytes(&self) -> (u64, u64) {
         let b = self.lock();
         (b.taken, b.backed * BLOCK)
+    }
+
+    /// Backed heaps of this field, to reclaim residency when Windows leaves them outside the card.
+    pub(super) fn pageables(&self) -> Vec<(ID3D12Pageable, u64)> {
+        self.lock()
+            .blocks
+            .iter()
+            .filter_map(|b| b.heap.as_ref().and_then(|h| h.cast::<ID3D12Pageable>().ok()).map(|p| (p, BLOCK)))
+            .collect()
     }
 
     /// The buffer itself, for copies.

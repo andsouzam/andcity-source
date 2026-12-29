@@ -4,6 +4,7 @@
 
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicU8, Ordering};
 
 /// The UI feed manager (a pointer; set while the game's UI is up).
 const FEED: usize = 0x078A_EF28;
@@ -73,10 +74,113 @@ impl Notice {
     }
 }
 
-/// The note's text, for the pressure key `key` (as the bindings file names it).
+/// Display language for [`text`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Lang {
+    En = 0,
+    PtBr = 1,
+    Es = 2,
+    Fr = 3,
+    De = 4,
+    It = 5,
+    Cs = 6,
+    Pl = 7,
+    Ru = 8,
+    Tr = 9,
+    ZhCn = 10,
+    ZhTw = 11,
+}
+
+impl Lang {
+    const fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::PtBr,
+            2 => Self::Es,
+            3 => Self::Fr,
+            4 => Self::De,
+            5 => Self::It,
+            6 => Self::Cs,
+            7 => Self::Pl,
+            8 => Self::Ru,
+            9 => Self::Tr,
+            10 => Self::ZhCn,
+            11 => Self::ZhTw,
+            _ => Self::En,
+        }
+    }
+
+    pub fn from_tag(tag: &str) -> Self {
+        let base = tag.trim().split(['.', '@']).next().unwrap_or_default().to_ascii_lowercase();
+        let norm = base.replace('_', "-");
+        if norm == "pt" || norm.starts_with("pt-") {
+            Self::PtBr
+        } else if norm == "zh" || norm.starts_with("zh-cn") || norm.starts_with("zh-hans") {
+            Self::ZhCn
+        } else if norm.starts_with("zh-tw") || norm.starts_with("zh-hant") || norm.starts_with("zh-hk") {
+            Self::ZhTw
+        } else if norm == "es" || norm.starts_with("es-") {
+            Self::Es
+        } else if norm == "fr" || norm.starts_with("fr-") {
+            Self::Fr
+        } else if norm == "de" || norm.starts_with("de-") {
+            Self::De
+        } else if norm == "it" || norm.starts_with("it-") {
+            Self::It
+        } else if norm == "cs" || norm.starts_with("cs-") {
+            Self::Cs
+        } else if norm == "pl" || norm.starts_with("pl-") {
+            Self::Pl
+        } else if norm == "ru" || norm.starts_with("ru-") {
+            Self::Ru
+        } else if norm == "tr" || norm.starts_with("tr-") {
+            Self::Tr
+        } else {
+            Self::En
+        }
+    }
+}
+
+static LANG: AtomicU8 = AtomicU8::new(Lang::En as u8);
+
+/// Sets the display language used for [`text`] from an IETF / Darner locale tag.
+pub fn set_language(tag: &str) {
+    LANG.store(Lang::from_tag(tag) as u8, Ordering::Relaxed);
+}
+
+/// Returns the active display language for [`text`].
+pub fn current_language() -> Lang {
+    Lang::from_u8(LANG.load(Ordering::Relaxed))
+}
+
+/// Returns true only during keyboard/mouse gameplay outside menus so controller players
+/// are not shown mouse+keyboard trigger-pressure tips.
+pub fn playing_with_keys(state: &str, pad_mode: bool) -> bool {
+    !pad_mode && state != "menu"
+}
+
+/// Localized text of the note for the pressure key `key` (as the bindings file names it).
+pub fn text_for(lang: Lang, key: &str) -> String {
+    let k = crate::meter::key_label(key);
+    match lang {
+        Lang::En => alloc::format!("Trigger pressure: tap {k}, then move the mouse up or down to set it."),
+        Lang::PtBr => alloc::format!("Pressão do gatilho: dê um toque em {k} e mova o mouse para cima ou para baixo para ajustar."),
+        Lang::Es => alloc::format!("Presión del gatillo: toca {k} y mueve el ratón arriba o abajo para ajustarla."),
+        Lang::Fr => alloc::format!("Pression de la gâchette : appuyez sur {k}, puis déplacez la souris vers le haut ou le bas pour la régler."),
+        Lang::De => alloc::format!("Trigger-Druck: Tippe {k} an und bewege die Maus hoch oder runter, um ihn einzustellen."),
+        Lang::It => alloc::format!("Pressione del grilletto: premi {k}, poi muovi il mouse in alto o in basso per regolarla."),
+        Lang::Cs => alloc::format!("Stisk spouště: klepni na {k} a posuň myš nahoru nebo dolů pro nastavení."),
+        Lang::Pl => alloc::format!("Nacisk spustu: naciśnij {k}, a następnie przesuń mysz w górę lub w dół, aby ustawić."),
+        Lang::Ru => alloc::format!("Сила нажатия курка: нажмите {k}, затем двигайте мышь вверх или вниз для настройки."),
+        Lang::Tr => alloc::format!("Tetik basıncı: {k} tuşuna dokunun, ardından ayarlamak için fareyi yukarı veya aşağı hareket ettirin."),
+        Lang::ZhCn => alloc::format!("扳机力度：轻按 {k}，然后上下移动鼠标进行调节。"),
+        Lang::ZhTw => alloc::format!("扳機力度：輕按 {k}，然後上下移動滑鼠來調整。"),
+    }
+}
+
+/// The note's text in the active language, for the pressure key `key` (as the bindings file names it).
 pub fn text(key: &str) -> String {
-    let key = crate::meter::key_label(key);
-    alloc::format!("Trigger pressure: tap {key}, then move the mouse up or down to set it.")
+    text_for(current_language(), key)
 }
 
 /// Shows `text` in the help text box. Ok(false): the game doesn't take messages right now.
@@ -143,7 +247,27 @@ mod tests {
 
     #[test]
     fn the_text_names_the_key() {
-        assert_eq!(text("LAlt"), "Trigger pressure: tap ALT, then move the mouse up or down to set it.");
-        assert!(text("Mouse4").contains("tap MOUSE4,"));
+        assert_eq!(text_for(Lang::En, "LAlt"), "Trigger pressure: tap ALT, then move the mouse up or down to set it.");
+        assert!(text_for(Lang::En, "Mouse4").contains("tap MOUSE4,"));
+        let pt = text_for(Lang::PtBr, "LAlt");
+        assert!(pt.contains("ALT") && pt.contains("gatilho") && pt.contains("mouse"), "{pt}");
+        assert_eq!(Lang::from_tag("pt_BR.UTF-8"), Lang::PtBr);
+        assert_eq!(Lang::from_tag("zh_Hant"), Lang::ZhTw);
+        assert_eq!(Lang::from_tag("unknown"), Lang::En);
+        assert_ne!(text_for(Lang::Es, "LAlt"), text_for(Lang::En, "LAlt"));
+        assert_ne!(text_for(Lang::Fr, "LAlt"), text_for(Lang::En, "LAlt"));
+    }
+
+    #[test]
+    fn suppressed_on_controller_and_shows_after_switching_to_keys() {
+        let mut n = Notice::default();
+        // Controller active in free roam keeps the MNK tip suppressed indefinitely.
+        for t in [0, 3_000, 10_000, 30_000] {
+            assert!(!n.due(true, playing_with_keys("foot", true), t));
+        }
+        // Switching to keyboard/mouse waits SETTLE_MS before showing.
+        assert!(!n.due(true, playing_with_keys("foot", false), 31_000));
+        assert!(!n.due(true, playing_with_keys("foot", false), 33_900));
+        assert!(n.due(true, playing_with_keys("foot", false), 34_000));
     }
 }

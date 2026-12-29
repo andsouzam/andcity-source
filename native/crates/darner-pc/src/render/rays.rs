@@ -473,6 +473,8 @@ pub(super) fn own_buffer(device: &ID3D12Device, bytes: u64) -> Result<ID3D12Reso
     let made = made.ok_or("no buffer for builds")?;
     // SAFETY: a name for whoever looks at a capture.
     let _ = unsafe { made.SetName(w!("the builds' bench")) };
+    // (Written every frame: not to be moved out of the card before the textures of the files.)
+    super::stale::count(&[&made], false);
     Ok(made)
 }
 
@@ -617,6 +619,11 @@ impl Rays {
             }
             self.sizes(&of, &of.geometries())
         }
+    }
+
+    /// Backed heaps holding ray tracing structures, for residency reclaim.
+    pub(crate) fn pageables(&self) -> Vec<(ID3D12Pageable, u64)> {
+        self.structures.pageables()
     }
 
     /// Memory for a structure: its address.

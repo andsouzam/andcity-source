@@ -622,7 +622,7 @@ pub fn apply_update_zip(zip_path: &Path, install_dir: &Path, new_version: &str) 
 }
 
 fn should_skip_update_entry(rel_lower: &str) -> bool {
-    crate::is_user_state_entry(rel_lower)
+    crate::is_user_state_entry(rel_lower) || crate::is_removal_manifest_entry(rel_lower)
 }
 
 /// Applies a downloaded update archive onto `install_dir`, invoking
@@ -657,6 +657,7 @@ pub fn apply_update_zip_with_progress(
     let mut written = 0usize;
     let mut done_bytes = 0u64;
     let mut buf = vec![0u8; 256 * 1024];
+    let mut removal_manifest: Option<String> = None;
     on_progress(0, total_files, 0, total_bytes, "Preparando extracao...");
 
     for i in 0..archive.len() {
@@ -667,6 +668,13 @@ pub fn apply_update_zip_with_progress(
         let rel_slash = rel.to_string_lossy().replace('\\', "/");
         let rel_lower = rel_slash.to_ascii_lowercase();
 
+        if crate::is_removal_manifest_entry(&rel_lower) && !entry.is_dir() {
+            let mut text = String::new();
+            if entry.read_to_string(&mut text).is_ok() {
+                removal_manifest = Some(text);
+            }
+            continue;
+        }
         if entry.is_dir() {
             let _ = fs::create_dir_all(install_dir.join(&rel));
             continue;
@@ -718,6 +726,10 @@ pub fn apply_update_zip_with_progress(
         }
         written += 1;
         on_progress(written, total_files, done_bytes, total_bytes, &rel_slash);
+    }
+
+    if let Some(manifest) = &removal_manifest {
+        crate::apply_removal_manifest(install_dir, manifest);
     }
 
     // Keep version.txt accurate even if an entry tried to skip it.
@@ -1218,6 +1230,44 @@ mod tests {
 
         cleanup_old_executables(&install);
         assert!(!install.join("GTAVI.exe.old").exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn apply_update_zip_removes_obsolete_files_from_manifest_while_protecting_user_state() {
+        let root = scratch_dir("remove-obsolete");
+        let install = root.join("install");
+        let home_cfg = install.join("home/data/7952987A");
+        fs::create_dir_all(home_cfg.join("saves")).unwrap();
+        fs::create_dir_all(install.join("mods/obsolete_dir")).unwrap();
+        fs::create_dir_all(install.join("native")).unwrap();
+        fs::write(install.join("mods/dead.asi"), b"DEAD").unwrap();
+        fs::write(install.join("mods/obsolete_dir/old.dll"), b"DEAD_DLL").unwrap();
+        fs::write(install.join("native/obsolete.dll"), b"DEAD_NAT").unwrap();
+        fs::write(home_cfg.join("settings.ini"), b"KEEP_SETTINGS").unwrap();
+
+        let zip_path = root.join("patch.zip");
+        {
+            let mut zw = zip::ZipWriter::new(File::create(&zip_path).unwrap());
+            let opts = SimpleFileOptions::default();
+            zw.start_file("GTAVI.exe", opts).unwrap();
+            zw.write_all(b"NEW_EXE").unwrap();
+            zw.start_file(crate::REMOVAL_MANIFEST_NAME, opts).unwrap();
+            zw.write_all(
+                b"# remove dead binaries\nmods/dead.asi\nmods/obsolete_dir/\nnative/obsolete.dll\nhome/data/7952987a/settings.ini\n../escape.txt\n",
+            )
+            .unwrap();
+            zw.finish().unwrap();
+        }
+
+        let written = apply_update_zip(&zip_path, &install, "v2026.12.29.01").unwrap();
+        assert_eq!(written, 1);
+        assert!(!install.join(crate::REMOVAL_MANIFEST_NAME).exists());
+        assert!(!install.join("mods/dead.asi").exists());
+        assert!(!install.join("mods/obsolete_dir").exists());
+        assert!(!install.join("native/obsolete.dll").exists());
+        assert_eq!(fs::read(home_cfg.join("settings.ini")).unwrap(), b"KEEP_SETTINGS");
+        assert_eq!(fs::read(install.join("GTAVI.exe")).unwrap(), b"NEW_EXE");
         let _ = fs::remove_dir_all(&root);
     }
 

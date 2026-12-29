@@ -43,12 +43,16 @@ fn load_library(path: &Path) -> Result<(), u32> {
     use std::os::windows::ffi::OsStrExt;
     #[link(name = "kernel32")]
     unsafe extern "system" {
-        fn LoadLibraryW(name: *const u16) -> *mut std::ffi::c_void;
+        fn LoadLibraryExW(name: *const u16, file: *mut std::ffi::c_void, flags: u32) -> *mut std::ffi::c_void;
         fn GetLastError() -> u32;
     }
-    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    const LOAD_WITH_ALTERED_SEARCH_PATH: u32 = 0x0000_0008;
+    let abs = std::path::absolute(path).ok();
+    let target = abs.as_deref().unwrap_or(path);
+    let flags = if target.is_absolute() { LOAD_WITH_ALTERED_SEARCH_PATH } else { 0 };
+    let wide: Vec<u16> = target.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
     // SAFETY: a NUL-terminated UTF-16 path; the module stays loaded for the process.
-    let handle = unsafe { LoadLibraryW(wide.as_ptr()) };
+    let handle = unsafe { LoadLibraryExW(wide.as_ptr(), std::ptr::null_mut(), flags) };
     if handle.is_null() {
         // SAFETY: plain query of this thread's last error.
         Err(unsafe { GetLastError() })
@@ -306,10 +310,32 @@ pub(crate) fn trigger_homestead_from_pause() {
 
 /// Loads it. It has to be there before Streamline, and without Streamline it lets no frame generation through.
 pub(crate) fn load_unlocker(dll: &Path) {
+    let distinct = darner_core::mfg_ui::needs_rtx30_distinct(
+        crate::render::generate::asked_count(),
+        crate::render::mfg::forced(),
+        true,
+        std::env::var("DARNER_MFG_RTX30_DISTINCT").ok().as_deref(),
+    );
+    let env_dir = std::env::var_os("RTX_MFG_CONFIG_PATH").filter(|v| !v.is_empty()).map(PathBuf::from);
+    if let Some(dir) = dll.parent().filter(|p| !p.as_os_str().is_empty()) {
+        let config_dir = env_dir.unwrap_or_else(|| {
+            // SAFETY: runs once during card startup before MFG Unlocker initializes.
+            unsafe { std::env::set_var("RTX_MFG_CONFIG_PATH", dir) };
+            dir.to_owned()
+        });
+        if let Err(err) = darner_core::mfg_ui::settle_metering(&config_dir, distinct) {
+            tracing::warn!(dir = %config_dir.display(), error = %err, "mods: could not settle RTX40MFG-UI.ini");
+        }
+        if config_dir != dir
+            && let Err(err) = darner_core::mfg_ui::settle_metering(dir, distinct)
+        {
+            tracing::warn!(dir = %dir.display(), error = %err, "mods: could not settle RTX40MFG-UI.ini");
+        }
+    }
     match load_library(dll) {
         Ok(()) => {
             UNLOCKER.store(true, Relaxed);
-            tracing::info!(path = %dll.display(), "mods: the MFG Unlocker is loaded");
+            tracing::info!(path = %dll.display(), distinct, "mods: the MFG Unlocker is loaded");
             tracing::warn!("mods: on an RTX 20 or 30 DLSS's upscaler often fails beside it (0xBAD00004); frame generation by Streamline does not need that one");
         }
         Err(code) => tracing::warn!(path = %dll.display(), error = code, "mods: the MFG Unlocker did not load"),
@@ -385,6 +411,10 @@ pub fn load_mods() {
     let program = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.to_owned()));
     let darners = program.as_deref().and_then(darners).map(Path::to_owned);
     let _name = host_name::apply(darners.as_deref());
+    match crate::system::program::can_be_read() {
+        0 => {}
+        pages => tracing::info!("mods: {pages} KiB of the program that nobody may read can be read now: loaders look through all of it"),
+    }
     if let Some(program) = &program {
         load_proxies(program);
         let misplaced = misplaced(program, Path::is_file);
@@ -424,6 +454,7 @@ pub fn load_mods() {
                 if let Some(dir) = dll.parent() {
                     let _ = HOMESTEAD_SETTINGS.set(dir.join("Homestead").join("homestead-settings.tsv"));
                 }
+                suppress_homestead_startup_toast(&dll);
             }
             tracing::info!(mod_name = %name, path = %dll.display(), "mod loaded");
         }
@@ -438,6 +469,154 @@ pub fn load_mods() {
     });
     file_reads::look();
 }
+
+const HOMESTEAD_TOAST_CALLSITE_RVA: usize = 0x19_28C8;
+const HOMESTEAD_TOAST_CALLEE_RVA: usize = 0x50_54D0;
+const HOMESTEAD_TOAST_BEFORE: [u8; 6] = [0xE8, 0xB9, 0x2D, 0x35, 0x00, 0x90];
+const HOMESTEAD_TOAST_CALL: [u8; 5] = [0xE8, 0x03, 0x2C, 0x37, 0x00];
+const HOMESTEAD_TOAST_AFTER: [u8; 3] = [0x90, 0x31, 0xF6];
+const HOMESTEAD_TOAST_CALLEE_PROLOGUE: [u8; 27] = [
+    0x55, 0x48, 0x83, 0xEC, 0x50, 0x48, 0x8D, 0x6C, 0x24, 0x50, 0x48, 0xC7, 0x45, 0xF8,
+    0xFE, 0xFF, 0xFF, 0xFF, 0x48, 0x8D, 0x4D, 0xD0, 0xE8, 0xE5, 0xE0, 0xFC, 0xFF,
+];
+const HOMESTEAD_TOAST_NOP: [u8; 5] = [0x90; 5];
+
+/// Verifies `homestead.dll` 0.5.3's zero-arg startup HUD toast callsite (`0x1928c8 -> 0x5054d0`)
+/// and returns `Ok(true)` if it should be NOPed, `Ok(false)` if already NOPed, or `Err` on mismatch.
+fn match_homestead_startup_toast(before: &[u8], call: &[u8], after: &[u8], callee: &[u8]) -> Result<bool, &'static str> {
+    if callee.len() < HOMESTEAD_TOAST_CALLEE_PROLOGUE.len() || !callee.starts_with(&HOMESTEAD_TOAST_CALLEE_PROLOGUE) {
+        return Err("callee prologue mismatch");
+    }
+    if before != HOMESTEAD_TOAST_BEFORE || after != HOMESTEAD_TOAST_AFTER {
+        return Err("callsite surrounding bytes mismatch");
+    }
+    if call == HOMESTEAD_TOAST_NOP {
+        return Ok(false);
+    }
+    if call == HOMESTEAD_TOAST_CALL {
+        let rel = i32::from_le_bytes([call[1], call[2], call[3], call[4]]);
+        let target = HOMESTEAD_TOAST_CALLSITE_RVA.checked_add(5).and_then(|next| next.checked_add_signed(rel as isize));
+        if target == Some(HOMESTEAD_TOAST_CALLEE_RVA) {
+            return Ok(true);
+        }
+    }
+    Err("callsite instruction mismatch")
+}
+
+#[cfg(windows)]
+fn suppress_homestead_startup_toast(dll: &Path) {
+    use std::ffi::c_void;
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::HMODULE;
+    use windows_sys::Win32::System::Diagnostics::Debug::FlushInstructionCache;
+    use windows_sys::Win32::System::LibraryLoader::{GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, GetModuleHandleExW};
+    use windows_sys::Win32::System::Memory::{
+        MEM_COMMIT, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE_READWRITE, PAGE_GUARD, PAGE_NOACCESS, VirtualProtect, VirtualQuery,
+    };
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+
+    let find_module = |name: &std::ffi::OsStr| -> HMODULE {
+        let wide: Vec<u16> = name.encode_wide().chain(std::iter::once(0)).collect();
+        let mut module: HMODULE = std::ptr::null_mut();
+        // SAFETY: NUL-terminated UTF-16 name and writable HMODULE out-pointer; unchanged refcount keeps DLL alive.
+        if unsafe { GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, wide.as_ptr(), &mut module) } != 0 {
+            module
+        } else {
+            std::ptr::null_mut()
+        }
+    };
+    let mut module = find_module(dll.as_os_str());
+    if module.is_null()
+        && let Some(file_name) = dll.file_name()
+    {
+        module = find_module(file_name);
+    }
+    if module.is_null() {
+        return;
+    }
+
+    let readable = |ptr: *const u8, len: usize| -> bool {
+        let mut mbi = MEMORY_BASIC_INFORMATION::default();
+        // SAFETY: probing committed virtual memory bounds before reading.
+        if unsafe { VirtualQuery(ptr.cast::<c_void>(), &mut mbi, size_of::<MEMORY_BASIC_INFORMATION>()) } == 0 || mbi.State != MEM_COMMIT {
+            return false;
+        }
+        if (mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS)) != 0 {
+            return false;
+        }
+        let end = (mbi.BaseAddress as usize).saturating_add(mbi.RegionSize);
+        (ptr as usize).saturating_add(len) <= end
+    };
+
+    let base = module as *const u8;
+    if !readable(base, 0x200) {
+        return;
+    }
+    // SAFETY: `readable` verified the DOS header bounds in memory.
+    let dos_sig = unsafe { base.cast::<u16>().read_unaligned() };
+    if dos_sig != 0x5A4D {
+        return;
+    }
+    // SAFETY: `e_lfanew` lies at offset `0x3C` in DOS header.
+    let e_lfanew = unsafe { base.add(0x3C).cast::<u32>().read_unaligned() } as usize;
+    if e_lfanew > 0x4000 || !readable(base.wrapping_add(e_lfanew), 0x58) {
+        return;
+    }
+    // SAFETY: verified NT header bounds above.
+    let nt = unsafe { base.add(e_lfanew) };
+    let nt_sig = unsafe { nt.cast::<u32>().read_unaligned() };
+    let opt_magic = unsafe { nt.add(24).cast::<u16>().read_unaligned() };
+    if nt_sig != 0x0000_4550 || opt_magic != 0x020B {
+        return;
+    }
+    let size_of_image = unsafe { nt.add(24 + 56).cast::<u32>().read_unaligned() } as usize;
+    let needed = (HOMESTEAD_TOAST_CALLEE_RVA + HOMESTEAD_TOAST_CALLEE_PROLOGUE.len()).max(HOMESTEAD_TOAST_CALLSITE_RVA + 8);
+    if size_of_image < needed {
+        return;
+    }
+
+    // SAFETY: verified RVAs lie inside mapped image `[base .. base + size_of_image)`.
+    let call_ptr = unsafe { base.add(HOMESTEAD_TOAST_CALLSITE_RVA) };
+    let before_ptr = unsafe { call_ptr.sub(HOMESTEAD_TOAST_BEFORE.len()) };
+    let callee_ptr = unsafe { base.add(HOMESTEAD_TOAST_CALLEE_RVA) };
+    if !readable(before_ptr, HOMESTEAD_TOAST_BEFORE.len() + HOMESTEAD_TOAST_CALL.len() + HOMESTEAD_TOAST_AFTER.len())
+        || !readable(callee_ptr, HOMESTEAD_TOAST_CALLEE_PROLOGUE.len())
+    {
+        return;
+    }
+    // SAFETY: both slices verified committed and readable above.
+    let (before, call, after, callee) = unsafe {
+        (
+            std::slice::from_raw_parts(before_ptr, HOMESTEAD_TOAST_BEFORE.len()),
+            std::slice::from_raw_parts(call_ptr, HOMESTEAD_TOAST_CALL.len()),
+            std::slice::from_raw_parts(call_ptr.add(HOMESTEAD_TOAST_CALL.len()), HOMESTEAD_TOAST_AFTER.len()),
+            std::slice::from_raw_parts(callee_ptr, HOMESTEAD_TOAST_CALLEE_PROLOGUE.len()),
+        )
+    };
+    match match_homestead_startup_toast(before, call, after, callee) {
+        Ok(true) => {
+            let mut old = 0u32;
+            // SAFETY: callsite lies within a committed executable page inside `homestead.dll`.
+            if unsafe { VirtualProtect(call_ptr.cast::<c_void>(), HOMESTEAD_TOAST_NOP.len(), PAGE_EXECUTE_READWRITE, &mut old) } == 0 {
+                tracing::warn!("mods: VirtualProtect failed while suppressing Homestead startup toast");
+                return;
+            }
+            // SAFETY: page protection temporarily raised to RWX for 5 bytes.
+            unsafe {
+                std::ptr::copy_nonoverlapping(HOMESTEAD_TOAST_NOP.as_ptr(), call_ptr.cast_mut(), HOMESTEAD_TOAST_NOP.len());
+                FlushInstructionCache(GetCurrentProcess(), call_ptr.cast::<c_void>(), HOMESTEAD_TOAST_NOP.len());
+                let mut ignored = 0u32;
+                VirtualProtect(call_ptr.cast::<c_void>(), HOMESTEAD_TOAST_NOP.len(), old, &mut ignored);
+            }
+            tracing::info!("mods: suppressed Homestead startup hotkey toast");
+        }
+        Ok(false) => {}
+        Err(why) => tracing::debug!(reason = why, "mods: Homestead startup toast signature not matched; left untouched"),
+    }
+}
+
+#[cfg(not(windows))]
+fn suppress_homestead_startup_toast(_dll: &Path) {}
 
 #[cfg(test)]
 mod tests {
@@ -546,5 +725,43 @@ mod tests {
         assert!(!super::homestead_loaded());
         super::trigger_homestead_from_pause();
         super::trigger_homestead();
+    }
+
+    #[test]
+    fn matches_and_patches_homestead_startup_toast_safely() {
+        assert_eq!(
+            super::match_homestead_startup_toast(
+                &super::HOMESTEAD_TOAST_BEFORE,
+                &super::HOMESTEAD_TOAST_CALL,
+                &super::HOMESTEAD_TOAST_AFTER,
+                &super::HOMESTEAD_TOAST_CALLEE_PROLOGUE,
+            ),
+            Ok(true)
+        );
+        assert_eq!(
+            super::match_homestead_startup_toast(
+                &super::HOMESTEAD_TOAST_BEFORE,
+                &super::HOMESTEAD_TOAST_NOP,
+                &super::HOMESTEAD_TOAST_AFTER,
+                &super::HOMESTEAD_TOAST_CALLEE_PROLOGUE,
+            ),
+            Ok(false)
+        );
+        let mut wrong_callee = super::HOMESTEAD_TOAST_CALLEE_PROLOGUE;
+        wrong_callee[0] = 0xCC;
+        assert!(super::match_homestead_startup_toast(
+            &super::HOMESTEAD_TOAST_BEFORE,
+            &super::HOMESTEAD_TOAST_CALL,
+            &super::HOMESTEAD_TOAST_AFTER,
+            &wrong_callee,
+        ).is_err());
+        let mut wrong_call = super::HOMESTEAD_TOAST_CALL;
+        wrong_call[1] ^= 0xFF;
+        assert!(super::match_homestead_startup_toast(
+            &super::HOMESTEAD_TOAST_BEFORE,
+            &wrong_call,
+            &super::HOMESTEAD_TOAST_AFTER,
+            &super::HOMESTEAD_TOAST_CALLEE_PROLOGUE,
+        ).is_err());
     }
 }

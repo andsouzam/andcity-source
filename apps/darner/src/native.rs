@@ -42,6 +42,8 @@ const PROGRAM: &str = "darner.exe";
 /// What the program's log says once all of ours is in place, and how long a start may take to get there.
 const BEGINS: &str = "everything is in place; the game begins";
 const START: Duration = Duration::from_secs(90);
+/// Counts consecutive foreground pipeline compiles that did not return cleanly (e.g. BSOD or power cut).
+const COMPILING: &str = "compiling.txt";
 /// Where the program's log is, in its folder, if it could not be made where we want it (`native/crates/darner-core/src/logging.rs`).
 const LOG_BESIDE: &str = "logs/native.log";
 /// How long converting what mods brought may take. (It is seconds.)
@@ -79,9 +81,14 @@ pub(crate) fn start(game: &Path, console: Option<crate::Console>, log: Option<&P
     if std::env::var("DARNER_ENGINE").ok().or_else(|| kept("engine")).is_some_and(|engine| engine.trim().eq_ignore_ascii_case("classic")) {
         println!("native         the settings ask for Classic, which this version no longer has");
     }
-    let threads = threads(std::env::var("DARNER_PRELOAD_JOBS").ok().or_else(|| workers(settings.as_deref())).as_deref());
+    let asked_jobs = std::env::var("DARNER_PRELOAD_JOBS")
+        .ok()
+        .or_else(|| std::env::var("CLANCY_PRELOAD_JOBS").ok())
+        .or_else(|| workers(settings.as_deref()));
+    let explicit_threads = asked_jobs.as_deref().is_some_and(|v| v.trim().parse::<usize>().is_ok_and(|n| n > 0));
+    let threads = threads(asked_jobs.as_deref());
     let cvv = cvv(std::env::var("DARNER_CVV").ok().as_deref(), settings.as_deref().and_then(|s| darner_hle::settings::layer_value(s, "nvapi_cvv")).as_deref());
-    match native(game, console, &beside, &folder, log, threads, cvv) {
+    match native(game, console, &beside, &folder, log, threads, explicit_threads, cvv) {
         // (Two games would write over each other's saves.)
         Err(why) if runs(&folder.join(PROGRAM)) => {
             println!("native         the game is running already ({why:#})");
@@ -112,6 +119,21 @@ fn cvv(asked: Option<&str>, kept: Option<&str>) -> bool {
     is_on(asked, kept)
 }
 
+/// If foreground pipeline compilation was interrupted from outside twice in a row (for instance a
+/// blue screen under all-core load), caps automatic preload threads to half the logical processors
+/// (between 2 and 8) unless the player already chose a thread count.
+fn compile_threads_with_guard(dir: &Path, threads: usize, explicit: bool, cpus: usize) -> usize {
+    let marker = dir.join(COMPILING);
+    let prev: u32 = std::fs::read_to_string(&marker).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0);
+    let _ = std::fs::write(&marker, format!("{}\n", prev.saturating_add(1)));
+    if prev >= 2 && !explicit {
+        let safe = (cpus / 2).clamp(2, 8);
+        println!("native         previous shader compiles were interrupted twice: capping preload threads to {safe} of {cpus} logical CPUs");
+        return safe;
+    }
+    threads
+}
+
 /// A switch as the native program reads it: the environment, then what is kept; off if neither says anything.
 pub(crate) fn is_on(asked: Option<&str>, kept: Option<&str>) -> bool {
     let chosen = |text: Option<&str>| match text?.trim().to_ascii_lowercase().as_str() {
@@ -122,7 +144,7 @@ pub(crate) fn is_on(asked: Option<&str>, kept: Option<&str>) -> bool {
     chosen(asked).or_else(|| chosen(kept)).unwrap_or(false)
 }
 
-fn native(game: &Path, console: Option<crate::Console>, beside: &Path, folder: &Path, log: Option<&Path>, threads: usize, cvv: bool) -> Result<()> {
+fn native(game: &Path, console: Option<crate::Console>, beside: &Path, folder: &Path, log: Option<&Path>, threads: usize, explicit_threads: bool, cvv: bool) -> Result<()> {
     let program = folder.join(PROGRAM);
     let build = blake3::hash(&std::fs::read(game).with_context(|| format!("reading {}", game.display()))?).to_hex();
     if build.as_str() != BUILD {
@@ -203,11 +225,18 @@ fn native(game: &Path, console: Option<crate::Console>, beside: &Path, folder: &
         }
     }
     // (A game that runs already has read its settings, and may write them.)
+    let current_settings = crate::title::settings_file(game);
     if !runs(&program)
-        && let Some(settings) = crate::title::settings_file(game)
+        && let Some(settings) = &current_settings
     {
-        crate::title::fit_to_monitor(&settings, console);
+        crate::title::fit_to_monitor(settings, console);
     }
+    let mfg_config_dir = settle_unlocker_metering(
+        beside,
+        current_settings.as_deref(),
+        |var| std::env::var(var).ok(),
+        config.data_dir.parent(),
+    );
     let around = |run: &mut Command| -> Result<()> {
         run.current_dir(folder)
             .env("DARNER_GAME_DIR", game.parent().context("the game's folder")?)
@@ -219,6 +248,11 @@ fn native(game: &Path, console: Option<crate::Console>, beside: &Path, folder: &
         let models = beside.join("dlss");
         if std::env::var_os("DARNER_DLSS_PATH").is_none() && models.is_dir() {
             run.env("DARNER_DLSS_PATH", models);
+        }
+        if std::env::var_os("RTX_MFG_CONFIG_PATH").is_none_or(|v| v.is_empty())
+            && let Some(dir) = &mfg_config_dir
+        {
+            run.env("RTX_MFG_CONFIG_PATH", dir);
         }
         if let Some(console) = console {
             run.env("DARNER_CONSOLE", console.name());
@@ -243,9 +277,14 @@ fn native(game: &Path, console: Option<crate::Console>, beside: &Path, folder: &
             println!("native         pipelines are not made before play: {why}");
             skipped = why;
         } else {
-            let mut other = job.command("native-prepare")?;
+            let cpus = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(8);
+            let guarded_threads = compile_threads_with_guard(folder, job.threads, explicit_threads, cpus);
+            let fg_job = prepare::Job { threads: guarded_threads, ..job.clone() };
+            let mut other = fg_job.command("native-prepare")?;
             around(&mut other)?;
-            match preload_ui::show_with_steps(other, &PREPARING, prep_offset, prep_total) {
+            let outcome = preload_ui::show_with_steps(other, &PREPARING, prep_offset, prep_total);
+            let _ = std::fs::remove_file(folder.join(COMPILING));
+            match outcome {
                 Outcome::Finished(Ok(ended)) if ended.success() => later = first.then_some(true),
                 Outcome::Finished(ended) => {
                     let why = preload_ui::why().unwrap_or_else(|| ended.map_or_else(|e| e.to_string(), |ended| ended.to_string()));
@@ -422,6 +461,69 @@ fn make(game: &Path, folder: &Path, build: &str, job: &prepare::Job, total_steps
         }
         Outcome::PlayNow | Outcome::Quit => false,
     })
+}
+
+fn find_unlocker_dir(beside: &Path, named_dll: Option<&str>, darner_home: Option<&Path>) -> Option<PathBuf> {
+    if let Some(explicit) = named_dll.map(str::trim).filter(|s| !s.is_empty()) {
+        let path = Path::new(explicit);
+        if path.is_file() {
+            return path.parent().filter(|p| !p.as_os_str().is_empty()).map(Path::to_owned);
+        }
+    }
+    let mut dirs = Vec::new();
+    for root in [darner_home, Some(beside), beside.parent()].into_iter().flatten() {
+        dirs.push(root.join("mfg"));
+        dirs.push(root.join("mfg-unlocker"));
+    }
+    for dir in &dirs {
+        if dir.join("winmm.dll").is_file() || dir.join("MFGUnlocker.dll").is_file() {
+            return Some(dir.clone());
+        }
+    }
+    beside.join("winmm.dll").is_file().then(|| beside.to_owned())
+}
+
+fn settle_unlocker_metering(
+    beside: &Path,
+    settings: Option<&Path>,
+    var: impl Fn(&str) -> Option<String>,
+    darner_home: Option<&Path>,
+) -> Option<PathBuf> {
+    let dir = find_unlocker_dir(beside, var("DARNER_MFG_UNLOCKER_DLL").as_deref(), darner_home);
+    let enabled = var("DARNER_MFG_UNLOCKER_DLL").is_some_and(|s| !s.trim().is_empty())
+        || is_on(
+            var("DARNER_MFG_UNLOCKER").as_deref(),
+            settings.and_then(|s| darner_hle::settings::menu_value(s, "mfg_unlocker")).as_deref(),
+        )
+        || is_on(
+            var("DARNER_FORCE_MFG_RTX40").as_deref(),
+            settings.and_then(|s| darner_hle::settings::menu_value(s, "force_mfg_rtx40")).as_deref(),
+        );
+    let distinct = enabled
+        && darner_core::mfg_ui::wants_rtx30_distinct_from_ini(
+            settings.and_then(|s| darner_hle::settings::layer_value(s, "frame_generation")).as_deref(),
+            settings.and_then(|s| darner_hle::settings::layer_value(s, "frame_generator")).as_deref(),
+            var("DARNER_FORCE_MFG_RTX40")
+                .or_else(|| settings.and_then(|s| darner_hle::settings::menu_value(s, "force_mfg_rtx40")))
+                .as_deref(),
+            var("DARNER_MFG_RTX30_DISTINCT").as_deref(),
+        );
+    let env_dir = var("RTX_MFG_CONFIG_PATH")
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+    if let Some(target) = &env_dir
+        && let Err(err) = darner_core::mfg_ui::settle_metering(target, distinct)
+    {
+        println!("native         could not update {}: {err:#}", target.join(darner_core::mfg_ui::UI_FILE).display());
+    }
+    if let Some(dir) = &dir
+        && env_dir.as_ref() != Some(dir)
+        && let Err(err) = darner_core::mfg_ui::settle_metering(dir, distinct)
+    {
+        println!("native         could not update {}: {err:#}", dir.join(darner_core::mfg_ui::UI_FILE).display());
+    }
+    dir
 }
 
 /// Whether the native program will take the raw forms of the programs behind the reflections: Ray Reconstruction and raw reflections are both on, by the
@@ -620,6 +722,31 @@ mod tests {
 
     /// Where the menu keeps them, and not where earlier versions did.
     #[test]
+    fn settles_unlocker_flip_metering_from_profile_settings() {
+        let at = Scratch::new("mfg-ui");
+        let beside = at.0.join("app");
+        let mfg_dir = beside.join("mfg");
+        let profile = at.0.join("profile");
+        std::fs::create_dir_all(&mfg_dir).unwrap();
+        std::fs::create_dir_all(&profile).unwrap();
+        std::fs::write(mfg_dir.join("MFGUnlocker.dll"), b"MZ").unwrap();
+        let settings = profile.join("settings.ini");
+        std::fs::write(&settings, "[picture]\nframe_generation = 4x\nframe_generator = dlss\n").unwrap();
+        std::fs::write(settings.with_file_name("menu_style.ini"), "mfg_unlocker = 1\n").unwrap();
+
+        let resolved = settle_unlocker_metering(&beside, Some(&settings), |_| None, None);
+        assert_eq!(resolved.as_deref(), Some(mfg_dir.as_path()));
+        let ui = std::fs::read_to_string(mfg_dir.join(darner_core::mfg_ui::UI_FILE)).unwrap();
+        assert!(ui.contains("Rtx30FlipMetering=0"), "{ui}");
+
+        // Switching down to 2x cleans up AndCity's marker.
+        std::fs::write(&settings, "[picture]\nframe_generation = 2x\nframe_generator = dlss\n").unwrap();
+        settle_unlocker_metering(&beside, Some(&settings), |_| None, None);
+        let cleaned = std::fs::read_to_string(mfg_dir.join(darner_core::mfg_ui::UI_FILE)).unwrap();
+        assert!(!cleaned.contains("Rtx30FlipMetering=0"), "{cleaned}");
+    }
+
+    #[test]
     fn raw_reflections_are_wanted_as_the_native_menu_keeps_them() {
         let at = Scratch::new("wants-raw");
         let settings = at.0.join("settings.ini");
@@ -702,5 +829,15 @@ mod tests {
         std::fs::write(at.0.join(LOG_BESIDE), "WARN one\nERROR darner_pc::start: the game cannot start: the disk is full\n").unwrap();
         let why = watch(ends("1"), Some(&none), &at.0).unwrap_err().to_string();
         assert!(why.starts_with("the game ended while starting: the disk is full (its log: ") && why.contains("native.log"), "{why}");
+    }
+
+    #[test]
+    fn compile_caps_threads_after_two_interrupted_attempts() {
+        let at = Scratch::new("compile-guard");
+        assert_eq!(compile_threads_with_guard(&at.0, 1, false, 20), 1);
+        assert_eq!(compile_threads_with_guard(&at.0, 1, false, 20), 1);
+        assert_eq!(compile_threads_with_guard(&at.0, 1, false, 20), 8);
+        // Respects user's explicit thread count.
+        assert_eq!(compile_threads_with_guard(&at.0, 4, true, 20), 4);
     }
 }

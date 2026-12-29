@@ -1,0 +1,14 @@
+# Manifesto de remocao de arquivos/pastas obsoletos do AndCity (.andcity-remove.txt)
+# Executado automaticamente pelo atualizador (GTAVI-Update.zip) e por reinstalacoes via Setup.
+#
+# Regras de sintaxe:
+# - Um caminho relativo por linha a partir da pasta raiz de instalacao (ex.: C:\Games\AndCity).
+# - Linhas vazias ou iniciadas por '#' / ';' sao ignoradas.
+# - Use '/' para subpastas; adicione '/' ao final apenas para remover subpastas obsoletas inteiras.
+# - Arquivos pessoais de usuario (home/, saves, perfis, settings.ini, menu_style.ini,
+#   game-path.txt, version.txt, homestead-*.tsv, *.lock) e travessias '..' sao bloqueados automaticamente.
+#
+# Exemplos:
+# mods/script-obsoleto.asi
+# native/dll-descontinuada.dll
+# mods/pasta-antiga/

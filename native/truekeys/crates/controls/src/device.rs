@@ -91,6 +91,13 @@ impl Device {
     }
 }
 
+/// Whether pad input the host wrote (`seen`) counts as a controller's: with the game's window in front, and behind another
+/// one on a host that gives the game its pads there too (`behind`).
+/// (Darner: the Alt of Alt + Tab makes the keyboard the device in use, and the controller was then left out until a click brought the window back.)
+pub fn pad_counts(seen: bool, focused: bool, behind: bool) -> bool {
+    seen && (focused || behind)
+}
+
 /// After the binding lists changed their sources, the game is told to file its input listeners
 /// again (the controls' `LISTENERS_STALE`): frames left to tell it in. While the routing is still
 /// to be rebuilt the count only runs down (the listeners must be filed after it), then two more.
@@ -101,6 +108,16 @@ pub fn relisten_left(left: u8, routing_dirty: bool) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_controller_takes_over_behind_another_window_where_the_host_gives_the_game_its_pads() {
+        let mut d = Device::default();
+        d.step(10_000, false, 0, pad_counts(true, true, true));
+        assert!(d.step(10_100, true, 0, false) && !d.pad);
+        assert!(d.step(11_000, false, 0, pad_counts(true, false, true)));
+        assert!(d.pad);
+        assert!(!pad_counts(true, false, false) && !pad_counts(false, true, true) && !pad_counts(false, false, true));
+    }
 
     #[test]
     fn the_listeners_are_filed_again_until_the_routing_is_rebuilt() {

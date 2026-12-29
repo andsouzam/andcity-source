@@ -154,8 +154,23 @@ pub(super) fn dlss_fg_unlocker_active() -> bool {
 }
 
 /// Highest generated-frame count reported by Streamline for this card.
+/// When a non-native unlocker is active on RTX 20/30, exposes `generate::MOST` (or the last
+/// stepped-down cap) unless `DARNER_MFG_STREAMLINE_MOST=1` restricts it to the driver query.
 pub(super) fn most_offered() -> u32 {
-    MOST.load(Relaxed).max(MOST_OFFERED.load(Relaxed)).max(1)
+    most_offered_with(
+        dlss_fg_unlocker_active(),
+        std::env::var("DARNER_MFG_STREAMLINE_MOST").ok().as_deref(),
+        STEPPED_DOWN_MAX.load(Relaxed),
+        MOST.load(Relaxed).max(MOST_OFFERED.load(Relaxed)),
+    )
+}
+
+fn most_offered_with(unlocker_active: bool, limit_env: Option<&str>, stepped: u32, native_most: u32) -> u32 {
+    if unlocker_active && limit_env.map(str::trim) != Some("1") {
+        if stepped > 0 { stepped } else { generate::MOST }
+    } else {
+        native_most.max(1)
+    }
 }
 
 fn dlss_int8_modes(value: &str) -> Result<Option<(&'static str, &'static str)>, ()> {

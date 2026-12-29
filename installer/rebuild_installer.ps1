@@ -1,11 +1,13 @@
 param(
-    [string]$ReleaseTag = "v2026.12.28.02",
+    [string]$ReleaseTag = "",
     [string]$DarnerRepo = (Split-Path $PSScriptRoot -Parent),
     [string]$ReferenceInstall = "$env:LOCALAPPDATA\AndCity",
     [string]$HomesteadModsDir = "$env:LOCALAPPDATA\AndCity\mods",
     [string]$OutputExe = (Join-Path $PSScriptRoot "out\GTAVI-ClickAndPlay-Setup.exe"),
     [string]$PrebuiltDarnerDir = "",
-    [switch]$IncludeExternalInPatch
+    [string]$Repo = "andsouzam/gtavi-releases",
+    [switch]$IncludeExternalInPatch,
+    [switch]$AllowExistingTag
 )
 
 $ErrorActionPreference = "Stop"
@@ -15,6 +17,61 @@ $patchStage = Join-Path $pkgDir "_stage_patch"
 $outDir = Join-Path $pkgDir "out"
 $pbNative = Join-Path $pkgDir "_pb_native"
 $pbDarner = Join-Path $pkgDir "_pb_darner"
+
+function Get-KnownReleaseTags([string]$LocalRepo, [string]$GitHubRepo) {
+    $tags = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    try {
+        $localTags = & git -C $LocalRepo tag -l "v*" 2>$null
+        if ($LASTEXITCODE -eq 0) {
+            foreach ($t in $localTags) {
+                $trimmed = "$t".Trim()
+                if ($trimmed) { [void]$tags.Add($trimmed) }
+            }
+        }
+    } catch {}
+    $hdr = @{ "User-Agent" = "gtavi-rebuild-installer"; Accept = "application/vnd.github+json" }
+    foreach ($endpoint in @(
+        "https://api.github.com/repos/$GitHubRepo/releases?per_page=30",
+        "https://api.github.com/repos/$GitHubRepo/tags?per_page=30"
+    )) {
+        try {
+            $resp = Invoke-RestMethod -Uri $endpoint -Headers $hdr -Method Get -TimeoutSec 8
+            foreach ($item in @($resp)) {
+                $name = if ($item.tag_name) { "$($item.tag_name)" } else { "$($item.name)" }
+                $name = $name.Trim()
+                if ($name) { [void]$tags.Add($name) }
+            }
+        } catch {}
+    }
+    return $tags
+}
+
+function Resolve-NextDailyTag([System.Collections.Generic.HashSet[string]]$ExistingTags) {
+    $prefix = "v{0:yyyy.MM.dd}." -f (Get-Date)
+    $maxSeq = 0
+    foreach ($t in $ExistingTags) {
+        if ($t.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+            $suffix = $t.Substring($prefix.Length)
+            $num = 0
+            if ([int]::TryParse($suffix, [ref]$num) -and $num -gt $maxSeq) {
+                $maxSeq = $num
+            }
+        }
+    }
+    return ("{0}{1:D2}" -f $prefix, ($maxSeq + 1))
+}
+
+$knownTags = Get-KnownReleaseTags -LocalRepo $DarnerRepo -GitHubRepo $Repo
+if ([string]::IsNullOrWhiteSpace($ReleaseTag)) {
+    $ReleaseTag = Resolve-NextDailyTag -ExistingTags $knownTags
+    Write-Host "[0/6] ReleaseTag nao informado; selecionada automaticamente a proxima tag livre: $ReleaseTag"
+} else {
+    $ReleaseTag = $ReleaseTag.Trim()
+    if (-not $AllowExistingTag -and $knownTags.Contains($ReleaseTag)) {
+        $suggested = Resolve-NextDailyTag -ExistingTags $knownTags
+        throw "ABORTED: a tag '$ReleaseTag' ja existe no GitHub/Git ($Repo). Use uma tag nova (sugestao: $suggested) ou passe -AllowExistingTag apenas para builds locais de teste."
+    }
+}
 
 New-Item -ItemType Directory -Force -Path $outDir | Out-Null
 
@@ -75,6 +132,10 @@ foreach ($dir in @($stage, $patchStage)) {
         Copy-Item $mapPak (Join-Path $dir "native\leonida_map.pak") -Force
     }
     [System.IO.File]::WriteAllText((Join-Path $dir "version.txt"), "$ReleaseTag`n", [System.Text.UTF8Encoding]::new($false))
+    $obsoleteSrc = Join-Path $pkgDir "obsolete-files.txt"
+    if (Test-Path $obsoleteSrc) {
+        Copy-Item $obsoleteSrc (Join-Path $dir ".andcity-remove.txt") -Force
+    }
 }
 
 $externalDirs = @("D3D12", "dlss", "dlss-int8", "dlss5-compat", "fsr", "mfg", "streamline", "xess")
@@ -166,6 +227,9 @@ try {
     }
     if (-not ($zCheck.Entries | Where-Object { $_.FullName -ieq 'native/leonida_map.pak' })) {
         throw "ABORTED: native/leonida_map.pak missing in package"
+    }
+    if (-not ($zCheck.Entries | Where-Object { $_.FullName -ieq '.andcity-remove.txt' })) {
+        throw "ABORTED: .andcity-remove.txt missing in package"
     }
 } finally {
     $zCheck.Dispose()

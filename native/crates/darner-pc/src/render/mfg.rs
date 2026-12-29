@@ -3,7 +3,8 @@
 //! changed. Where the check is not found exactly once and in the shape known, nothing is touched and the card keeps what its driver says.
 #![allow(clippy::undocumented_unsafe_blocks)]
 
-use std::sync::LazyLock;
+use std::collections::HashMap;
+use std::sync::{LazyLock, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 
 /// NVIDIA GPU architecture class used for MFG unlocker policy.
@@ -57,6 +58,18 @@ static GATE_PATCHED: AtomicBool = AtomicBool::new(false);
 static GATE_MISSING: AtomicBool = AtomicBool::new(false);
 static GATE_REJECTED: AtomicBool = AtomicBool::new(false);
 static GATE_MAX_GENERATED: AtomicU32 = AtomicU32::new(5);
+static HANDLED_MODULES: LazyLock<Mutex<HashMap<usize, String>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn claim_unhandled_module(seen: &mut HashMap<usize, String>, module_addr: usize, full_path: &str) -> bool {
+    let normalized = full_path.to_ascii_lowercase();
+    match seen.get(&module_addr) {
+        Some(existing) if existing == &normalized => false,
+        _ => {
+            seen.insert(module_addr, normalized);
+            true
+        }
+    }
+}
 
 fn parse_enabled(value: Option<&str>) -> bool {
     value.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "on"))
@@ -79,7 +92,7 @@ pub(crate) fn needs_streamline() -> bool {
 }
 
 /// Whether 2x is to be made 3x where the card can.
-pub(super) fn forced() -> bool {
+pub(crate) fn forced() -> bool {
     parse_enabled(std::env::var("DARNER_FORCE_MFG_RTX40").ok().as_deref())
 }
 
@@ -507,16 +520,19 @@ fn is_dlssg_provider_path(full_path: &str, file_name: &str) -> bool {
         && file_name_lower.ends_with(".bin")
 }
 
-/// Looks through the libraries of frame generation loaded by now, on an RTX 40 whose player asks for it. Once it is done, no more.
+/// Looks through loaded DLSS-G provider libraries (`nvngx_dlssg.dll` and OTA `.bin`) on an RTX 40 when requested.
+/// Tracks handled `(module, path)` pairs so both preloaded DLLs and later-loaded OTA `.bin` providers get patched.
 pub(super) fn try_unlock_loaded_providers() {
     use windows_sys::Win32::Foundation::HMODULE;
     use windows_sys::Win32::System::LibraryLoader::GetModuleFileNameW;
     use windows_sys::Win32::System::ProcessStatus::EnumProcessModules;
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
-    if GATE_PATCHED.load(Ordering::Acquire) || !enabled() || arch() != Arch::Ada {
+    if !enabled() || arch() != Arch::Ada {
         return;
     }
+
+    let mut handled = HANDLED_MODULES.lock().unwrap_or_else(|e| e.into_inner());
 
     // SAFETY: `GetCurrentProcess()` returns a pseudo-handle requiring no close.
     let process = unsafe { GetCurrentProcess() };
@@ -557,6 +573,9 @@ pub(super) fn try_unlock_loaded_providers() {
             .next()
             .unwrap_or(full_path.as_str());
         if !is_dlssg_provider_path(&full_path, file_name) {
+            continue;
+        }
+        if !claim_unhandled_module(&mut handled, module as usize, &full_path) {
             continue;
         }
 
@@ -937,5 +956,14 @@ mod tests {
         assert!(held_at_two(Arch::Ada, true, Some(1)), "Streamline makes them, and one to a frame");
         assert!(![(Arch::Ada, true, Some(5)), (Arch::Ada, true, None), (Arch::Ada, false, Some(1)), (Arch::Blackwell, true, Some(1))].iter().any(|&(a, on, most)| held_at_two(a, on, most)));
         assert!(parse_enabled(Some(" true ")) && parse_enabled(Some("1")) && !parse_enabled(Some("0")) && !parse_enabled(None));
+    }
+
+    #[test]
+    fn provider_tracking_scans_new_ota_bin_even_after_preloaded_dll() {
+        let mut seen = HashMap::new();
+        assert!(claim_unhandled_module(&mut seen, 0x1000, r"C:\Game\dlss\nvngx_dlssg.dll"));
+        assert!(!claim_unhandled_module(&mut seen, 0x1000, r"c:\game\dlss\NVNGX_DLSSG.dll"));
+        assert!(claim_unhandled_module(&mut seen, 0x2000, r"C:\ProgramData\NVIDIA\NGX\models\dlssg\versions\190_E658703.bin"));
+        assert!(claim_unhandled_module(&mut seen, 0x1000, r"C:\Other\nvngx_dlssg.dll"));
     }
 }

@@ -636,6 +636,13 @@ impl Textures {
             }
             self.counts.twins.fetch_add(1, Relaxed);
         }
+        // (Windows counts textures that are drawn to above others by itself, but not those only programs write: the fog's and the lights' volumes could
+        // go out of a full card as soon as the textures of the files, and a program that reads and writes them there takes many times as long.)
+        if flags & UNORDERED != 0 && flags & (TARGET | DEPTH) == 0 {
+            stale::count(&[&resource], false);
+        }
+        let written: Vec<&ID3D12Resource> = twins.iter().flatten().collect();
+        stale::count(&written, false);
         // (All levels: the title may leave their number to the API.)
         // SAFETY: as above.
         let mips = unsafe { resource.GetDesc() }.MipLevels.into();
@@ -959,6 +966,24 @@ impl Textures {
     /// Every texture there is, for the debug view.
     pub(crate) fn all(&self) -> Vec<(usize, Arc<Tex>)> {
         self.by_object.read().unwrap_or_else(|e| e.into_inner()).iter().map(|(&o, t)| (o, t.clone())).collect()
+    }
+
+    /// Active (non-stale) committed textures, for residency reclaim when Windows leaves them outside the card.
+    pub(crate) fn active_pageables(&self) -> Vec<(ID3D12Pageable, u64)> {
+        let mut out = Vec::new();
+        for (_, t) in self.all() {
+            if t.used.is_least() {
+                continue;
+            }
+            let mut first = true;
+            for r in t.memory() {
+                if let Ok(p) = r.cast::<ID3D12Pageable>() {
+                    out.push((p, if first { t.bytes } else { 0 }));
+                    first = false;
+                }
+            }
+        }
+        out
     }
 
     /// The bytes of those that are there.

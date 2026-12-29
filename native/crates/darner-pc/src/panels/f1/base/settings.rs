@@ -421,8 +421,10 @@ const DARNERS: &[Setting] = &[
         // value, so 0 is not one). The game clock's least step follows the cap, so the title
         // keeps time at any of them.
         choices: &[
+            c("25", 25.0),
             c("30", 30.0),
             c("40", 40.0),
+            c("50", 50.0),
             c("60", 60.0),
             // (A little under 120, 144, 165 and 240 Hz, for monitors that follow the frames: they tear above their own rate.)
             c("116", 116.0),

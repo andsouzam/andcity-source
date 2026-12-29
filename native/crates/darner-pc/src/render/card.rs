@@ -152,6 +152,8 @@ pub(super) fn memory_used() -> Option<[u64; 2]> {
 
 /// So much of what Windows gives us is left free, or the card's memory is short.
 const SHORT: u64 = 768 << 20;
+/// And so much more until it is not any longer: what goes back at once would else come and go from frame to frame.
+const NOT_SHORT: u64 = SHORT + (256 << 20);
 static IS_SHORT: AtomicBool = AtomicBool::new(false);
 /// Until when it counts as short whatever Windows says: memory was refused ([`again`]).
 static REFUSED: Mutex<Option<Instant>> = Mutex::new(None);
@@ -159,7 +161,12 @@ static REFUSED: Mutex<Option<Instant>> = Mutex::new(None);
 /// A frame ended: whether the card's memory is short is looked at anew.
 pub(super) fn look() {
     let refused = REFUSED.lock().unwrap_or_else(PoisonError::into_inner).is_some_and(|until| Instant::now() < until);
-    IS_SHORT.store(refused || memory_used().is_some_and(|[used, room]| used + SHORT > room), Relaxed);
+    let was = IS_SHORT.load(Relaxed);
+    IS_SHORT.store(refused || memory_used().is_some_and(|[used, room]| is_short(was, used, room)), Relaxed);
+}
+
+fn is_short(was: bool, used: u64, room: u64) -> bool {
+    used + if was { NOT_SHORT } else { SHORT } > room
 }
 
 /// Makes something that takes memory of the card's. If there is none to be had, `give` gives back what nobody uses and it is tried once more; all
@@ -410,7 +417,7 @@ pub(super) fn make() -> Result<(), String> {
         // SAFETY: a plain query.
         let driver = unsafe { card.CheckInterfaceSupport(&IDXGIDevice::IID) }.unwrap_or(0) as u64;
         let version = (0..4).rev().map(|i| (driver >> (16 * i) & 0xffff).to_string()).collect::<Vec<_>>().join(".");
-        crawl::before(&name, &version);
+        crawl::before(&name, &version, said.VendorId == driver_profile::NVIDIA);
         let can = Can::of(&device, said.VendorId);
         crawl::chosen(can.in_place);
         let lacks = can.lacks();
@@ -440,7 +447,7 @@ pub(super) fn make() -> Result<(), String> {
             }
         };
         tracing::info!("PC renderer: the card: {name}, {} MiB, driver {version}; {can:x?}", said.DedicatedVideoMemory >> 20);
-        renewed::drawn_with(said.VendorId, crate::panels::on_wine());
+        renewed::drawn_with(said.VendorId, &name, driver, crate::panels::on_wine());
         if let Some(kind) = *RADEON.get_or_init(|| Radeon::of(said.VendorId, said.DeviceId)) {
             tracing::info!("PC renderer: one of AMD's cards ({kind:?}, {:#06x}): made for with the care its driver wants", said.DeviceId);
         }
@@ -453,6 +460,15 @@ pub(super) fn make() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_card_is_short_until_there_is_some_more_room() {
+        const MIB: u64 = 1 << 20;
+        let room = 7000 * MIB;
+        let with_left = |was, left| is_short(was, room - left, room);
+        assert_eq!([with_left(false, SHORT), with_left(false, SHORT - 1)], [false, true]);
+        assert_eq!([with_left(true, SHORT), with_left(true, NOT_SHORT - 1), with_left(true, NOT_SHORT)], [true, true, false]);
+    }
 
     #[test]
     fn memory_that_is_refused_is_asked_for_once_more() {
