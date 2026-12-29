@@ -2324,6 +2324,94 @@ static COOP_FORCE_WORLD_SYNC_CLEAR: AtomicBool = AtomicBool::new(false);
 static COOP_HAS_ASYNC_TOASTS: AtomicBool = AtomicBool::new(false);
 static COOP_PUBLIC_ROOMS_FETCHING: AtomicBool = AtomicBool::new(false);
 
+struct ResetBoolGuard(&'static AtomicBool);
+
+impl Drop for ResetBoolGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+#[derive(Clone, Debug)]
+enum LastSessionTarget {
+    RelayRoom {
+        relay_addr: String,
+        code: String,
+        pass_hash64: u64,
+        was_host: bool,
+        lobby_public: bool,
+    },
+    DirectPeer {
+        addr: String,
+    },
+    Dedicated {
+        addr: String,
+        pass_hash64: u64,
+        uid: String,
+    },
+}
+
+impl LastSessionTarget {
+    fn label(&self) -> String {
+        match self {
+            Self::RelayRoom { code, .. } => format!("Room {code}"),
+            Self::DirectPeer { addr } => addr.clone(),
+            Self::Dedicated { addr, .. } => format!("Dedicated {addr}"),
+        }
+    }
+}
+
+static LAST_SESSION_TARGET: Mutex<Option<LastSessionTarget>> = Mutex::new(None);
+
+fn set_last_session_target(target: LastSessionTarget) {
+    if let Ok(mut g) = LAST_SESSION_TARGET.lock() {
+        *g = Some(target);
+    }
+}
+
+/// Clears any remembered reconnect target (called on explicit user leave or kick/ban).
+pub fn clear_last_session_target() {
+    if let Ok(mut g) = LAST_SESSION_TARGET.lock() {
+        *g = None;
+    }
+}
+
+/// Returns a short human-readable label for the last session (`None` while already connected).
+pub fn has_last_session_target() -> Option<String> {
+    if is_active() || is_connecting() {
+        return None;
+    }
+    LAST_SESSION_TARGET
+        .try_lock()
+        .ok()
+        .and_then(|g| g.as_ref().map(LastSessionTarget::label))
+}
+
+fn save_last_session_from_rt(rt: &CoopRuntime) {
+    let target = if rt.is_dedicated_server && !rt.remote_display.is_empty() {
+        LastSessionTarget::Dedicated {
+            addr: rt.remote_display.clone(),
+            pass_hash64: rt.room_pass_hash64,
+            uid: rt.dedicated_player_uid.clone(),
+        }
+    } else if !rt.room_code.is_zero() && !rt.relay_display.is_empty() {
+        LastSessionTarget::RelayRoom {
+            relay_addr: rt.relay_display.clone(),
+            code: rt.room_code.format_string(),
+            pass_hash64: rt.room_pass_hash64,
+            was_host: rt.mode == COOP_MODE_HOST,
+            lobby_public: COOP_LOBBY_PUBLIC.load(Ordering::Relaxed),
+        }
+    } else if let Some(host_addr) = rt.host_addr {
+        LastSessionTarget::DirectPeer {
+            addr: host_addr.to_string(),
+        }
+    } else {
+        return;
+    };
+    set_last_session_target(target);
+}
+
 static COOP_RUNTIME: Mutex<CoopRuntime> = Mutex::new(CoopRuntime::new());
 static LAN_DISCOVERY: Mutex<LanDiscoveryState> = Mutex::new(LanDiscoveryState::new());
 static PENDING_DESPAWN_ENTITIES: Mutex<Vec<u64>> = Mutex::new(Vec::new());
@@ -2458,6 +2546,13 @@ pub fn apply_config(cfg: &super::config::MenyooConfig) {
         }
     }
     set_room_password(&cfg.coop_room_password);
+    if cfg.coop_empty_world {
+        set_session_mode(CoopSessionMode::EmptyWorld);
+    } else {
+        set_empty_world(false);
+        set_proximity_traffic_sync(cfg.coop_proximity_traffic_sync);
+        set_sync_world(true);
+    }
     set_story_sync(cfg.coop_story_sync);
     set_story_wanted_sync(cfg.coop_story_sync_wanted);
     set_show_compass(cfg.coop_show_compass);
@@ -3436,6 +3531,22 @@ pub const fn resolve_veh_ownership_claim(
     }
 }
 
+fn push_reliable_event_locked(
+    rt: &mut CoopRuntime,
+    encoded: Vec<u8>,
+    retransmits_left: u8,
+    next_tx_ms: u64,
+) {
+    while rt.pending_reliable_events.len() >= 32 {
+        rt.pending_reliable_events.remove(0);
+    }
+    rt.pending_reliable_events.push(PendingReliableEvent {
+        encoded,
+        retransmits_left,
+        next_tx_ms,
+    });
+}
+
 /// Claims Driver-Is-Always-Owner authority for the local player's vehicle (`veh_ptr`), returning its
 /// stable `veh_net_id` and broadcasting `EVT_VEH_OWNERSHIP` (with 1x `80 ms` UDP retransmit) on change.
 pub fn claim_local_vehicle_ownership(veh_ptr: u64, seat_mask: u16) -> u64 {
@@ -3532,11 +3643,7 @@ pub fn claim_local_vehicle_ownership(veh_ptr: u64, seat_mask: u16) -> u64 {
     }
     .encode();
     let _ = send_raw_to_all_locked(&rt, &encoded);
-    rt.pending_reliable_events.push(PendingReliableEvent {
-        encoded,
-        retransmits_left: 1,
-        next_tx_ms: now_ms.saturating_add(80),
-    });
+    push_reliable_event_locked(&mut rt, encoded, 1, now_ms.saturating_add(80));
     veh_net_id
 }
 
@@ -3579,11 +3686,7 @@ pub fn release_local_vehicle_ownership(veh_ptr: u64) {
     }
     .encode();
     let _ = send_raw_to_all_locked(&rt, &encoded);
-    rt.pending_reliable_events.push(PendingReliableEvent {
-        encoded,
-        retransmits_left: 1,
-        next_tx_ms: now_ms.saturating_add(80),
-    });
+    push_reliable_event_locked(&mut rt, encoded, 1, now_ms.saturating_add(80));
 }
 
 /// Associates a local entity pointer (`CVehicle*`) with a remote `veh_net_id` so subsequent ownership
@@ -5261,8 +5364,8 @@ pub fn probe_regions_async() -> bool {
         return false;
     }
     std::thread::spawn(|| {
+        let _guard = ResetBoolGuard(&COOP_REGION_PROBING);
         let _ = probe_regions_blocking();
-        COOP_REGION_PROBING.store(false, Ordering::Release);
     });
     true
 }
@@ -5619,6 +5722,7 @@ pub fn request_public_rooms_async(relay_addr: Option<String>) -> bool {
         return false;
     }
     std::thread::spawn(move || {
+        let _guard = ResetBoolGuard(&COOP_PUBLIC_ROOMS_FETCHING);
         let res = match relay_addr {
             Some(addr) if !addr.trim().is_empty() => request_public_rooms_from(&addr),
             _ => request_public_rooms(),
@@ -5634,7 +5738,6 @@ pub fn request_public_rooms_async(relay_addr: Option<String>) -> bool {
             }
             Err(e) => push_async_toast("Public Lobbies".to_owned(), e),
         }
-        COOP_PUBLIC_ROOMS_FETCHING.store(false, Ordering::Release);
     });
     true
 }
@@ -12456,6 +12559,7 @@ fn reset_runtime_session_fields(rt: &mut CoopRuntime) {
     COOP_SERVER_POLICY_FLAGS.store(0, Ordering::Release);
     COOP_HOST_STORY_SYNC.store(false, Ordering::Release);
     COOP_HOST_STORY_WANTED_SYNC.store(false, Ordering::Release);
+    COOP_STORY_MISSION_ACTIVE.store(false, Ordering::Release);
     rt.story = StoryCoopSnapshot {
         enabled: COOP_STORY_SYNC.load(Ordering::Relaxed),
         auto_match_partner: COOP_AUTO_MATCH_PARTNER.load(Ordering::Relaxed),
@@ -13102,15 +13206,41 @@ pub fn start_host_session_smart_async(player_name: String) -> bool {
     }
     set_conn_status("Starting session...".to_owned());
     std::thread::spawn(move || {
-        if relay_region() == RelayRegion::Auto
-            && explicit_custom_relay_addr().is_none()
-            && region_probes_snapshot().is_empty()
-        {
+        let _guard = ResetBoolGuard(&COOP_CONNECTING);
+        let auto_mode = relay_region() == RelayRegion::Auto && explicit_custom_relay_addr().is_none();
+        if auto_mode && region_probes_snapshot().is_empty() {
             set_conn_status("Finding lowest-ping relay (US / EU)...".to_owned());
             let _ = probe_regions_blocking();
         }
-        let res = match create_room("", &player_name) {
-            Ok(code) => Ok((code, false)),
+        let mut hosted = create_room("", &player_name).map(|c| (c, false));
+        if hosted.is_err() && auto_mode {
+            let cur_active = active_relay_region();
+            let probes = region_probes_snapshot();
+            let mut candidates: Vec<RelayRegion> = probes
+                .iter()
+                .filter(|p| p.reachable && p.region != cur_active)
+                .map(|p| p.region)
+                .collect();
+            for r in RelayRegion::HOSTED_REGIONS {
+                if r != cur_active && !candidates.contains(&r) {
+                    candidates.push(r);
+                }
+            }
+            for alt in candidates.into_iter().take(2) {
+                let ep = region_endpoint(alt);
+                if ep.is_empty() || is_unhosted_default_relay_host(&ep) {
+                    continue;
+                }
+                set_conn_status(format!("Retrying {} relay...", alt.label()));
+                if let Ok(code) = create_room(&ep, &player_name) {
+                    COOP_ACTIVE_REGION.store(alt.as_u8(), Ordering::Release);
+                    hosted = Ok((code, false));
+                    break;
+                }
+            }
+        }
+        let res = match hosted {
+            Ok(v) => Ok(v),
             Err(_) => start_local_relay_and_create_room(&player_name).map(|(c, _)| (c, true)),
         };
         match res {
@@ -13129,7 +13259,6 @@ pub fn start_host_session_smart_async(player_name: String) -> bool {
             }
             Err(e) => push_async_toast("Online Co-Op".to_owned(), e),
         }
-        COOP_CONNECTING.store(false, Ordering::Release);
     });
     true
 }
@@ -13151,6 +13280,7 @@ pub fn start_join_smart_async(input: String, player_name: String) -> bool {
         return false;
     }
     std::thread::spawn(move || {
+        let _guard = ResetBoolGuard(&COOP_CONNECTING);
         let trimmed = input.trim();
         let (parsed_addr, parsed_code, inline_pw) = parse_coop_join_input(trimmed);
         if let Some(code) = parsed_code {
@@ -13170,7 +13300,6 @@ pub fn start_join_smart_async(input: String, player_name: String) -> bool {
                     ),
                     Err(e) => push_async_toast("Dedicated Server".to_owned(), e),
                 }
-                COOP_CONNECTING.store(false, Ordering::Release);
                 return;
             }
             let relay_hint = parsed_addr.unwrap_or_default();
@@ -13218,7 +13347,6 @@ pub fn start_join_smart_async(input: String, player_name: String) -> bool {
             set_conn_error(Some(msg.clone()));
             push_async_toast("Online Co-Op".to_owned(), msg);
         }
-        COOP_CONNECTING.store(false, Ordering::Release);
     });
     true
 }
@@ -13236,6 +13364,7 @@ pub fn start_join_by_password_async(
         return false;
     }
     std::thread::spawn(move || {
+        let _guard = ResetBoolGuard(&COOP_CONNECTING);
         if let Some(code_ref) = explicit_code.as_deref()
             && let Some((ded_addr, ded_name)) = find_cached_dedicated_addr_by_code(code_ref)
         {
@@ -13247,7 +13376,6 @@ pub fn start_join_by_password_async(
                 ),
                 Err(e) => push_async_toast("Dedicated Server".to_owned(), e),
             }
-            COOP_CONNECTING.store(false, Ordering::Release);
             return;
         }
         let res = if password.trim().is_empty() && explicit_code.is_none() {
@@ -13262,7 +13390,6 @@ pub fn start_join_by_password_async(
             ),
             Err(e) => push_async_toast("Online Co-Op".to_owned(), e),
         }
-        COOP_CONNECTING.store(false, Ordering::Release);
     });
     true
 }
@@ -13274,6 +13401,7 @@ pub fn start_create_room_async(relay_addr: String, player_name: String) -> bool 
         return false;
     }
     std::thread::spawn(move || {
+        let _guard = ResetBoolGuard(&COOP_CONNECTING);
         match create_room(&relay_addr, &player_name) {
             Ok(code) => {
                 let body = if let Some(port) = embedded_relay_port() {
@@ -13286,7 +13414,6 @@ pub fn start_create_room_async(relay_addr: String, player_name: String) -> bool 
             }
             Err(e) => push_async_toast("Create Room Failed".to_owned(), e),
         }
-        COOP_CONNECTING.store(false, Ordering::Release);
     });
     true
 }
@@ -13301,6 +13428,7 @@ pub fn start_join_room_by_code_async(
         return false;
     }
     std::thread::spawn(move || {
+        let _guard = ResetBoolGuard(&COOP_CONNECTING);
         match join_room_by_code(&relay_addr, &code_input, &player_name) {
             Ok(code) => push_async_toast(
                 "Joined Room".to_owned(),
@@ -13308,7 +13436,6 @@ pub fn start_join_room_by_code_async(
             ),
             Err(e) => push_async_toast("Join Room Failed".to_owned(), e),
         }
-        COOP_CONNECTING.store(false, Ordering::Release);
     });
     true
 }
@@ -13319,6 +13446,7 @@ pub fn start_join_lobby_async(peer_addr: String, player_name: String) -> bool {
         return false;
     }
     std::thread::spawn(move || {
+        let _guard = ResetBoolGuard(&COOP_CONNECTING);
         match join_lobby(&peer_addr, &player_name) {
             Ok(remote) => push_async_toast(
                 "Joined Lobby".to_owned(),
@@ -13326,7 +13454,72 @@ pub fn start_join_lobby_async(peer_addr: String, player_name: String) -> bool {
             ),
             Err(e) => push_async_toast("Join Lobby Failed".to_owned(), e),
         }
-        COOP_CONNECTING.store(false, Ordering::Release);
+    });
+    true
+}
+
+/// Non-blocking one-click **Reconnect Last Session** launcher after a transient crash/timeout.
+pub fn reconnect_last_session_async(player_name: String) -> bool {
+    let target = LAST_SESSION_TARGET.try_lock().ok().and_then(|g| g.clone());
+    let Some(target) = target else {
+        return false;
+    };
+    if COOP_CONNECTING.swap(true, Ordering::AcqRel) {
+        return false;
+    }
+    set_conn_status(format!("Reconnecting {}...", target.label()));
+    std::thread::spawn(move || {
+        let _guard = ResetBoolGuard(&COOP_CONNECTING);
+        match target {
+            LastSessionTarget::RelayRoom {
+                relay_addr,
+                code,
+                pass_hash64,
+                was_host,
+                lobby_public,
+            } => {
+                match join_room_by_code_with_hash_inner(
+                    &relay_addr,
+                    &code,
+                    (pass_hash64 != 0).then_some(pass_hash64),
+                    &player_name,
+                ) {
+                    Ok(joined_code) => push_async_toast(
+                        "Online Co-Op".to_owned(),
+                        format!("Reconnected to {joined_code}!"),
+                    ),
+                    Err(e) if was_host => {
+                        COOP_LOBBY_PUBLIC.store(lobby_public, Ordering::Relaxed);
+                        match create_room(&relay_addr, &player_name) {
+                            Ok(new_code) => push_async_toast(
+                                "Online Co-Op".to_owned(),
+                                format!("Session restored — Code {new_code} copied!"),
+                            ),
+                            Err(_) => push_async_toast("Reconnect Failed".to_owned(), e),
+                        }
+                    }
+                    Err(e) => push_async_toast("Reconnect Failed".to_owned(), e),
+                }
+            }
+            LastSessionTarget::DirectPeer { addr } => match join_lobby(&addr, &player_name) {
+                Ok(remote) => push_async_toast(
+                    "Online Co-Op".to_owned(),
+                    format!("Reconnected to {remote}!"),
+                ),
+                Err(e) => push_async_toast("Reconnect Failed".to_owned(), e),
+            },
+            LastSessionTarget::Dedicated {
+                addr,
+                pass_hash64,
+                uid,
+            } => match join_dedicated_server_with_hash_inner(&addr, &player_name, pass_hash64, &uid) {
+                Ok(remote) => push_async_toast(
+                    "Dedicated Server".to_owned(),
+                    format!("Reconnected to {remote}!"),
+                ),
+                Err(e) => push_async_toast("Reconnect Failed".to_owned(), e),
+            },
+        }
     });
     true
 }
@@ -13693,6 +13886,13 @@ fn create_room_with_embedded(
         set_conn_status(format!("Hosting Room {code_str} ({relay_str})"));
     }
     set_conn_error(None);
+    set_last_session_target(LastSessionTarget::RelayRoom {
+        relay_addr: relay_str.clone(),
+        code: code_str.clone(),
+        pass_hash64,
+        was_host: true,
+        lobby_public: COOP_LOBBY_PUBLIC.load(Ordering::Relaxed),
+    });
 
     tracing::info!("[COOP] Created room {code_str} via relay {relay_str} (peer_id={local_id:#x})");
     Ok(code_str)
@@ -13772,16 +13972,29 @@ fn join_room_by_code_with_secret(
     password_override: Option<&str>,
     player_name: &str,
 ) -> Result<String, String> {
+    let explicit_pw = password_override
+        .map(super::config::sanitize_coop_room_password)
+        .filter(|s| !s.is_empty());
+    let explicit_hash = explicit_pw
+        .as_deref()
+        .map(|pw| derive_static_room_code_and_hash(pw).1);
+    join_room_by_code_with_hash_inner(relay_addr, code_input, explicit_hash, player_name)
+}
+
+fn join_room_by_code_with_hash_inner(
+    relay_addr: &str,
+    code_input: &str,
+    explicit_hash: Option<u64>,
+    player_name: &str,
+) -> Result<String, String> {
     if let Ok(mut u) = COOP_UNAUTHORIZED_JOIN_CODE.lock() {
         *u = None;
     }
     let (parsed_addr, parsed_code, inline_pw) = parse_coop_join_input(code_input);
     let eff_code_str = parsed_code.as_deref().unwrap_or(code_input);
-    let explicit_pw = password_override
-        .map(super::config::sanitize_coop_room_password)
-        .filter(|s| !s.is_empty())
-        .or(inline_pw);
-    let (saved_static_code, pass_hash64) = if let Some(ref pw) = explicit_pw {
+    let (saved_static_code, pass_hash64) = if let Some(h) = explicit_hash {
+        (None, h)
+    } else if let Some(ref pw) = inline_pw {
         derive_static_room_code_and_hash(pw)
     } else {
         configured_room_secret()
@@ -14218,6 +14431,13 @@ fn join_room_by_code_with_secret(
     }
     set_conn_status(format!("Connected — Room {code_str} ({relay_str})"));
     set_conn_error(None);
+    set_last_session_target(LastSessionTarget::RelayRoom {
+        relay_addr: relay_str.clone(),
+        code: code_str.clone(),
+        pass_hash64,
+        was_host: false,
+        lobby_public: COOP_LOBBY_PUBLIC.load(Ordering::Relaxed),
+    });
 
     tracing::info!(
         "[COOP] Joined room {code_str} via relay {relay_str} (host={host_peer_id:#x}, peers={})",
@@ -14451,6 +14671,9 @@ pub fn join_lobby(peer_addr: &str, player_name: &str) -> Result<String, String> 
     COOP_MODE.store(COOP_MODE_CLIENT, Ordering::Release);
     COOP_SESSION_GEN.fetch_add(1, Ordering::AcqRel);
     COOP_ACTIVE.store(true, Ordering::Release);
+    set_last_session_target(LastSessionTarget::DirectPeer {
+        addr: remote_str.clone(),
+    });
     tracing::info!("[COOP] Direct P2P Client joining {remote_str} (peer_id={local_id:#x})");
     Ok(remote_str)
 }
@@ -14462,6 +14685,20 @@ pub fn join_dedicated_server(
     server_addr: &str,
     player_name: &str,
     password: &str,
+    player_uid: &str,
+) -> Result<String, String> {
+    let pass_hash64 = if password.trim().is_empty() {
+        0
+    } else {
+        derive_static_room_code_and_hash(password.trim()).1
+    };
+    join_dedicated_server_with_hash_inner(server_addr, player_name, pass_hash64, player_uid)
+}
+
+fn join_dedicated_server_with_hash_inner(
+    server_addr: &str,
+    player_name: &str,
+    pass_hash64: u64,
     player_uid: &str,
 ) -> Result<String, String> {
     let resolved = resolve_socket_addr_fast(server_addr, DEFAULT_DEDICATED_SERVER_PORT)?;
@@ -14490,11 +14727,6 @@ pub fn join_dedicated_server(
             .map(|g| g.trim().to_owned())
             .filter(|s| !s.is_empty())
             .unwrap_or_else(active_auto_join_player_uid)
-    };
-    let pass_hash64 = if password.trim().is_empty() {
-        0
-    } else {
-        derive_static_room_code_and_hash(password.trim()).1
     };
 
     let auth_req = DedicatedAuthRequest {
@@ -14617,7 +14849,7 @@ pub fn join_dedicated_server(
         rt.remote_display = remote_str.clone();
         reset_runtime_session_fields(&mut rt);
         rt.is_dedicated_server = true;
-        rt.dedicated_player_uid = clean_uid;
+        rt.dedicated_player_uid = clean_uid.clone();
         rt.prefetched_udp_frames = prefetched;
         rt.last_rtt_ms = Some(handshake_rtt_ms);
         rt.seq = 1;
@@ -14680,6 +14912,11 @@ pub fn join_dedicated_server(
     COOP_MODE.store(COOP_MODE_CLIENT, Ordering::Release);
     COOP_SESSION_GEN.fetch_add(1, Ordering::AcqRel);
     COOP_ACTIVE.store(true, Ordering::Release);
+    set_last_session_target(LastSessionTarget::Dedicated {
+        addr: remote_str.clone(),
+        pass_hash64,
+        uid: clean_uid,
+    });
     tracing::info!("[COOP] Connected to Dedicated Server {remote_str} (peer_id={local_id:#x})");
     Ok(remote_str)
 }
@@ -14695,6 +14932,7 @@ pub fn start_join_dedicated_async(
         return false;
     }
     std::thread::spawn(move || {
+        let _guard = ResetBoolGuard(&COOP_CONNECTING);
         match join_dedicated_server(&server_addr, &player_name, &password, &player_uid) {
             Ok(remote) => push_async_toast(
                 "Dedicated Server".to_owned(),
@@ -14702,7 +14940,6 @@ pub fn start_join_dedicated_async(
             ),
             Err(e) => push_async_toast("Dedicated Server".to_owned(), e),
         }
-        COOP_CONNECTING.store(false, Ordering::Release);
     });
     true
 }
@@ -15133,6 +15370,7 @@ pub fn leave_lobby() -> Vec<u64> {
     COOP_SERVER_POLICY_FLAGS.store(0, Ordering::Release);
     COOP_HOST_STORY_SYNC.store(false, Ordering::Release);
     COOP_HOST_STORY_WANTED_SYNC.store(false, Ordering::Release);
+    COOP_STORY_MISSION_ACTIVE.store(false, Ordering::Release);
     COOP_KEEPALIVE_GEN.fetch_add(1, Ordering::AcqRel);
     COOP_NAT_ASSIST_GEN.fetch_add(1, Ordering::AcqRel);
     clear_hud_snapshot();
@@ -15278,12 +15516,117 @@ pub fn leave_lobby() -> Vec<u64> {
     to_despawn
 }
 
+/// Leaves any active lobby cleanly when initiated by the user, clearing one-click reconnect state.
+pub fn leave_lobby_and_clear_reconnect() -> Vec<u64> {
+    clear_last_session_target();
+    leave_lobby()
+}
+
 /// Safe shutdown helper called on DLL unload / hook uninstall.
 pub fn shutdown() {
     stop_lan_discovery();
     let _ = leave_lobby();
     stop_embedded_relay();
     let _ = drain_pending_despawns();
+}
+
+/// Non-blocking shutdown helper for game exit (`last_things()` / `DLL_PROCESS_DETACH`):
+/// dispatches `PKT_BYE` + `LeaveRoom` immediately when the runtime mutex isn't contended,
+/// resets session atomics, and signals embedded relays via `stop_detached()` without joining threads.
+pub fn shutdown_cleanly_nonblocking() {
+    stop_lan_discovery();
+    COOP_ACTIVE.store(false, Ordering::Release);
+    COOP_SESSION_GEN.fetch_add(1, Ordering::AcqRel);
+    COOP_KEEPALIVE_GEN.fetch_add(1, Ordering::AcqRel);
+    COOP_NAT_ASSIST_GEN.fetch_add(1, Ordering::AcqRel);
+    COOP_MODE.store(COOP_MODE_OFF, Ordering::Release);
+    COOP_PEER_COUNT.store(0, Ordering::Release);
+    COOP_EMBEDDED_RELAY_PORT.store(0, Ordering::Release);
+    if let Ok(mut slot) = STANDALONE_EMBEDDED_RELAY.try_lock()
+        && let Some(h) = slot.take()
+    {
+        h.stop_detached();
+    }
+    if let Ok(mut rt) = COOP_RUNTIME.try_lock() {
+        let sock_v6 = rt.socket.take();
+        let sock_v4 = rt.ipv4_socket.take();
+        rt.beacon_tx_socket = None;
+        rt.beacon_tx_v6_socket = None;
+        let bye = CoopPacket {
+            kind: PKT_BYE,
+            peer_id: rt.local_peer_id,
+            name: rt.player_name.clone(),
+            platform: PlatformTag::PcWindows,
+            room_code: rt.room_code,
+            ..CoopPacket::default()
+        }
+        .encode();
+        let send_any = |bytes: &[u8], target: SocketAddr| {
+            let dst = canonicalize_socket_addr(target);
+            match dst {
+                SocketAddr::V4(v4) => {
+                    if let Some(ref s4) = sock_v4 {
+                        let _ = s4.send_to(bytes, SocketAddr::V4(v4));
+                    } else if let Some(ref s) = sock_v6 {
+                        if s.local_addr().is_ok_and(|a| a.is_ipv6()) {
+                            let mapped = SocketAddr::V6(SocketAddrV6::new(
+                                v4.ip().to_ipv6_mapped(),
+                                v4.port(),
+                                0,
+                                0,
+                            ));
+                            let _ = s.send_to(bytes, mapped);
+                        } else {
+                            let _ = s.send_to(bytes, SocketAddr::V4(v4));
+                        }
+                    }
+                }
+                SocketAddr::V6(v6) => {
+                    if let Some(ref s) = sock_v6 {
+                        let _ = s.send_to(bytes, SocketAddr::V6(v6));
+                    }
+                }
+            }
+        };
+        if let Some(r_addr) = rt.relay_addr
+            && !rt.room_code.is_zero()
+        {
+            let fwd_bye = RelayMessage::RelayForward {
+                room_code: rt.room_code,
+                sender_peer_id: rt.local_peer_id,
+                target_peer_id: 0,
+                payload: bye.to_vec(),
+            }
+            .encode();
+            send_any(&fwd_bye, r_addr);
+            let leave = RelayMessage::LeaveRoom {
+                room_code: rt.room_code,
+                peer_id: rt.local_peer_id,
+            }
+            .encode();
+            send_any(&leave, r_addr);
+        }
+        if let Some(host) = rt.host_addr {
+            send_any(&bye, host);
+        }
+        for peer in &rt.peers {
+            send_any(&bye, peer.addr);
+        }
+        rt.mode = COOP_MODE_OFF;
+        rt.host_peer_id = 0;
+        rt.host_addr = None;
+        rt.relay_addr = None;
+        rt.relay_display.clear();
+        rt.room_code = RoomCode::ZERO;
+        rt.bind_display.clear();
+        rt.lan_ipv4_display.clear();
+        rt.ipv6_display.clear();
+        rt.remote_display.clear();
+        reset_runtime_session_fields(&mut rt);
+        if let Some(h) = rt.embedded_relay.take() {
+            h.stop_detached();
+        }
+    }
 }
 
 /// Spawns a REAL IPv6 `[::1]` loopback UDP `MYCP` v3 test peer at 30 Hz.
@@ -16618,6 +16961,7 @@ fn teardown_runtime_for_disconnect_locked(
     COOP_SERVER_POLICY_FLAGS.store(0, Ordering::Release);
     COOP_HOST_STORY_SYNC.store(false, Ordering::Release);
     COOP_HOST_STORY_WANTED_SYNC.store(false, Ordering::Release);
+    COOP_STORY_MISSION_ACTIVE.store(false, Ordering::Release);
     let standalone_port = STANDALONE_EMBEDDED_RELAY
         .try_lock()
         .ok()
@@ -16897,14 +17241,11 @@ pub fn tick_network_and_peers(local: &LocalCoopFrame) -> CoopTickActions {
     }
     let has_despawns = COOP_HAS_PENDING_DESPAWNS.load(Ordering::Acquire);
     let has_toasts = COOP_HAS_ASYNC_TOASTS.load(Ordering::Acquire);
-    let force_ws_clear = COOP_FORCE_WORLD_SYNC_CLEAR.swap(false, Ordering::AcqRel);
-    if !is_active() && !has_despawns && !has_toasts && !force_ws_clear {
+    let has_force_ws_clear = COOP_FORCE_WORLD_SYNC_CLEAR.load(Ordering::Acquire);
+    if !is_active() && !has_despawns && !has_toasts && !has_force_ws_clear {
         return CoopTickActions::default();
     }
     let mut actions = CoopTickActions::default();
-    if force_ws_clear {
-        actions.world_sync_clear = true;
-    }
     if has_despawns {
         actions.despawn_entities.extend(drain_pending_despawns());
     }
@@ -16912,13 +17253,34 @@ pub fn tick_network_and_peers(local: &LocalCoopFrame) -> CoopTickActions {
         actions.toasts.extend(drain_async_toasts());
     }
     if !is_active() {
+        if has_force_ws_clear && COOP_FORCE_WORLD_SYNC_CLEAR.swap(false, Ordering::AcqRel) {
+            actions.world_sync_clear = true;
+        }
         return actions;
     }
     let now = Instant::now();
     let now_ms = coop_now_ms();
-    let Ok(mut rt) = COOP_RUNTIME.try_lock() else {
-        return actions;
+    let mut rt = match COOP_RUNTIME.try_lock() {
+        Ok(g) => g,
+        Err(std::sync::TryLockError::WouldBlock) => return actions,
+        Err(std::sync::TryLockError::Poisoned(e)) => {
+            let mut poisoned = e.into_inner();
+            COOP_RUNTIME.clear_poison();
+            let embedded = teardown_runtime_for_disconnect_locked(
+                &mut poisoned,
+                &mut actions,
+                "Online session recovered from internal mutex error — disconnected.",
+            );
+            drop(poisoned);
+            if let Some(handle) = embedded {
+                handle.stop();
+            }
+            return actions;
+        }
     };
+    if COOP_FORCE_WORLD_SYNC_CLEAR.swap(false, Ordering::AcqRel) {
+        actions.world_sync_clear = true;
+    }
     if rt.mode == COOP_MODE_OFF {
         return actions;
     }
@@ -17029,6 +17391,7 @@ pub fn tick_network_and_peers(local: &LocalCoopFrame) -> CoopTickActions {
     let mut relay_removed_peers: Vec<(u32, bool)> = Vec::new();
     let mut host_migrated: Option<(RoomCode, u32, u32)> = None;
     let mut direct_ping_replies: Vec<(SocketAddr, u32, u64)> = Vec::new();
+    let mut direct_pong_rx: Vec<(SocketAddr, u32)> = Vec::new();
     let mut rejoined_room: Option<u32> = None;
     let mut need_late_join_bag_push = false;
     let mut late_join_party_targets: Vec<(u32, Option<SocketAddr>)> = Vec::new();
@@ -17072,9 +17435,11 @@ pub fn tick_network_and_peers(local: &LocalCoopFrame) -> CoopTickActions {
         let Some(sock) = sock_opt else {
             continue;
         };
+        let mut consecutive_sock_errs = 0u8;
         for _ in 0..MAX_UDP_DRAIN_PER_SOCKET {
             match sock.recv_from(&mut buf) {
                 Ok((n, raw_src)) if n >= 8 => {
+                    consecutive_sock_errs = 0;
                     let src = canonicalize_socket_addr(raw_src);
                     if buf[0..4] == RELAY_MAGIC && buf[4] == RELAY_PROTO_VER {
                         if let Some(rmsg) = RelayMessage::decode(&buf[..n]) {
@@ -17182,14 +17547,14 @@ pub fn tick_network_and_peers(local: &LocalCoopFrame) -> CoopTickActions {
                                     observed_addr,
                                     ..
                                 } if from_expected_ctrl => {
-                                    let sample = now_ms.saturating_sub(client_ms).min(9999) as u32;
+                                    let sample = now_ms.saturating_sub(client_ms).min(2_000) as u32;
                                     rtt_samples.push(sample);
                                     observed_public_update = Some(observed_addr);
                                 }
                                 RelayMessage::Heartbeat { tx_stamp_ms, .. }
                                     if from_expected_ctrl =>
                                 {
-                                    let sample = (now_ms as u32).wrapping_sub(tx_stamp_ms).min(9999);
+                                    let sample = (now_ms as u32).wrapping_sub(tx_stamp_ms).min(2_000);
                                     rtt_samples.push(sample);
                                 }
                                 RelayMessage::Ping { nonce, client_ms } => {
@@ -17199,9 +17564,13 @@ pub fn tick_network_and_peers(local: &LocalCoopFrame) -> CoopTickActions {
                                         direct_ping_replies.push((src, nonce, client_ms));
                                     }
                                 }
-                                RelayMessage::Pong { client_ms, .. } if from_expected_ctrl => {
-                                    let sample = now_ms.saturating_sub(client_ms).min(9999) as u32;
-                                    rtt_samples.push(sample);
+                                RelayMessage::Pong { client_ms, .. } => {
+                                    let sample = now_ms.saturating_sub(client_ms).min(2_000) as u32;
+                                    if from_expected_ctrl {
+                                        rtt_samples.push(sample);
+                                    } else if direct_pong_rx.len() < 16 {
+                                        direct_pong_rx.push((src, sample));
+                                    }
                                 }
                                 RelayMessage::PeerRemoved {
                                     peer_id, banned, ..
@@ -17268,6 +17637,10 @@ pub fn tick_network_and_peers(local: &LocalCoopFrame) -> CoopTickActions {
                     break;
                 }
                 Err(_) => {
+                    consecutive_sock_errs = consecutive_sock_errs.saturating_add(1);
+                    if consecutive_sock_errs >= 3 {
+                        break;
+                    }
                     // Transient Windows UDP ICMP/oversize error — keep draining active peers!
                     continue;
                 }
@@ -17295,8 +17668,24 @@ pub fn tick_network_and_peers(local: &LocalCoopFrame) -> CoopTickActions {
         refresh_status_cache_from_rt(&rt);
     }
     if let Some(host_id) = rejoined_room {
-        if rt.mode == COOP_MODE_CLIENT && host_id != 0 {
+        if host_id != 0 {
             rt.host_peer_id = host_id;
+            if rt.mode == COOP_MODE_HOST && host_id != rt.local_peer_id {
+                rt.mode = COOP_MODE_CLIENT;
+                COOP_MODE.store(COOP_MODE_CLIENT, Ordering::Release);
+                COOP_HOST_STORY_SYNC.store(false, Ordering::Release);
+                COOP_HOST_STORY_WANTED_SYNC.store(false, Ordering::Release);
+                COOP_STORY_MISSION_ACTIVE.store(false, Ordering::Release);
+                rt.world_sync_active = false;
+                if rt.world_sync_had_entities {
+                    actions.world_sync_clear = true;
+                }
+                actions.toasts.push((
+                    "Online Co-Op".to_owned(),
+                    "Rejoined as Guest — Host ownership transferred.".to_owned(),
+                ));
+                refresh_status_cache_from_rt(&rt);
+            }
         }
         if rt.relay_rejoin_attempts > 0 {
             tracing::info!("[COOP] Re-registered in room cleanly after NAT/timeout rebind");
@@ -17310,6 +17699,23 @@ pub fn tick_network_and_peers(local: &LocalCoopFrame) -> CoopTickActions {
     for (ping_src, nonce, client_ms) in direct_ping_replies {
         let pong = RelayMessage::Pong { nonce, client_ms }.encode();
         let _ = send_udp_locked(&rt, &pong, ping_src);
+    }
+    for (pong_src, sample_ms) in direct_pong_rx {
+        let has_relay = rt.relay_addr.is_some();
+        if let Some(peer) = rt.peers.iter_mut().find(|p| {
+            p.addr == pong_src
+                || p.punch_public_addr == Some(pong_src)
+                || p.punch_lan_addr == Some(pong_src)
+        }) {
+            peer.addr = pong_src;
+            peer.last_direct_rx = Some(now);
+            peer.direct_rx_streak = peer.direct_rx_streak.saturating_add(1);
+            if !has_relay || peer.direct_rx_streak >= 2 {
+                peer.direct_verified = true;
+            }
+            peer.rtt_ms = sample_ms.min(2_000) as u16;
+            rtt_samples.push(sample_ms.min(2_000));
+        }
     }
     if let Some((mig_rc, new_host_id, prev_host_id)) = host_migrated
         && (mig_rc == rt.room_code || rt.room_code.is_zero() || mig_rc.is_zero())
@@ -17330,9 +17736,15 @@ pub fn tick_network_and_peers(local: &LocalCoopFrame) -> CoopTickActions {
         };
         if new_host_id == rt.local_peer_id && rt.mode != COOP_MODE_HOST {
             rt.mode = COOP_MODE_HOST;
+            rt.host_addr = None;
             COOP_MODE.store(COOP_MODE_HOST, Ordering::Release);
             COOP_HOST_WORLD_POLICY_LOCKED.store(false, Ordering::Release);
             COOP_HOST_SHARED_WANTED.store(false, Ordering::Release);
+            COOP_HOST_FRIENDLY_FIRE.store(false, Ordering::Release);
+            COOP_HOST_FAIR_PLAY.store(false, Ordering::Release);
+            COOP_STORY_MISSION_ACTIVE.store(false, Ordering::Release);
+            reconcile_designated_story_partner_locked(&mut rt);
+            broadcast_friendly_fire_state_locked(&mut rt);
             rt.last_room_meta_tx = Some(now);
             send_room_meta_locked(&rt, !rt.peers.is_empty());
             need_immediate_state_tx = true;
@@ -17461,9 +17873,42 @@ pub fn tick_network_and_peers(local: &LocalCoopFrame) -> CoopTickActions {
     for (_err_src, code, msg) in relay_errors {
         match code {
             RoomErrorCode::RoomNotFound => {
+                // If an active direct-P2P hole-punched path is live with >=1 distinct peer IP/port,
+                // keep the session alive by downgrading smoothly to pure Direct-P2P!
+                let can_failover_direct = rt.relay_addr.is_some_and(|r_addr| {
+                    !rt.peers.is_empty()
+                        && rt.peers.iter().any(|p| {
+                            p.addr != r_addr
+                                && p.direct_verified
+                                && p.last_direct_rx
+                                    .is_some_and(|t| now.duration_since(t) < Duration::from_secs(10))
+                        })
+                });
+                if can_failover_direct {
+                    let prev_relay = rt.relay_addr;
+                    rt.relay_addr = None;
+                    rt.relay_display.clear();
+                    rt.room_code = RoomCode::ZERO;
+                    rt.host_addr = if rt.mode == COOP_MODE_CLIENT {
+                        rt.peers
+                            .iter()
+                            .find(|p| p.peer_id == rt.host_peer_id && prev_relay != Some(p.addr))
+                            .or_else(|| rt.peers.iter().find(|p| prev_relay != Some(p.addr)))
+                            .map(|p| p.addr)
+                    } else {
+                        None
+                    };
+                    COOP_KEEPALIVE_GEN.fetch_add(1, Ordering::AcqRel);
+                    let notice = "Relay room closed — switched to Direct P2P cleanly.".to_owned();
+                    push_chat_locked(&mut rt, "Online Co-Op".to_owned(), notice.clone());
+                    actions.toasts.push(("Online Co-Op".to_owned(), notice));
+                    refresh_status_cache_from_rt(&rt);
+                    continue;
+                }
                 tracing::warn!(
                     "[COOP] Relay reported RoomNotFound ({msg}) — auto-disconnecting cleanly"
                 );
+                save_last_session_from_rt(&rt);
                 let embedded = teardown_runtime_for_disconnect_locked(
                     &mut rt,
                     &mut actions,
@@ -17482,6 +17927,7 @@ pub fn tick_network_and_peers(local: &LocalCoopFrame) -> CoopTickActions {
                     "You were kicked from this lobby by the host."
                 };
                 tracing::warn!("[COOP] Relay reported {code:?} ({msg}) — disconnecting cleanly");
+                clear_last_session_target();
                 let embedded =
                     teardown_runtime_for_disconnect_locked(&mut rt, &mut actions, notice);
                 drop(rt);
@@ -17495,13 +17941,22 @@ pub fn tick_network_and_peers(local: &LocalCoopFrame) -> CoopTickActions {
                     && !rt.room_code.is_zero()
                 {
                     if now_ms.saturating_sub(rt.last_relay_rejoin_ms) >= 2_000 {
-                        if rt.relay_rejoin_attempts < 3 {
+                        if rt.relay_rejoin_attempts < 4 {
                             rt.relay_rejoin_attempts += 1;
                             rt.last_relay_rejoin_ms = now_ms;
-                            tracing::warn!(
-                                "[COOP] Relay reported NotInRoom — auto re-registering ({}/3)",
-                                rt.relay_rejoin_attempts
-                            );
+                            if rt.relay_rejoin_attempts == 4 {
+                                let new_pid = generate_peer_id();
+                                rt.local_peer_id = new_pid;
+                                COOP_LOCAL_PEER_ID.store(new_pid, Ordering::Release);
+                                tracing::warn!(
+                                    "[COOP] Relay reported NotInRoom — retrying with fresh peer_id {new_pid:#x} (4/4)"
+                                );
+                            } else {
+                                tracing::warn!(
+                                    "[COOP] Relay reported NotInRoom — auto re-registering ({}/4)",
+                                    rt.relay_rejoin_attempts
+                                );
+                            }
                             let rejoin = if rt.room_pass_hash64 != 0 {
                                 RelayMessage::JoinRoomWithSecret {
                                     room_code: rt.room_code,
@@ -17525,8 +17980,9 @@ pub fn tick_network_and_peers(local: &LocalCoopFrame) -> CoopTickActions {
                             let _ = send_udp_locked(&rt, &rejoin, r_addr);
                         } else {
                             tracing::warn!(
-                                "[COOP] Relay NotInRoom persisted after 3 retries — auto-disconnecting"
+                                "[COOP] Relay NotInRoom persisted after 4 retries — auto-disconnecting"
                             );
+                            save_last_session_from_rt(&rt);
                             let embedded = teardown_runtime_for_disconnect_locked(
                                 &mut rt,
                                 &mut actions,
@@ -19317,7 +19773,11 @@ pub fn tick_network_and_peers(local: &LocalCoopFrame) -> CoopTickActions {
                 actions.events.push(evt);
             }
             MycpPacket::WorldSync(ws) => {
-                if ws.host_peer_id != 0 && ws.host_peer_id != rt.local_peer_id {
+                if ws.host_peer_id != 0
+                    && ws.host_peer_id != rt.local_peer_id
+                    && !is_world_sync_authority()
+                    && (rt.host_peer_id == 0 || ws.host_peer_id == rt.host_peer_id)
+                {
                     // Merge & deduplicate `(is_veh, net_id)` across single or burst-coalesced delta
                     // WorldSync packets arriving in the same tick so duplicate traffic never spawns!
                     let merge_into = |target: &mut Vec<WorldSyncEntity>, incoming: Vec<WorldSyncEntity>| {
@@ -19370,6 +19830,15 @@ pub fn tick_network_and_peers(local: &LocalCoopFrame) -> CoopTickActions {
                         BagKind::PedAppearance {
                             ped_model_hash, ..
                         } => {
+                            let stale_ooo = peer.ped_bag_seq != 0
+                                && peer.last_ped_bag.is_some()
+                                && {
+                                    let behind = peer.ped_bag_seq.wrapping_sub(bag_pkt.bag_seq);
+                                    behind > 0 && behind <= 16
+                                };
+                            if stale_ooo {
+                                continue;
+                            }
                             // Always keep `peer.ped_model` authoritative from `PedAppearance` bags too
                             // so peers never remain stuck on an outdated or fallback ped model (`#1201` Bug A)!
                             if ped_model_hash != 0 {
@@ -19388,6 +19857,15 @@ pub fn tick_network_and_peers(local: &LocalCoopFrame) -> CoopTickActions {
                             }
                         }
                         BagKind::VehicleAppearance { .. } => {
+                            let stale_ooo = peer.veh_bag_seq != 0
+                                && peer.last_veh_bag.is_some()
+                                && {
+                                    let behind = peer.veh_bag_seq.wrapping_sub(bag_pkt.bag_seq);
+                                    behind > 0 && behind <= 16
+                                };
+                            if stale_ooo {
+                                continue;
+                            }
                             peer.veh_type_icon = rx_ext.veh_type_icon;
                             let is_new_content = peer.last_veh_bag.is_none()
                                 || bag_digest != peer.last_veh_bag_digest;
@@ -19829,7 +20307,7 @@ pub fn tick_network_and_peers(local: &LocalCoopFrame) -> CoopTickActions {
                                     rt.rx_blip_reasm_mask |= bit;
                                     rt.rx_blip_reasm_chunks.push((chunk_index, blips));
                                 }
-                                let full_mask = (1u8 << total_chunks) - 1;
+                                let full_mask = ((1u16 << total_chunks) - 1) as u8;
                                 if rt.rx_blip_reasm_mask == full_mask {
                                     rt.rx_blip_reasm_chunks.sort_by_key(|(ci, _)| *ci);
                                     let mut merged = Vec::new();
@@ -19886,7 +20364,7 @@ pub fn tick_network_and_peers(local: &LocalCoopFrame) -> CoopTickActions {
                                     rt.rx_obj_reasm_mask |= bit;
                                     rt.rx_obj_reasm_chunks.push((chunk_index, objects));
                                 }
-                                let full_mask = (1u8 << total_chunks) - 1;
+                                let full_mask = ((1u16 << total_chunks) - 1) as u8;
                                 if rt.rx_obj_reasm_mask == full_mask {
                                     rt.rx_obj_reasm_chunks.sort_by_key(|(ci, _)| *ci);
                                     let mut merged = Vec::new();
@@ -21341,7 +21819,11 @@ pub fn tick_network_and_peers(local: &LocalCoopFrame) -> CoopTickActions {
         let has_relay = rt.relay_addr.is_some() && !rt.room_code.is_zero();
         let mut need_relay_tx = false;
         if rt.peers.is_empty() {
-            sent_any = send_raw_to_all_locked(&rt, &pkt);
+            let solo_relay_host =
+                has_relay && !rt.is_dedicated_server && rt.mode == COOP_MODE_HOST;
+            if !solo_relay_host {
+                sent_any = send_raw_to_all_locked(&rt, &pkt);
+            }
         } else {
             let local_valid = is_valid_world_pos(local.pos);
             let mut direct_addrs: Vec<SocketAddr> = Vec::with_capacity(rt.peers.len());
@@ -21433,6 +21915,11 @@ pub fn tick_network_and_peers(local: &LocalCoopFrame) -> CoopTickActions {
             }
             .encode();
             let _ = send_udp_locked(&rt, &ping, r_addr);
+            for peer in &rt.peers {
+                if peer.direct_verified && peer.addr != r_addr {
+                    let _ = send_udp_locked(&rt, &ping, peer.addr);
+                }
+            }
         }
 
         // Seamless < 2.5 s direct failover back to relay + 3-path background hole-punch upgrade!
@@ -31818,6 +32305,105 @@ mod tests {
 
         let _ = leave_lobby();
         set_session_mode(CoopSessionMode::SharedWorld);
+        let _ = drain_pending_despawns();
+        let _ = drain_async_toasts();
+    }
+
+    #[test]
+    fn block1_and_block2_demotion_direct_failover_and_reconnect_target() {
+        let _guard = crate::TEST_INPUT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = leave_lobby_and_clear_reconnect();
+        stop_embedded_relay();
+        stop_lan_discovery();
+
+        // 1. Mock relay accepts `CreateRoom`, returns `RoomCreated`.
+        let mock_rly = UdpSocket::bind("127.0.0.1:0").expect("bind mock relay");
+        mock_rly.set_read_timeout(Some(Duration::from_millis(800))).unwrap();
+        let rly_addr = mock_rly.local_addr().unwrap();
+        let srv_handle = std::thread::spawn(move || {
+            let mut buf = [0u8; 2048];
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while Instant::now() < deadline {
+                if let Ok((n, src)) = mock_rly.recv_from(&mut buf)
+                    && let Some(RelayMessage::CreateRoom { peer_id, .. }) = RelayMessage::decode(&buf[..n])
+                {
+                    let code = RoomCode::parse("K7M-9P2").unwrap();
+                    let created = RelayMessage::RoomCreated {
+                        room_code: code,
+                        assigned_slot: 0,
+                        public_addr: WireAddr::from_socket_addr(src),
+                    }
+                    .encode();
+                    let _ = mock_rly.send_to(&created, src);
+                    return (mock_rly, src, code, peer_id);
+                }
+            }
+            panic!("CreateRoom did not arrive at mock relay");
+        });
+        let code_str = create_room(&rly_addr.to_string(), "TestHost").expect("create_room");
+        assert_eq!(code_str, "K7M-9P2");
+        let (mock_rly, client_sa, room_code, local_pid) = srv_handle.join().unwrap();
+
+        // 2. If relay reports another peer owns the room on `RoomJoined`, local Host demotes to Client.
+        let rj = RelayMessage::RoomJoined {
+            room_code,
+            host_peer_id: local_pid ^ 0x1234,
+            assigned_slot: 1,
+            public_addr: WireAddr::from_socket_addr(client_sa),
+            peers: Vec::new(),
+        }
+        .encode();
+        mock_rly.send_to(&rj, client_sa).unwrap();
+        std::thread::sleep(Duration::from_millis(15));
+        let demote_act = tick_network_and_peers(&LocalCoopFrame::default());
+        assert_eq!(current_mode(), COOP_MODE_CLIENT);
+        assert!(
+            demote_act.toasts.iter().any(|(_, b)| b.contains("Host ownership transferred")),
+            "expected Host->Client demotion toast, got {:?}",
+            demote_act.toasts
+        );
+
+        // 3. Direct peer on a distinct UDP endpoint promotes to `direct_verified`, keeping session
+        //    alive seamlessly via Direct P2P when relay returns `RoomNotFound`!
+        let direct_peer = UdpSocket::bind("127.0.0.1:0").expect("bind direct peer");
+        let peer_id = local_pid ^ 0x5678;
+        for seq in 1..=2u16 {
+            let st = CoopPacket {
+                kind: PKT_STATE,
+                peer_id,
+                name: "Buddy".into(),
+                room_code,
+                pos: [120.0, 220.0, 12.0],
+                health_pct: 100,
+                seq,
+                ..CoopPacket::default()
+            }
+            .encode();
+            direct_peer.send_to(&st, client_sa).unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(15));
+        let _ = tick_network_and_peers(&LocalCoopFrame::default());
+
+        let err = RelayMessage::RoomError {
+            code: RoomErrorCode::RoomNotFound,
+            msg: "Restarting".into(),
+        }
+        .encode();
+        mock_rly.send_to(&err, client_sa).unwrap();
+        std::thread::sleep(Duration::from_millis(15));
+        let failover_act = tick_network_and_peers(&LocalCoopFrame::default());
+        assert!(is_active(), "active direct-P2P peer must survive relay RoomNotFound");
+        assert!(status().room_code.is_empty(), "relay room_code must clear after Direct-P2P failover");
+        assert!(
+            failover_act.toasts.iter().any(|(_, b)| b.contains("Direct P2P")),
+            "expected Direct P2P failover toast, got {:?}",
+            failover_act.toasts
+        );
+
+        // 4. Explicit user leave clears reconnect target while drop preserves it.
+        let _ = leave_lobby_and_clear_reconnect();
+        assert!(has_last_session_target().is_none());
+
         let _ = drain_pending_despawns();
         let _ = drain_async_toasts();
     }

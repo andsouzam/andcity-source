@@ -2579,6 +2579,15 @@
     "setting.full_reflections.label": "Reflections in full detail",
     "setting.full_reflections.about": "Traces reflections on water, glass and wet ground for every pixel at every quality preset, as the title does at its highest setting alone. Costs frames.",
     "look.start.rt_far_objects.label": "Far RT reflections",
-    "look.start.rt_far_objects.about": "Includes moving vehicles and pedestrians in ray-traced reflections from farther away at every quality level (opt-in; increases CPU overhead). Takes effect at the next start."
+    "look.start.rt_far_objects.about": "Includes moving vehicles and pedestrians in ray-traced reflections from farther away at every quality level (opt-in; increases CPU overhead). Takes effect at the next start.",
+    "online.reconnect": "Reconnect last session",
+    "online.reconnect.about": "Rejoins the previous room or server after a connection drop or crash.",
+    "online.story_sync": "Story mode sync",
+    "online.story_sync.about": "Shares mission progress, cutscenes, objectives and world events with the host.",
+    "online.proximity_traffic": "Sync world traffic & NPCs",
+    "online.proximity_traffic.about": "Synchronizes nearby cars and pedestrians around players with the host.",
+    "online.session_hud": "Top session bar",
+    "online.session_hud.about": "Shows a compact status pill at the top of the screen while a session is active.",
+    "online.done.reconnecting": "Reconnecting to previous session..."
   }
 }

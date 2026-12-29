@@ -2169,7 +2169,7 @@ fn v410_combat_vehicle_flags_tire_mask_and_mission_objective_c99_parity() {
         "#define MYCP_EVT_GUNSHOT               14u",
         "#define MYCP_EVT_EXPLOSION_EX          15u",
         "#define MYCP_EVT_MISSION_OBJECTIVE     16u",
-        "#define MYCP_WORLD_SYNC_MAX_PER_PACKET 36u",
+        "#define MYCP_WORLD_SYNC_MAX_PER_PACKET 34u",
         "#define MYCP_WORLD_SYNC_MAX_VEHS       64u",
         "#define MYCP_WORLD_SYNC_MAX_PEDS       64u",
         "#define MYCP_WORLD_SYNC_MAX_TOTAL      128u",
@@ -2645,4 +2645,41 @@ fn v420_master_list_and_server_rpc_events_wire_roundtrip() {
         }
     }
     assert_eq!(reconstructed, entries);
+}
+
+#[test]
+fn decode_world_sync_handles_legacy_35_entry_c99_flags_trailer_without_corruption() {
+    use darner_mp::{
+        COOP_MAGIC, COOP_PROTO_VER, PKT_WORLD_SYNC, WORLD_SYNC_ENTRY_SIZE,
+        WORLD_SYNC_MAX_PER_PACKET, decode_world_sync,
+    };
+    let raw_vc = 35usize;
+    let raw_pc = 0usize;
+    let raw_total = raw_vc + raw_pc;
+    let wire_base_len = 12 + raw_total * WORLD_SYNC_ENTRY_SIZE;
+    let mut buf = Vec::with_capacity(wire_base_len + raw_total);
+    buf.extend_from_slice(&COOP_MAGIC);
+    buf.push(COOP_PROTO_VER);
+    buf.push(PKT_WORLD_SYNC);
+    buf.push(raw_vc as u8);
+    buf.push(raw_pc as u8);
+    buf.extend_from_slice(&0x1234_5678u32.to_le_bytes());
+    for i in 0..raw_total {
+        buf.extend_from_slice(&(5000 + i as u32).to_le_bytes());
+        buf.extend_from_slice(&(0xA000_0000_0000_0001u64 + i as u64).to_le_bytes());
+        buf.extend_from_slice(&(100.0f32 + i as f32).to_le_bytes());
+        buf.extend_from_slice(&200.0f32.to_le_bytes());
+        buf.extend_from_slice(&30.0f32.to_le_bytes());
+        buf.extend_from_slice(&0i16.to_le_bytes());
+        buf.extend_from_slice(&[0u8; 6]);
+    }
+    for i in 0..raw_total {
+        buf.push(if i == 0 { 0x81 } else { 0x03 });
+    }
+    let (host, ents) = decode_world_sync(&buf).expect("legacy 35-entry packet should decode cleanly");
+    assert_eq!(host, 0x1234_5678);
+    assert_eq!(ents.len(), WORLD_SYNC_MAX_PER_PACKET);
+    assert_eq!(ents[0].flags, 0x81);
+    assert_eq!(ents[1].flags, 0x03);
+    assert_eq!(ents[33].flags, 0x03);
 }

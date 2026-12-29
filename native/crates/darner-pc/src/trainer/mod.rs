@@ -1631,6 +1631,10 @@ pub(crate) fn set_map_active(on: bool) {
     }
 }
 
+pub(crate) fn landing_in_progress() -> bool {
+    LANDING_IN_PROGRESS.load(Ordering::Relaxed)
+}
+
 pub(crate) fn set_fullscreen_map_active(on: bool) {
     let was = PAGE_MAP_ACTIVE.swap(on, Ordering::Relaxed);
     if on && !was {

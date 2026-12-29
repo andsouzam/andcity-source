@@ -7536,23 +7536,44 @@ static SAFE_MEM_IMAGE_LO: std::sync::atomic::AtomicUsize = std::sync::atomic::At
 
 static SAFE_MEM_IMAGE_HI: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
+/// Registers the loaded game image span `[lo, hi)` so code/global tables within it stay
+/// non-volatile while heap/pool/sparse pages remain subject to short TTLs and volatile bumps.
+#[inline]
+pub fn set_safe_mem_image_bounds(lo: usize, hi: usize) {
+    if hi > lo {
+        SAFE_MEM_IMAGE_LO.store(lo, std::sync::atomic::Ordering::Release);
+        SAFE_MEM_IMAGE_HI.store(hi, std::sync::atomic::Ordering::Release);
+        bump_safe_mem_epoch();
+    } else {
+        SAFE_MEM_IMAGE_LO.store(0, std::sync::atomic::Ordering::Release);
+        SAFE_MEM_IMAGE_HI.store(0, std::sync::atomic::Ordering::Release);
+    }
+}
+
 /// `GH #106` + `GH #128`: current title main-tick sequence & explicit volatile transition counter.
-/// Expiring non-image pages every single frame (`60–140 Hz`) caused thousands of kernel
-/// `VirtualQuery` (VAD-lock) syscalls/sec during driving (`Engine Power` / `Tire Grip`) and open
-/// menus. Instead, large committed heaps refresh every ~3 s (`180` ticks), small sparse tiles
-/// (`<= 256 KiB`) refresh every ~0.5 s (`30` ticks), and any character/cutscene/transition event
-/// bumps `SAFE_MEM_VOLATILE_GEN` immediately.
+/// Expiring non-image pages every single frame caused thousands of `VirtualQuery` (VAD-lock)
+/// syscalls/sec, while multi-second TTLs risk reading recycled/freed pool/outfit/entity allocations
+/// across teleports or object churn. Refresh small sparse tiles (`<= 256 KiB`) every `4` ticks,
+/// larger committed heaps every `15` ticks, and invalidate immediately on transitions via
+/// `bump_safe_mem_volatile_gen()`.
 const SAFE_MEM_SPARSE_TILE_MAX_BYTES: usize = 256 * 1024;
 
-const SAFE_MEM_SPARSE_TTL_TICKS: u64 = 30;
+const SAFE_MEM_SPARSE_TTL_TICKS: u64 = 4;
 
-const SAFE_MEM_HEAP_TTL_TICKS: u64 = 180;
+const SAFE_MEM_HEAP_TTL_TICKS: u64 = 15;
 
 static SAFE_MEM_TICK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 static SAFE_MEM_VOLATILE_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 static SAFE_MEM_VQ_CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Invalidates all non-image (volatile heap/pool/sparse-VA) cached page entries immediately.
+/// Call on teleports, mission transitions, entity bulk despawns, and loading-screen boundaries.
+#[inline]
+pub fn bump_safe_mem_volatile_gen() {
+    SAFE_MEM_VOLATILE_GEN.fetch_add(1, std::sync::atomic::Ordering::Release);
+}
 
 /// Called once per title main tick to advance tiered volatile page-cache TTLs without flushing
 /// every frame (`GH #128`).
@@ -7598,7 +7619,7 @@ impl PageCacheEntry {
             && cur < self.hi
             && (!need_write || self.writable)
             && (!self.volatile
-                || (self.vgen == vgen_now && (tick_now == 0 || tick_now < self.expires_tick)))
+                || (self.vgen == vgen_now && tick_now > 0 && tick_now < self.expires_tick))
     }
 }
 
@@ -7693,10 +7714,10 @@ fn query_page_cached(cur: usize, need_write: bool) -> Option<(usize, usize)> {
     } else {
         SAFE_MEM_HEAP_TTL_TICKS
     };
-    let expires_tick = if !volatile || tick_now == 0 {
+    let expires_tick = if !volatile {
         u64::MAX
     } else {
-        tick_now.saturating_add(ttl)
+        tick_now.max(1).saturating_add(ttl)
     };
     let entry = PageCacheEntry {
         lo,
@@ -7722,6 +7743,49 @@ fn query_page_cached(cur: usize, need_write: bool) -> Option<(usize, usize)> {
         return None;
     }
     Some((lo, hi))
+}
+
+#[cfg(test)]
+mod safe_mem_tests {
+    use super::*;
+
+    #[test]
+    fn volatile_pages_expire_on_short_ttl_and_volatile_gen_bump() {
+        let buf = Box::new([0u8; 4096]);
+        let ptr = buf.as_ptr() as usize;
+
+        note_safe_mem_tick(0);
+        bump_safe_mem_epoch();
+        let v0 = SAFE_MEM_VQ_CALLS.load(std::sync::atomic::Ordering::Relaxed);
+        assert!(query_page_cached(ptr, false).is_some());
+        let v1 = SAFE_MEM_VQ_CALLS.load(std::sync::atomic::Ordering::Relaxed);
+        assert!(v1 > v0, "first query should inspect VirtualQuery");
+
+        // `tick_now == 0` must never cache a volatile heap page forever (`u64::MAX` bug).
+        assert!(query_page_cached(ptr, false).is_some());
+        let v2 = SAFE_MEM_VQ_CALLS.load(std::sync::atomic::Ordering::Relaxed);
+        assert!(v2 > v1, "tick_now == 0 must not bypass volatile TTL");
+
+        note_safe_mem_tick(100);
+        assert!(query_page_cached(ptr, false).is_some());
+        let v3 = SAFE_MEM_VQ_CALLS.load(std::sync::atomic::Ordering::Relaxed);
+        assert!(query_page_cached(ptr, false).is_some());
+        let v4 = SAFE_MEM_VQ_CALLS.load(std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(v4, v3, "within TTL volatile page should hit thread-local cache");
+
+        bump_safe_mem_volatile_gen();
+        assert!(query_page_cached(ptr, false).is_some());
+        let v5 = SAFE_MEM_VQ_CALLS.load(std::sync::atomic::Ordering::Relaxed);
+        assert!(v5 > v4, "volatile gen bump must invalidate heap cache immediately");
+
+        note_safe_mem_tick(100 + SAFE_MEM_HEAP_TTL_TICKS + 1);
+        assert!(query_page_cached(ptr, false).is_some());
+        let v6 = SAFE_MEM_VQ_CALLS.load(std::sync::atomic::Ordering::Relaxed);
+        assert!(v6 > v5, "volatile heap TTL expiry must trigger fresh VirtualQuery");
+
+        set_safe_mem_image_bounds(0, 0);
+        note_safe_mem_tick(0);
+    }
 }
 
 fn is_readable_range(addr: usize, len: usize) -> bool {

@@ -673,6 +673,23 @@ impl RelayEngine {
         if self.rate_map.len() >= 8192 && !self.rate_map.contains_key(&src) {
             self.rate_map
                 .retain(|_, st| now.duration_since(st.window_start) < Duration::from_secs(2));
+            if self.rate_map.len() >= 8192 {
+                // Evict oldest window entries to enforce a strict memory cap under spoofed floods.
+                let mut excess = self.rate_map.len() - 8191;
+                let victims: Vec<SocketAddr> = self
+                    .rate_map
+                    .keys()
+                    .copied()
+                    .take(excess.min(1024))
+                    .collect();
+                for k in victims {
+                    self.rate_map.remove(&k);
+                    excess = excess.saturating_sub(1);
+                    if excess == 0 {
+                        break;
+                    }
+                }
+            }
         }
         let entry = self.rate_map.entry(src).or_insert(EndpointRateState {
             window_start: now,
@@ -706,6 +723,17 @@ impl RelayEngine {
         if self.unauth_ip_rate_map.len() >= 8192 && !self.unauth_ip_rate_map.contains_key(&ip) {
             self.unauth_ip_rate_map
                 .retain(|_, st| now.duration_since(st.window_start) < Duration::from_secs(2));
+            if self.unauth_ip_rate_map.len() >= 8192 {
+                let victims: Vec<IpAddr> = self
+                    .unauth_ip_rate_map
+                    .keys()
+                    .copied()
+                    .take(1024)
+                    .collect();
+                for k in victims {
+                    self.unauth_ip_rate_map.remove(&k);
+                }
+            }
         }
         let entry = self
             .unauth_ip_rate_map
@@ -1645,7 +1673,8 @@ impl RelayEngine {
                 Some(existing) => {
                     let can_reclaim = existing.peers.is_empty()
                         || (existing.creator_ip == src.ip()
-                            && existing.pass_hash64 == pass_hash64);
+                            && existing.pass_hash64 == pass_hash64
+                            && existing.peers.iter().all(|p| p.addr.ip() == src.ip()));
                     if !can_reclaim {
                         self.metrics
                             .packets_rejected
@@ -1771,10 +1800,20 @@ impl RelayEngine {
         join_pass_hash64: u64,
     ) {
         // `v4.2.9` (`P0-11`): Per-IP anti-bruteforce / anti-amplification throttle on `JoinRoom`.
-        if !self.check_unauth_ip_rate_limit(src.ip(), now).0 {
+        let (rl_ok, rl_notify) = self.check_unauth_ip_rate_limit(src.ip(), now);
+        if !rl_ok {
             self.metrics
                 .packets_rate_limited
                 .fetch_add(1, Ordering::Relaxed);
+            if rl_notify {
+                Self::send_error(
+                    sockets,
+                    sock_idx,
+                    src,
+                    RoomErrorCode::RateLimited,
+                    "Too many join attempts — wait a moment",
+                );
+            }
             return;
         }
         if peer_id == 0 {
@@ -1826,10 +1865,12 @@ impl RelayEngine {
             return;
         }
 
-        // Re-join / UDP retry idempotency for existing peer_id — strictly require matching source IP
-        // (`v4.2.9` `P0-11`) so a remote attacker on another IP cannot hijack the host's `peer_id`!
+        // Re-join / UDP retry idempotency for existing peer_id — require matching source IP OR an
+        // authenticated room secret (`pass_hash64 != 0` matched above) so Wi-Fi/CGNAT IP transitions
+        // recover seamlessly while blocking unauthenticated cross-IP `peer_id` hijacks (`v4.2.9` `P0-11`).
+        let secret_authenticated = room.pass_hash64 != 0 && join_pass_hash64 == room.pass_hash64;
         if let Some(existing) = room.peers.iter_mut().find(|p| p.peer_id == peer_id) {
-            if existing.addr.ip() != src.ip() {
+            if existing.addr.ip() != src.ip() && !secret_authenticated {
                 self.metrics
                     .packets_rejected
                     .fetch_add(1, Ordering::Relaxed);
@@ -1876,11 +1917,28 @@ impl RelayEngine {
             return;
         }
 
-        // Evict any stale ghost peer entry from the EXACT same SocketAddr (e.g. rapid crash/rejoin
-        // reusing the same NAT port with a fresh peer_id) so the relay never duplicates forwards!
+        // Evict any stale ghost peer entry from the EXACT same SocketAddr OR a crashed/restarted peer
+        // from the same IP sharing the same name (assigning a new ephemeral NAT port after restart)
+        // so full lobbies (e.g. 2P Story Co-Op) allow immediate crash recovery without waiting 60s!
         let before_ghost = room.peers.len();
-        room.peers
-            .retain(|p| !(p.addr == src && p.peer_id != peer_id));
+        room.peers.retain(|p| {
+            let exact_same_addr = p.addr == src && p.peer_id != peer_id;
+            let same_ip_restarted_ghost = p.peer_id != peer_id
+                && p.addr.ip() == src.ip()
+                && !name.is_empty()
+                && p.name.eq_ignore_ascii_case(&name)
+                && now.duration_since(p.last_seen) >= Duration::from_secs(2);
+            !(exact_same_addr || same_ip_restarted_ghost)
+        });
+        if room.peers.len() >= max_peers {
+            // Last-chance eviction when room is full: evict any silent stale peer (`>= 15s` quiet)
+            // from the same IP even if they changed display names after restarting.
+            room.peers.retain(|p| {
+                !(p.peer_id != peer_id
+                    && p.addr.ip() == src.ip()
+                    && now.duration_since(p.last_seen) >= Duration::from_secs(15))
+            });
+        }
         if room.peers.len() != before_ghost
             && !room.peers.is_empty()
             && !room.peers.iter().any(|p| p.peer_id == room.host_peer_id)
@@ -2155,6 +2213,7 @@ impl RelayServerHandle {
 
                 while !stop_bg.load(Ordering::Relaxed) {
                     let mut processed_any = false;
+                    let mut saw_fatal_err = false;
                     let mut now = Instant::now();
                     for sock_idx in 0..sockets.len() {
                         // Drain bursts up to 128 datagrams per socket per pass with zero mutexes.
@@ -2180,7 +2239,9 @@ impl RelayServerHandle {
                                     break;
                                 }
                                 Err(_) => {
-                                    // Transient ICMP Port Unreachable (WSAECONNRESET on Windows UDP) — never fatal!
+                                    // Track persistent non-WouldBlock socket errors across full batch
+                                    // iterations so a permanently broken socket backs off instead of 100% CPU spin.
+                                    saw_fatal_err = true;
                                     continue;
                                 }
                             }
@@ -2189,8 +2250,12 @@ impl RelayServerHandle {
 
                     engine.run_housekeeping(&sockets, Instant::now());
                     if !processed_any {
-                        // Event-driven kernel select/poll (sub-100 us wakeup on arrival, 10 ms housekeeping ceiling).
-                        wait_sockets_readable(&sockets, 10_000);
+                        if saw_fatal_err {
+                            thread::sleep(Duration::from_millis(2));
+                        } else {
+                            // Event-driven kernel select/poll (sub-100 us wakeup on arrival, 10 ms housekeeping ceiling).
+                            wait_sockets_readable(&sockets, 10_000);
+                        }
                     }
                 }
             })?;
@@ -2265,6 +2330,12 @@ impl RelayServerHandle {
         if let Some(handle) = self.thread.take() {
             let _ = handle.join();
         }
+    }
+
+    /// Signals shutdown without joining the worker thread (for nonblocking game-exit cleanup).
+    pub fn stop_detached(mut self) {
+        self.stop.store(true, Ordering::Release);
+        let _ = self.thread.take();
     }
 }
 
@@ -3575,5 +3646,93 @@ mod tests {
             room.peers[0].addr, host_src,
             "Host's SocketAddr must remain untouched after cross-IP hijack attempt"
         );
+    }
+
+    #[test]
+    fn crashed_peer_rejoin_with_new_port_evicts_ghost_and_allows_authenticated_ip_rebind() {
+        let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let s_slice = std::slice::from_ref(&sock);
+        let mut cfg = RelayConfig::default();
+        cfg.max_unauth_pps_per_ip = 128;
+        let mut engine = RelayEngine::new(cfg, 0, Arc::new(AtomicMetrics::default()));
+        let t0 = Instant::now();
+        let host_sa: SocketAddr = "198.51.100.10:41000".parse().unwrap();
+        let guest_old: SocketAddr = "203.0.113.20:51001".parse().unwrap();
+        let guest_new_port: SocketAddr = "203.0.113.20:59999".parse().unwrap();
+        let guest_new_ip: SocketAddr = "203.0.113.99:59999".parse().unwrap();
+        let secret = 0xCAFE_BABE_1234_5678u64;
+
+        engine.handle_create_room(
+            s_slice,
+            0,
+            host_sa,
+            t0,
+            100,
+            "Host".into(),
+            PlatformTag::PcWindows,
+            27015,
+            RoomCode::ZERO,
+            secret,
+        );
+        let code = *engine.rooms.keys().next().unwrap();
+        engine.rooms.get_mut(&code).unwrap().max_players = 2;
+
+        // Guest joins filling 2-player Story room.
+        engine.handle_join_room(
+            s_slice,
+            0,
+            guest_old,
+            t0,
+            code,
+            200,
+            "Friend".into(),
+            PlatformTag::PcWindows,
+            27015,
+            secret,
+        );
+        assert_eq!(engine.rooms.get(&code).unwrap().peers.len(), 2);
+
+        // Guest crashes & restarts with a NEW peer_id and NEW ephemeral UDP port after 3s:
+        // room is full (2/2), so ghost eviction must replace peer 200 rather than failing RoomFull!
+        let t1 = t0 + Duration::from_secs(3);
+        engine.handle_join_room(
+            s_slice,
+            0,
+            guest_new_port,
+            t1,
+            code,
+            201,
+            "Friend".into(),
+            PlatformTag::PcWindows,
+            27015,
+            secret,
+        );
+        let peers_after = &engine.rooms.get(&code).unwrap().peers;
+        assert_eq!(peers_after.len(), 2, "2P room must remain cleanly at 2 peers");
+        assert!(peers_after.iter().any(|p| p.peer_id == 201 && p.addr == guest_new_port));
+        assert!(!peers_after.iter().any(|p| p.peer_id == 200));
+
+        // Same peer_id 201 switches WAN IP while holding matching room secret -> allowed to rebind!
+        engine.handle_join_room(
+            s_slice,
+            0,
+            guest_new_ip,
+            t1 + Duration::from_secs(1),
+            code,
+            201,
+            "Friend".into(),
+            PlatformTag::PcWindows,
+            27015,
+            secret,
+        );
+        let p201 = engine
+            .rooms
+            .get(&code)
+            .unwrap()
+            .peers
+            .iter()
+            .find(|p| p.peer_id == 201)
+            .unwrap();
+        assert_eq!(p201.addr, guest_new_ip);
     }
 }

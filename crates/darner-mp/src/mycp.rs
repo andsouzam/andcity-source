@@ -2115,18 +2115,24 @@ pub fn decode_world_sync(buf: &[u8]) -> Option<(u32, Vec<WorldSyncEntity>)> {
     {
         return None;
     }
-    let vc = usize::from(buf[6]).min(WORLD_SYNC_MAX_PER_PACKET);
-    let pc = usize::from(buf[7]).min(WORLD_SYNC_MAX_PER_PACKET.saturating_sub(vc));
-    let total = vc + pc;
-    let base_len = 12 + total * WORLD_SYNC_ENTRY_SIZE;
-    if buf.len() < base_len {
+    let raw_vc = usize::from(buf[6]);
+    let raw_pc = usize::from(buf[7]);
+    let raw_total = raw_vc + raw_pc;
+    if raw_total > 36 {
         return None;
     }
-    let has_flags_trailer = total > 0 && buf.len() >= base_len + total;
+    let wire_base_len = 12 + raw_total * WORLD_SYNC_ENTRY_SIZE;
+    if buf.len() < wire_base_len {
+        return None;
+    }
+    let vc = raw_vc.min(WORLD_SYNC_MAX_PER_PACKET);
+    let pc = raw_pc.min(WORLD_SYNC_MAX_PER_PACKET.saturating_sub(vc));
+    let total = vc + pc;
+    let has_flags_trailer = raw_total > 0 && buf.len() >= wire_base_len + raw_total;
     let host_peer_id = u32::from_le_bytes([buf[8], buf[9], buf[10], buf[11]]);
-    let mut r = WireReader::new(&buf[12..base_len]);
+    let mut r = WireReader::new(&buf[12..wire_base_len]);
     let mut out = Vec::with_capacity(total);
-    for i in 0..total {
+    for i in 0..raw_total {
         let net_id = r.read_u32()?;
         let model_hash = r.read_u64()?;
         let pos = r.read_f32x3()?;
@@ -2136,8 +2142,14 @@ pub fn decode_world_sync(buf: &[u8]) -> Option<(u32, Vec<WorldSyncEntity>)> {
             dequantize_vel_i16(r.read_i16()?),
             dequantize_vel_i16(r.read_i16()?),
         ];
+        if i >= raw_vc && out.len() >= total {
+            break;
+        }
+        if i < raw_vc && i >= vc {
+            continue;
+        }
         let flags = if has_flags_trailer {
-            buf[base_len + i]
+            buf[wire_base_len + i]
         } else {
             0
         };
@@ -2146,7 +2158,7 @@ pub fn decode_world_sync(buf: &[u8]) -> Option<(u32, Vec<WorldSyncEntity>)> {
         }
         out.push(WorldSyncEntity {
             net_id,
-            is_veh: i < vc,
+            is_veh: i < raw_vc,
             model_hash,
             pos,
             heading_deg,

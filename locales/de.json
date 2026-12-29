@@ -2582,6 +2582,15 @@
     "setting.full_reflections.label": "Reflexionen in voller Detailstufe",
     "setting.full_reflections.about": "Berechnet Reflexionen auf Wasser, Glas und nassem Boden für jedes Pixel auf jeder Qualitätsstufe, wie es das Spiel sonst nur auf höchster Stufe tut. Kostet Leistung.",
     "look.start.rt_far_objects.label": "Ferne RT-Reflexionen",
-    "look.start.rt_far_objects.about": "Nimmt fahrende Fahrzeuge und Fußgänger auch aus größerer Entfernung in Raytracing-Reflexionen auf allen Qualitätsstufen auf (optional; erhöht CPU-Last). Gilt ab dem nächsten Start."
+    "look.start.rt_far_objects.about": "Nimmt fahrende Fahrzeuge und Fußgänger auch aus größerer Entfernung in Raytracing-Reflexionen auf allen Qualitätsstufen auf (optional; erhöht CPU-Last). Gilt ab dem nächsten Start.",
+    "online.reconnect": "Letzte Sitzung neu verbinden",
+    "online.reconnect.about": "Tritt nach einem Abbruch oder Absturz erneut dem vorherigen Raum oder Server bei.",
+    "online.story_sync": "Story-Modus synchronisieren",
+    "online.story_sync.about": "Teilt Missionen, Zwischensequenzen, Ziele und Weltereignisse mit dem Host.",
+    "online.proximity_traffic": "Verkehr & NPCs synchronisieren",
+    "online.proximity_traffic.about": "Synchronisiert nahe Fahrzeuge und Passanten rund um Spieler mit dem Host.",
+    "online.session_hud": "Obere Sitzungsleiste",
+    "online.session_hud.about": "Zeigt während einer aktiven Sitzung eine kompakte Statusleiste am oberen Rand.",
+    "online.done.reconnecting": "Verbindung zur vorherigen Sitzung wird wiederhergestellt..."
   }
 }

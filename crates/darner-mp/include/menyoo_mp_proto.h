@@ -210,8 +210,8 @@ extern "C" {
 #define MYCP_WORLD_ENT_FLAG_MISSION    (1u << 7)
 #define MYCP_WORLD_SYNC_MAX_DIST_M     100.0f
 
-/* World sync caps (PKT_WORLD_SYNC = 5; up to 64 vehs + 64 peds = 128 total via <= 36-entity MTU chunks) */
-#define MYCP_WORLD_SYNC_MAX_PER_PACKET 36u
+/* World sync caps (PKT_WORLD_SYNC = 5; up to 64 vehs + 64 peds = 128 total via <= 34-entity MTU chunks) */
+#define MYCP_WORLD_SYNC_MAX_PER_PACKET 34u
 #define MYCP_WORLD_SYNC_MAX_VEHS       64u
 #define MYCP_WORLD_SYNC_MAX_PEDS       64u
 #define MYCP_WORLD_SYNC_MAX_TOTAL      128u

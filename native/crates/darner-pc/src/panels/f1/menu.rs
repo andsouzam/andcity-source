@@ -695,10 +695,17 @@ pub fn input_with_state(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
     let pressed = held & mask & !s.menu.held;
     s.menu.held = held;
     // The live card beside the values (fps, the card's memory) is read again every second,
-    // and live GPS telemetry on the Map tab refreshes smoothly every 160 ms.
+    // Online lobby/status refreshes every 250 ms, and Map GPS telemetry every 160 ms.
     let on_map = s.menu.open && super::look::on_map_tab(s);
+    let on_online = s.menu.open && super::look::on_online_tab(s);
     crate::panels::f1::base::trainer::set_map_active(on_map);
-    let live_every = if on_map { Duration::from_millis(160) } else { Duration::from_secs(1) };
+    let live_every = if on_map {
+        Duration::from_millis(160)
+    } else if on_online {
+        Duration::from_millis(250)
+    } else {
+        Duration::from_secs(1)
+    };
     if s.menu.open && s.menu.look.live_at.is_none_or(|at| now.duration_since(at) >= live_every) {
         if !on_map {
             super::renew(s);

@@ -2579,6 +2579,15 @@
     "setting.full_reflections.label": "Tam ayrıntılı yansımalar",
     "setting.full_reflections.about": "Su, cam ve ıslak zemindeki yansımaları her kalite düzeyinde her piksel için izler; oyunun yalnızca en yüksek ayarda yaptığı gibi. Performansı düşürür.",
     "look.start.rt_far_objects.label": "Uzak RT yansımaları",
-    "look.start.rt_far_objects.about": "Hareketli araçları ve yayaları tüm kalite seviyelerinde daha uzaktan ışın izlemeli yansımalara dahil eder (isteğe bağlı; CPU yükünü artırır). Bir sonraki başlatmada geçerli olur."
+    "look.start.rt_far_objects.about": "Hareketli araçları ve yayaları tüm kalite seviyelerinde daha uzaktan ışın izlemeli yansımalara dahil eder (isteğe bağlı; CPU yükünü artırır). Bir sonraki başlatmada geçerli olur.",
+    "online.reconnect": "Son oturuma yeniden bağlan",
+    "online.reconnect.about": "Bağlantı kopması veya çökmeden sonra önceki odaya ya da sunucuya yeniden katılır.",
+    "online.story_sync": "Hikaye modu senkronizasyonu",
+    "online.story_sync.about": "Görev ilerlemesini, ara sahneleri, hedefleri ve dünya olaylarını kurucuyla paylaşır.",
+    "online.proximity_traffic": "Trafik ve NPC senkronizasyonu",
+    "online.proximity_traffic.about": "Oyuncuların yakınındaki araçları ve yayaları kurucuyla senkronize eder.",
+    "online.session_hud": "Üst oturum çubuğu",
+    "online.session_hud.about": "Oturum etkinken ekranın üstünde kompakt bir durum çubuğu gösterir.",
+    "online.done.reconnecting": "Önceki oturuma yeniden bağlanılıyor..."
   }
 }

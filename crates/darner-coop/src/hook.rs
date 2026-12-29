@@ -2914,6 +2914,19 @@ fn push_coop_toast(title: String, body: String) {
     }
 }
 
+/// Drains hook-originated Co-Op notifications without touching `coop::drain_async_toasts()`.
+pub fn drain_hook_toasts() -> Vec<(String, String)> {
+    if !HAS_PENDING_HOOK_TOASTS.load(Ordering::Acquire) {
+        return Vec::new();
+    }
+    let Ok(mut q) = COOP_PENDING_TOASTS.try_lock() else {
+        return Vec::new();
+    };
+    let out: Vec<(String, String)> = q.drain(..).collect();
+    HAS_PENDING_HOOK_TOASTS.store(!q.is_empty(), Ordering::Release);
+    out
+}
+
 static HAS_PENDING_MISSION_UI: AtomicBool = AtomicBool::new(false);
 
 static NPC_ANIMAL_ATTACK_HOTKEY: AtomicBool = AtomicBool::new(true);
@@ -3900,12 +3913,10 @@ fn apply_sky_tc_color_overlay() {
             if off == 0 {
                 continue;
             }
-            unsafe {
-                let dst = (buf + off) as *mut f32;
-                std::ptr::write_volatile(dst, rgb3[0]);
-                std::ptr::write_volatile(dst.add(1), rgb3[1]);
-                std::ptr::write_volatile(dst.add(2), rgb3[2]);
-            }
+            let base_addr = buf.saturating_add(off);
+            let _ = trainer::safe_write::<f32>(base_addr, rgb3[0]);
+            let _ = trainer::safe_write::<f32>(base_addr.saturating_add(4), rgb3[1]);
+            let _ = trainer::safe_write::<f32>(base_addr.saturating_add(8), rgb3[2]);
         }
     }
     DIAG_SKY_TC_HITS.fetch_add(1, Ordering::Relaxed);
@@ -4562,6 +4573,15 @@ fn patch_tail_jump_callsite(
     expected_target: usize,
     wrapper_addr: usize,
 ) -> Option<ActiveCamHook> {
+    patch_tail_jump_callsite_with_stub(callsite, expected_target, wrapper_addr, None)
+}
+
+fn patch_tail_jump_callsite_with_stub(
+    callsite: usize,
+    expected_target: usize,
+    wrapper_addr: usize,
+    reusable_stub: Option<*mut u8>,
+) -> Option<ActiveCamHook> {
     if trainer::safe_read::<u8>(callsite) != Some(0xE8) {
         return None;
     }
@@ -4570,7 +4590,10 @@ fn patch_tail_jump_callsite(
     if actual_target != expected_target {
         return None;
     }
-    let stub_mem = alloc_near(callsite)?;
+    let (stub_mem, owns_alloc) = match reusable_stub {
+        Some(ptr) if !ptr.is_null() => (ptr, false),
+        _ => (alloc_near(callsite)?, true),
+    };
     let mut code = [0x90u8; 16];
     code[0] = 0x48;
     code[1] = 0xB8;
@@ -4583,8 +4606,10 @@ fn patch_tail_jump_callsite(
     }
     let new_rel = (stub_mem as isize) - ((callsite + 5) as isize);
     let Ok(new_rel32) = i32::try_from(new_rel) else {
-        unsafe {
-            let _ = VirtualFree(stub_mem.cast(), 0, MEM_RELEASE);
+        if owns_alloc {
+            unsafe {
+                let _ = VirtualFree(stub_mem.cast(), 0, MEM_RELEASE);
+            }
         }
         return None;
     };
@@ -4601,8 +4626,10 @@ fn patch_tail_jump_callsite(
         }
     };
     if !patched {
-        unsafe {
-            let _ = VirtualFree(stub_mem.cast(), 0, MEM_RELEASE);
+        if owns_alloc {
+            unsafe {
+                let _ = VirtualFree(stub_mem.cast(), 0, MEM_RELEASE);
+            }
         }
         return None;
     }
@@ -12062,7 +12089,13 @@ fn spooner_clear_all(base: u64, rvas: &RvaTable) {
         list
     };
     for (ptr, kind) in drained {
+        let pool_rva = match kind {
+            1 => rvas.vehicle_pool,
+            2 => rvas.ped_pool,
+            _ => rvas.object_pool,
+        };
         if ptr > 0x10000
+            && (pool_rva == 0 || trainer::is_entity_live_in_pool(base, rvas, pool_rva, ptr))
             && trainer::safe_read::<u64>(ptr as usize).is_some_and(|v| v > 0x10000)
         {
             let _ = destroy_spooner_entity_by_kind_safe(base, rvas, ptr, kind);
@@ -31530,6 +31563,7 @@ fn despawn_coop_entities(
     active_peer_peds: &[u64],
 ) {
     purge_coop_entity_pointer_caches(ptrs);
+    trainer::bump_safe_mem_volatile_gen();
     if ptrs.is_empty()
         || (rvas.fn_delete_vehicle_helper == 0
             && rvas.fn_destroy_entity == 0
@@ -41395,7 +41429,8 @@ fn apply_coop_proxy_vehicle_pvp_targetable(
     veh_ptr: u64,
     want_veh_proof: bool,
 ) {
-    if veh_ptr <= 0x10000 {
+    if veh_ptr <= 0x10000 || !trainer::is_entity_live_in_pool(base, rvas, rvas.vehicle_pool, veh_ptr)
+    {
         return;
     }
     call_damage_proof(base, rvas, veh_ptr, want_veh_proof);
@@ -41576,9 +41611,6 @@ fn step_coop_main_tick(base: u64, rvas: &RvaTable, tick: u64) {
 
     // Offline cleanup fast path: drain pending despawns & streaming pins cleanly after async disconnect / `RoomNotFound`!
     if !crate::coop::is_active() {
-        for (t_title, t_body) in crate::coop::drain_async_toasts() {
-            push_coop_toast(t_title, t_body);
-        }
         let mut pending = crate::coop::drain_pending_despawns();
         for ptr in drain_all_coop_world_sync_ptrs() {
             if ptr > 0x10000 && !pending.contains(&ptr) {
@@ -41668,12 +41700,70 @@ fn step_coop_main_tick(base: u64, rvas: &RvaTable, tick: u64) {
         crate::coop::update_camera_cache(cp, cr, cf, cu, vfov);
         cached_cam = Some((cp, cf));
     }
-    let Some(ped) = read_local_ped(base, rvas) else {
+    static COOP_LAST_VALID_POS: Mutex<[f32; 3]> = Mutex::new([0.0; 3]);
+    static COOP_PREV_LOCAL_FRAME_POS: Mutex<[f32; 3]> = Mutex::new([0.0; 3]);
+    static WAS_STORY_MISSION_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+    let story_now = crate::coop::is_story_mission_active();
+    if WAS_STORY_MISSION_ACTIVE.swap(story_now, Ordering::AcqRel) != story_now {
+        trainer::bump_safe_mem_volatile_gen();
+    }
+    let bridge_world_suspended = crate::menu::BRIDGE.world_suspended.load(Ordering::Acquire);
+    let world_transition_early =
+        bridge_world_suspended || is_world_transition_or_loading_live(base, rvas);
+
+    let mut ped_pos_pair: Option<(u64, ([f32; 3], [f32; 3]))> = None;
+    if let Some(ped) = read_local_ped(base, rvas)
+        && let Some((_, fwd, _, pos)) = trainer::read_entity_basis_and_pos(ped, rvas)
+        && pos[0].is_finite()
+        && pos[1].is_finite()
+        && pos[2].is_finite()
+    {
+        ped_pos_pair = Some((ped, (fwd, pos)));
+    }
+    let Some((ped, (fwd, pos))) = ped_pos_pair else {
+        // Keep network & Direct-P2P/Relay heartbeats alive cleanly across >20s loading screens / skin swaps!
+        let last_pos = COOP_LAST_VALID_POS
+            .try_lock()
+            .ok()
+            .map(|g| *g)
+            .unwrap_or([0.0; 3]);
+        COOP_TRANSITION_SETTLE_TICKS.store(45, Ordering::Relaxed);
+        release_coop_streaming_pins_for_transition(base, rvas);
+        let idle_frame = crate::coop::LocalCoopFrame {
+            pos: last_pos,
+            veh_pos: last_pos,
+            health_pct: 100,
+            ..crate::coop::LocalCoopFrame::default()
+        };
+        let actions = crate::coop::tick_network_and_peers(&idle_frame);
+        for (t_title, t_body) in actions.toasts {
+            push_coop_toast(t_title, t_body);
+        }
+        if !actions.despawn_entities.is_empty() {
+            despawn_coop_entities(base, rvas, &actions.despawn_entities, 0, 0, &[]);
+        }
         return;
     };
-    let Some((_, fwd, _, pos)) = trainer::read_entity_basis_and_pos(ped, rvas) else {
-        return;
-    };
+
+    if let Ok(mut lp_last) = COOP_LAST_VALID_POS.try_lock() {
+        *lp_last = pos;
+    }
+    if let Ok(mut prev_jump) = COOP_PREV_LOCAL_FRAME_POS.try_lock() {
+        let prev = *prev_jump;
+        let has_prev = prev[0].abs() + prev[1].abs() + prev[2].abs() > 1.0;
+        let dist2 = (pos[0] - prev[0]).powi(2)
+            + (pos[1] - prev[1]).powi(2)
+            + (pos[2] - prev[2]).powi(2);
+        if has_prev && dist2 > 50.0 * 50.0 {
+            trainer::bump_safe_mem_volatile_gen();
+            let cur_settle = COOP_TRANSITION_SETTLE_TICKS.load(Ordering::Relaxed);
+            if cur_settle < 45 {
+                COOP_TRANSITION_SETTLE_TICKS.store(45, Ordering::Relaxed);
+            }
+        }
+        *prev_jump = pos;
+    }
     let cur_veh = read_current_vehicle(base, rvas).filter(|&v| {
         v > 0x10000 && trainer::is_entity_live_in_pool(base, rvas, rvas.vehicle_pool, v)
     });
@@ -41774,7 +41864,8 @@ fn step_coop_main_tick(base: u64, rvas: &RvaTable, tick: u64) {
     }
     let ped_model = CACHED_COOP_PED_MODEL.load(Ordering::Relaxed);
     // `v4.2.6`: Apply Launcher-selected character model once connected in 3D!
-    if !is_any_cutscene_active_live(base, rvas)
+    if !world_transition_early
+        && !is_any_cutscene_active_live(base, rvas)
         && let Some(char_h) = crate::coop::consume_auto_join_character_model_hash()
         && char_h != 0
         && char_h != ped_model
@@ -42122,7 +42213,8 @@ fn step_coop_main_tick(base: u64, rvas: &RvaTable, tick: u64) {
     }
     let inf_clip_cadence = firing_flag_now
         && tick.saturating_sub(COOP_LOCAL_LAST_GUNSHOT_EMIT_TICK.load(Ordering::Relaxed)) >= 4;
-    if (fired_now || inf_clip_cadence)
+    if !world_transition_early
+        && (fired_now || inf_clip_cadence)
         && !is_coop_explosive_or_projectile_weapon(base, rvas, weapon_hash)
     {
         COOP_LOCAL_LAST_GUNSHOT_EMIT_TICK.store(tick, Ordering::Relaxed);
@@ -42135,7 +42227,7 @@ fn step_coop_main_tick(base: u64, rvas: &RvaTable, tick: u64) {
         let shot_dmg = read_weapon_info_damage(base, rvas, weapon_hash);
         let _ = crate::coop::report_local_gunshot(shot_start, hit_end, weapon_hash, shot_dmg);
     }
-    if crate::coop::is_active() && tick % 3 == 0 {
+    if !world_transition_early && crate::coop::is_active() && tick % 3 == 0 {
         scan_local_active_explosions_for_coop(base, rvas, if in_vehicle { veh_pos } else { pos }, tick);
     }
 
@@ -42414,7 +42506,7 @@ fn step_coop_main_tick(base: u64, rvas: &RvaTable, tick: u64) {
     // pins, hot-upgrades, world-sync spawns, and `StoryPartnerBridge` writes during cross-chapter
     // loads, 2D loading screens, protagonist swaps, black fades, and pending Replay transitions
     // (+ 45-tick post-load settle cooldown) while keeping network heartbeats & state ticking!
-    let world_transition_now = is_world_transition_or_loading_live(base, rvas);
+    let world_transition_now = world_transition_early;
     let (coop_world_suspended, next_settle) = step_coop_transition_settle_counter(
         world_transition_now,
         COOP_TRANSITION_SETTLE_TICKS.load(Ordering::Relaxed),
@@ -42461,25 +42553,29 @@ fn step_coop_main_tick(base: u64, rvas: &RvaTable, tick: u64) {
         }
         // `v4.3.0` True 1:1 Story Mode Co-Op emitters & consumers:
         if crate::coop::is_world_sync_authority() {
-            let host_hp_now = read_ped_health(base, rvas, ped).map(|(h, _)| h).unwrap_or(200.0);
-            let partner_now = resolve_live_story_partner_ped(base, rvas, ped);
-            step_host_story_mission_lifecycle(base, rvas, pos, host_hp_now, partner_now, tick);
-            step_host_mission_feed_sync(base, rvas, tick);
-            step_host_mission_blips_sync(base, rvas, pos, actions.peers.len(), tick);
-            step_host_interior_pin_sync(base, rvas, ped, pos, tick);
-            step_host_screen_fade_and_script_cam(
-                base,
-                rvas,
-                cutscene_active,
-                local_cs_state.is_some(),
-                tick,
-            );
+            if !coop_world_suspended {
+                let host_hp_now = read_ped_health(base, rvas, ped).map(|(h, _)| h).unwrap_or(200.0);
+                let partner_now = resolve_live_story_partner_ped(base, rvas, ped);
+                step_host_story_mission_lifecycle(base, rvas, pos, host_hp_now, partner_now, tick);
+                step_host_mission_feed_sync(base, rvas, tick);
+                step_host_mission_blips_sync(base, rvas, pos, actions.peers.len(), tick);
+                step_host_interior_pin_sync(base, rvas, ped, pos, tick);
+                step_host_screen_fade_and_script_cam(
+                    base,
+                    rvas,
+                    cutscene_active,
+                    local_cs_state.is_some(),
+                    tick,
+                );
+            }
             if COOP_GUEST_OBJ_BLIP_H.load(Ordering::Relaxed) != 0 {
                 remove_guest_coop_objective_blip(base, rvas);
             }
         } else {
-            step_guest_story_mission_lock(base, rvas, tick);
-            step_guest_local_partner_suppression(base, rvas, ped, pos, tick);
+            if !coop_world_suspended {
+                step_guest_story_mission_lock(base, rvas, tick);
+                step_guest_local_partner_suppression(base, rvas, ped, pos, tick);
+            }
             if let Some(lc) = actions.mission_lifecycle.take() {
                 apply_guest_mission_lifecycle_cmd(
                     base,
@@ -42514,10 +42610,10 @@ fn step_coop_main_tick(base: u64, rvas: &RvaTable, tick: u64) {
             {
                 step_guest_mission_objective_blip(base, rvas, actions.host_mission_objective);
             }
-            if let Some(doors) = actions.door_sync.take() {
+            if !coop_world_suspended && let Some(doors) = actions.door_sync.take() {
                 apply_guest_door_sync(base, rvas, &doors);
             }
-            if !actions.interior_pins.is_empty() {
+            if !coop_world_suspended && !actions.interior_pins.is_empty() {
                 let pins = std::mem::take(&mut actions.interior_pins);
                 apply_guest_interior_pins(base, rvas, &pins);
             }
@@ -42712,9 +42808,6 @@ fn step_coop_main_tick(base: u64, rvas: &RvaTable, tick: u64) {
     for (t_title, t_body) in std::mem::take(&mut actions.toasts) {
         push_coop_toast(t_title, t_body);
     }
-    for (t_title, t_body) in crate::coop::drain_async_toasts() {
-        push_coop_toast(t_title, t_body);
-    }
 
     // If `tick_network_and_peers` auto-disconnected (e.g. `RoomNotFound` or failed reconnect), tear down
     // every proxy ped, vehicle, streaming pin, and edge cache cleanly in one pass!
@@ -42793,12 +42886,13 @@ fn step_coop_main_tick(base: u64, rvas: &RvaTable, tick: u64) {
     }
 
     // Release streaming pins on async vehicle spawn failure or 3s in-flight timeout!
-    if HAS_COOP_VEH_FAILED.swap(false, Ordering::AcqRel)
+    if HAS_COOP_VEH_FAILED.load(Ordering::Acquire)
         && let Ok(mut failed) = COOP_VEH_FAILED_PEERS.try_lock()
     {
         for pid in failed.drain(..) {
             release_coop_veh_pin_for_peer(base, rvas, pid);
         }
+        HAS_COOP_VEH_FAILED.store(!failed.is_empty(), Ordering::Release);
     }
     if tick % 30 == 0 {
         let mut timed_out: Vec<u64> = Vec::new();
@@ -42835,10 +42929,13 @@ fn step_coop_main_tick(base: u64, rvas: &RvaTable, tick: u64) {
     }
 
     // Drain any async standalone Co-Op vehicle creations returned from `coop_on_veh_spawned`!
-    if HAS_COOP_SPAWNED_VEHS.swap(false, Ordering::AcqRel)
+    if HAS_COOP_SPAWNED_VEHS.load(Ordering::Acquire)
         && let Ok(mut q) = COOP_SPAWNED_VEHS.try_lock()
     {
-        for (pid, veh_ptr) in q.drain(..) {
+        let drained_vehs: Vec<(u64, u64)> = q.drain(..).collect();
+        HAS_COOP_SPAWNED_VEHS.store(!q.is_empty(), Ordering::Release);
+        drop(q);
+        for (pid, veh_ptr) in drained_vehs {
             if veh_ptr <= 0x10000
                 || veh_ptr == local_veh
                 || !trainer::is_entity_live_in_pool(base, rvas, rvas.vehicle_pool, veh_ptr)
@@ -44055,6 +44152,9 @@ fn step_coop_main_tick(base: u64, rvas: &RvaTable, tick: u64) {
     let mut pvp_proxy_peds: Vec<u64> = Vec::with_capacity(actions.peers.len().min(64));
     let mut peer_live_info: Vec<(u32, u64, u64, u64, u32, bool)> =
         Vec::with_capacity(actions.peers.len());
+    static COOP_PEER_BUBBLE_SETTLE: Mutex<Vec<(u32, [f32; 3], u64)>> = Mutex::new(Vec::new());
+    let mut spawned_ped_this_tick = false;
+    let mut spawned_veh_this_tick = false;
     for peer in actions.peers {
         // Never spawn/move proxy entities at `[0,0,0]` before the peer's first real `StateV4` pose!
         if !peer.has_valid_pose {
@@ -44163,6 +44263,42 @@ fn step_coop_main_tick(base: u64, rvas: &RvaTable, tick: u64) {
 
         let parked_live = peer.parked_veh_ptr > 0x10000
             && trainer::is_entity_live_in_pool(base, rvas, rvas.vehicle_pool, peer.parked_veh_ptr);
+
+        // Per-peer teleport settle + 1-ped/1-veh per-frame stagger: when a remote friend teleports
+        // across the map (`> 100 m` jump or mid-sky `z > 650 m` / `z < -40 m`), hold spawning NEW
+        // proxies until they finish landing/settling so collision & streaming churn never crash Host/Guest!
+        let peer_settle_until = if let Ok(mut bs) = COOP_PEER_BUBBLE_SETTLE.try_lock() {
+            if let Some(entry) = bs.iter_mut().find(|(id, _, _)| *id == peer.peer_id) {
+                let jump2 = (peer_anchor[0] - entry.1[0]).powi(2)
+                    + (peer_anchor[1] - entry.1[1]).powi(2)
+                    + (peer_anchor[2] - entry.1[2]).powi(2);
+                if jump2 > 100.0 * 100.0 {
+                    entry.2 = tick.saturating_add(30);
+                    trainer::bump_safe_mem_volatile_gen();
+                } else if !has_live_proxy && (peer_anchor[2] > 650.0 || peer_anchor[2] < -40.0) {
+                    entry.2 = entry.2.max(tick.saturating_add(15));
+                }
+                entry.1 = peer_anchor;
+                entry.2
+            } else {
+                let until = if !has_live_proxy
+                    && (peer_dist <= crate::coop::PEER_SPAWN_BUBBLE_RADIUS_M
+                        || peer_anchor[2] > 650.0
+                        || peer_anchor[2] < -40.0)
+                {
+                    tick.saturating_add(15)
+                } else {
+                    0
+                };
+                if bs.len() < 32 {
+                    bs.push((peer.peer_id, peer_anchor, until));
+                }
+                until
+            }
+        } else {
+            0
+        };
+        let can_spawn_peer_proxy = !spawn_and_bridge_suspended && tick >= peer_settle_until;
         if (!p_live && p_ptr > 0x10000)
             || (!v_live && v_ptr > 0x10000)
             || (peer.parked_veh_ptr > 0x10000 && !parked_live)
@@ -44213,7 +44349,8 @@ fn step_coop_main_tick(base: u64, rvas: &RvaTable, tick: u64) {
                 state_dirty = true;
             }
             if tick % 10 == 0
-                && !spawn_and_bridge_suspended
+                && can_spawn_peer_proxy
+                && !spawned_ped_this_tick
                 && crate::coop::should_spawn_peer_in_bubble(peer_dist, false)
             {
                 let spawn_hdg = if peer.in_vehicle {
@@ -44221,6 +44358,7 @@ fn step_coop_main_tick(base: u64, rvas: &RvaTable, tick: u64) {
                 } else {
                     peer.interp_heading_deg
                 };
+                spawned_ped_this_tick = true;
                 p_ptr = spawn_coop_peer_ped(
                     base,
                     rvas,
@@ -45613,10 +45751,13 @@ fn step_coop_main_tick(base: u64, rvas: &RvaTable, tick: u64) {
                     }
                 }
                 if !v_live
+                    && can_spawn_peer_proxy
+                    && !spawned_veh_this_tick
                     && !coop_veh_is_inflight(coop_peer_spawn_key(peer.peer_id), tick)
                     && tick % 4 == 0
                 {
                     // 2. Fast 4-tick (~67 ms) non-blocking async stream & spawn — never duplicates in-flight per peer!
+                    spawned_veh_this_tick = true;
                     let mut spawned_req = if peer.veh_model != 0 {
                         request_coop_peer_vehicle_spawn(
                             base,
@@ -46936,7 +47077,7 @@ fn step_coop_main_tick(base: u64, rvas: &RvaTable, tick: u64) {
     let live_story_partner_ped = resolve_live_story_partner_ped(base, rvas, ped)
         .filter(|&pp| pp != ped && !ws_ped_exclusions.contains(&pp));
     // `v4.3.0` Host 1:1 Doors (`CDoorSystem`) & Mission Objects (`CObject`) anchored around Host & all peers!
-    if crate::coop::is_world_sync_authority() {
+    if !coop_world_suspended && crate::coop::is_world_sync_authority() {
         let mut all_anchors: Vec<[f32; 3]> = Vec::with_capacity(live_anchors.len() + 1);
         all_anchors.push(pos);
         for &(_, ap) in &live_anchors {
@@ -49025,14 +49166,11 @@ extern "system" fn menyoo_loco_eval_ctx_post(loco_ctrl: u64) {
         return;
     }
     for &ctx_off in &LOCO_EVAL_CTX_OFFSETS {
-        let ptr = (loco_ctrl as usize).wrapping_add(ctx_off) as *mut u32;
-        // SAFETY: `loco_update_eval_ctx_flags(loco_ctrl)` just wrote all 9 `u32` mask fields at
-        // `[loco_ctrl + ctx_off]` immediately before returning to this post-call callback on the same thread.
-        unsafe {
-            let cur = std::ptr::read_volatile(ptr);
-            if (cur & 0x02) == 0 {
-                std::ptr::write_volatile(ptr, cur | 0x02);
-            }
+        let addr = (loco_ctrl as usize).wrapping_add(ctx_off);
+        if let Some(cur) = trainer::safe_read::<u32>(addr)
+            && (cur & 0x02) == 0
+        {
+            let _ = trainer::safe_write::<u32>(addr, cur | 0x02);
         }
     }
     DIAG_WALK_STYLE_EVAL_HITS.fetch_add(1, Ordering::Relaxed);
@@ -52606,6 +52744,8 @@ extern "system" fn menyoo_set_mission_flag_wrapper(active: u8) {
     }
 }
 
+static SET_MISSION_FLAG_CACHED_STUB: AtomicUsize = AtomicUsize::new(0);
+
 fn install_set_mission_flag_hook(base: u64, rvas: &RvaTable) {
     if base == 0 || rvas.rva_set_mission_flag_call_site == 0 || rvas.fn_set_mission_flag_inner == 0
     {
@@ -52619,12 +52759,16 @@ fn install_set_mission_flag_hook(base: u64, rvas: &RvaTable) {
     }
     let tgt = (base + rvas.fn_set_mission_flag_inner) as usize;
     SET_MISSION_FLAG_ORIG_TARGET.store(tgt as u64, Ordering::Release);
-    if let Some(h) = patch_tail_jump_callsite(
+    let cached = SET_MISSION_FLAG_CACHED_STUB.swap(0, Ordering::AcqRel) as *mut u8;
+    if let Some(h) = patch_tail_jump_callsite_with_stub(
         (base + rvas.rva_set_mission_flag_call_site) as usize,
         tgt,
         menyoo_set_mission_flag_wrapper as *const () as usize,
+        (!cached.is_null()).then_some(cached),
     ) {
         *guard = Some(h);
+    } else if !cached.is_null() {
+        SET_MISSION_FLAG_CACHED_STUB.store(cached as usize, Ordering::Release);
     }
 }
 
@@ -52643,8 +52787,8 @@ fn uninstall_set_mission_flag_hook() {
                 let _ = VirtualProtect(h.callsite as *const _, 5, old_prot, &mut tmp);
                 let _ = FlushInstructionCache(GetCurrentProcess(), h.callsite as *const _, 5);
             }
-            let _ = h.stub_mem;
         }
+        SET_MISSION_FLAG_CACHED_STUB.store(h.stub_mem as usize, Ordering::Release);
     }
 }
 
@@ -54056,30 +54200,31 @@ fn create_native_blip_direct(
         unsafe { std::mem::transmute((base + rvas.fn_game_heap_alloc_16) as usize) };
     let loc_sz = if is_radius { 0x50u32 } else { 0x20u32 };
     let loc = alloc16(loc_sz);
-    if loc <= 0x10000 {
+    if loc <= 0x10000
+        || !trainer::safe_write::<u8>(loc as usize, 0)
+        || !trainer::safe_write::<u8>((loc + u64::from(loc_sz) - 1) as usize, 0)
+    {
         return 0;
     }
     unsafe {
         std::ptr::write_bytes(loc as *mut u8, 0, loc_sz as usize);
-        std::ptr::write_unaligned(loc as *mut u64, base + vtbl_rva);
-        if is_radius {
-            let r = if radius.is_finite() {
-                radius.clamp(1.0, 2000.0)
-            } else {
-                25.0
-            };
-            std::ptr::write_unaligned((loc + 0x10) as *mut u64, 0x0000_0001_0000_0000u64);
-            // `#1821` (`0x044f8cb1` / `0x02a75363`): `[loc_radius + 0x18] = 1` unconditionally
-            // calls `SetAreaVisible(true)` on BOTH Minimap & Pause Map regardless of zoom/height!
-            std::ptr::write_unaligned((loc + 0x18) as *mut u8, 1u8);
-            std::ptr::write_unaligned((loc + 0x20) as *mut [f32; 4], [pos[0], pos[1], pos[2], 0.0]);
-            std::ptr::write_unaligned((loc + 0x30) as *mut [f32; 4], [r, r, r, r]);
-            std::ptr::write_unaligned((loc + 0x40) as *mut u16, 0x168u16);
-            std::ptr::write_unaligned((loc + 0x42) as *mut u8, 2u8);
+    }
+    let _ = trainer::safe_write::<u64>(loc as usize, base + vtbl_rva);
+    if is_radius {
+        let r = if radius.is_finite() {
+            radius.clamp(1.0, 2000.0)
         } else {
-            std::ptr::write_unaligned((loc + 0x08) as *mut u16, 0x168u16);
-            std::ptr::write_unaligned((loc + 0x10) as *mut [f32; 4], [pos[0], pos[1], pos[2], 0.0]);
-        }
+            25.0
+        };
+        let _ = trainer::safe_write::<u64>((loc + 0x10) as usize, 0x0000_0001_0000_0000u64);
+        let _ = trainer::safe_write::<u8>((loc + 0x18) as usize, 1u8);
+        let _ = trainer::safe_write::<[f32; 4]>((loc + 0x20) as usize, [pos[0], pos[1], pos[2], 0.0]);
+        let _ = trainer::safe_write::<[f32; 4]>((loc + 0x30) as usize, [r, r, r, r]);
+        let _ = trainer::safe_write::<u16>((loc + 0x40) as usize, 0x168u16);
+        let _ = trainer::safe_write::<u8>((loc + 0x42) as usize, 2u8);
+    } else {
+        let _ = trainer::safe_write::<u16>((loc + 0x08) as usize, 0x168u16);
+        let _ = trainer::safe_write::<[f32; 4]>((loc + 0x10) as usize, [pos[0], pos[1], pos[2], 0.0]);
     }
     let eff_style = resolve_valid_blip_style(base, rvas, style_hash, is_remote_player);
     let mut loc_io = loc;
@@ -55562,6 +55707,9 @@ fn apply_guest_mission_objects(
                     slot.pre_existing = pre_existing;
                 }
             }
+        } else if !trainer::is_entity_live_in_pool(base, rvas, rvas.object_pool, slot.ent_ptr) {
+            slot.ent_ptr = 0;
+            slot.last_flags = 0;
         } else if let Some((_, _, _, cur_p)) = trainer::read_entity_basis_and_pos(slot.ent_ptr, rvas)
         {
             let d2 = (cur_p[0] - o.pos[0]).powi(2)
@@ -56638,6 +56786,486 @@ fn invalidate_lock_cash_snapshot() {
     }
     if let Ok(mut g) = LOCK_BUCKME_SNAP.try_lock() {
         *g = None;
+    }
+}
+
+fn step_pending_wp_settle(base: u64, rvas: &RvaTable) {
+    if !HAS_PENDING_WP_SETTLE.load(Ordering::Acquire) {
+        return;
+    }
+    let Ok(mut g) = PENDING_WP_SETTLE.try_lock() else {
+        return;
+    };
+    let Some(mut wp) = g.take() else {
+        HAS_PENDING_WP_SETTLE.store(false, Ordering::Release);
+        return;
+    };
+    wp.tick_count = wp.tick_count.saturating_add(1);
+    let local_ped = read_local_ped(base, rvas).unwrap_or(0);
+    let veh_live = wp.settle_veh.filter(|&v| {
+        v > 0x10000 && trainer::is_entity_live_in_pool(base, rvas, rvas.vehicle_pool, v)
+    });
+    let (ent, is_veh) = if let Some(v) = veh_live {
+        (v, true)
+    } else {
+        (local_ped, false)
+    };
+    if ent <= 0x10000
+        || (!is_veh && !trainer::is_entity_live_in_pool(base, rvas, rvas.ped_pool, ent))
+    {
+        HAS_PENDING_WP_SETTLE.store(false, Ordering::Release);
+        release_wp_settle_freeze(base, rvas);
+        return;
+    }
+    if !wp.snapped {
+        let hit_z = if wp.is_explicit_3d {
+            probe_explicit_3d_local_floor(base, rvas, ent, wp.target[0], wp.target[1], wp.target[2])
+        } else {
+            probe_ground_surface_smart(base, rvas, ent, wp.target[0], wp.target[1], wp.target[2])
+        };
+        let timed_out = hook_monotonic_us() >= wp.deadline_us || wp.tick_count >= 240;
+        if let Some(gz) = hit_z {
+            wp.target[2] = gz + teleport_ground_clearance_m(is_veh);
+            wp.snapped = true;
+            wp.post_snap_ticks = 0;
+            write_settle_entity_pos(base, rvas, ent, is_veh, wp.target, true);
+            place_active_entity_on_ground_native(base, rvas, ent, is_veh);
+            *g = Some(wp);
+            HAS_PENDING_WP_SETTLE.store(true, Ordering::Release);
+        } else if timed_out {
+            write_settle_entity_pos(base, rvas, ent, is_veh, wp.target, false);
+            place_active_entity_on_ground_native(base, rvas, ent, is_veh);
+            release_wp_settle_freeze(base, rvas);
+            trainer::bump_safe_mem_volatile_gen();
+            HAS_PENDING_WP_SETTLE.store(false, Ordering::Release);
+        } else {
+            if wp.tick_count % 6 == 0 {
+                write_settle_entity_pos(base, rvas, ent, is_veh, wp.target, true);
+            }
+            *g = Some(wp);
+            HAS_PENDING_WP_SETTLE.store(true, Ordering::Release);
+        }
+    } else {
+        wp.post_snap_ticks = wp.post_snap_ticks.saturating_add(1);
+        if wp.post_snap_ticks >= 4 {
+            write_settle_entity_pos(base, rvas, ent, is_veh, wp.target, false);
+            place_active_entity_on_ground_native(base, rvas, ent, is_veh);
+            release_wp_settle_freeze(base, rvas);
+            trainer::bump_safe_mem_volatile_gen();
+            HAS_PENDING_WP_SETTLE.store(false, Ordering::Release);
+        } else {
+            *g = Some(wp);
+            HAS_PENDING_WP_SETTLE.store(true, Ordering::Release);
+        }
+    }
+}
+
+fn step_recent_spawned_ped_pins(base: u64, rvas: &RvaTable) {
+    if !HAS_RECENT_SPAWNED_PED_PINS.load(Ordering::Acquire) {
+        return;
+    }
+    let Ok(mut pins) = RECENT_SPAWNED_PED_PINS.try_lock() else {
+        return;
+    };
+    let mut to_release: Vec<u32> = Vec::new();
+    pins.retain_mut(|entry| {
+        if entry.ticks_left > 0 {
+            entry.ticks_left -= 1;
+        }
+        let ped_live = entry.ped_ptr > 0x10000
+            && trainer::is_entity_live_in_pool(base, rvas, rvas.ped_pool, entry.ped_ptr);
+        let draw_ready = ped_live
+            && rvas.entity_draw_handler != 0
+            && trainer::safe_read::<u64>((entry.ped_ptr + rvas.entity_draw_handler) as usize)
+                .is_some_and(|d| d > 0x10000);
+        if !ped_live || draw_ready || entry.ticks_left == 0 {
+            if entry.token != 0 {
+                to_release.push(entry.token);
+            }
+            false
+        } else {
+            true
+        }
+    });
+    HAS_RECENT_SPAWNED_PED_PINS.store(!pins.is_empty(), Ordering::Release);
+    drop(pins);
+    for mut tok in to_release {
+        release_str_request(base, rvas, &mut tok);
+    }
+}
+
+fn step_pending_ped_spawn(base: u64, rvas: &RvaTable) {
+    if !HAS_PENDING_PED.load(Ordering::Acquire) {
+        return;
+    }
+    let Ok(mut guard) = PENDING_PED_SPAWN.try_lock() else {
+        return;
+    };
+    let Some(mut job) = guard.take() else {
+        HAS_PENDING_PED.store(false, Ordering::Release);
+        return;
+    };
+    let loaded = if rvas.fn_has_model_loaded != 0 {
+        let has_loaded: extern "system" fn(*const u32) -> u8 =
+            unsafe { std::mem::transmute((base + rvas.fn_has_model_loaded) as usize) };
+        has_loaded(&job.token) != 0
+    } else {
+        true
+    };
+    if loaded {
+        let model_id = resolve_model_id_any(base, rvas, job.hash64);
+        if (model_id & 0x3F_FFFF) != 0x3F_FFFF {
+            let spawned = finish_ped_spawn_now(
+                base,
+                rvas,
+                job.hash64,
+                model_id,
+                job.role,
+                job.weapon_hash32,
+                job.invincible,
+                job.add_to_spooner,
+                job.offset_override,
+                job.escort_seat,
+                job.preview_gen,
+            );
+            pin_or_release_ped_token(base, rvas, job.role, spawned, &mut job.token);
+        } else {
+            release_str_request(base, rvas, &mut job.token);
+        }
+        HAS_PENDING_PED.store(false, Ordering::Release);
+    } else if job.retries_left == 0 {
+        if job.role == 5 || job.role == 7 {
+            PENDING_PLAYER_SWAP_HASH64.store(0, Ordering::Release);
+            PENDING_SWAP_PREFERRED_OUTFIT.store(0, Ordering::Release);
+        }
+        release_str_request(base, rvas, &mut job.token);
+        HAS_PENDING_PED.store(false, Ordering::Release);
+    } else {
+        job.retries_left -= 1;
+        *guard = Some(job);
+        HAS_PENDING_PED.store(true, Ordering::Release);
+    }
+}
+
+fn step_pending_npc_equips(base: u64, rvas: &RvaTable) {
+    if !HAS_PENDING_NPC_EQUIP.load(Ordering::Acquire) || rvas.fn_equip_ped_weapon == 0 {
+        return;
+    }
+    let Ok(mut q) = PENDING_NPC_EQUIPS.try_lock() else {
+        return;
+    };
+    let equip: extern "system" fn(u64, u32, u8, i32, u8, u8, u32) =
+        unsafe { std::mem::transmute((base + rvas.fn_equip_ped_weapon) as usize) };
+    q.retain_mut(|(ped, hash32, retries)| {
+        if *ped <= 0x10000
+            || !trainer::is_entity_live_in_pool(base, rvas, rvas.ped_pool, *ped)
+        {
+            return false;
+        }
+        if has_ped_got_weapon_native(base, rvas, *ped, *hash32) {
+            equip(*ped, *hash32, 1, 0, 0, 1, 0);
+            return false;
+        }
+        if *retries == 0 {
+            false
+        } else {
+            *retries -= 1;
+            true
+        }
+    });
+    HAS_PENDING_NPC_EQUIP.store(!q.is_empty(), Ordering::Release);
+}
+
+fn step_composed_outfit_queue(base: u64, rvas: &RvaTable) {
+    if !HAS_METAPED_WORK.load(Ordering::Acquire) {
+        return;
+    }
+    let rel_fn: Option<extern "system" fn(u32)> = (rvas.fn_metaped_composer_release != 0)
+        .then(|| unsafe { std::mem::transmute((base + rvas.fn_metaped_composer_release) as usize) });
+    let mut to_release: Vec<u32> = Vec::new();
+    let mut ready_to_apply: Vec<QueuedComposedOutfit> = Vec::new();
+    let mut q_empty = true;
+
+    if let Ok(mut q) = COMPOSED_OUTFIT_QUEUE.try_lock() {
+        q.retain_mut(|it| {
+            let live = it.ped > 0x10000
+                && trainer::is_entity_live_in_pool(base, rvas, rvas.ped_pool, it.ped);
+            if !live {
+                to_release.push(it.state);
+                if let Some(prev) = it.prev_state_to_release {
+                    to_release.push(prev);
+                }
+                return false;
+            }
+            if it.ticks_left > 0 {
+                it.ticks_left -= 1;
+                true
+            } else {
+                false
+            }
+        });
+        // Extract due entries separately once ticks_left hit 0 or after retain. Wait: let's drain
+        // entries with `ticks_left == 0` in one clean pass while preserving live non-zero entries!
+        let mut remaining = VecDeque::with_capacity(q.len());
+        while let Some(mut it) = q.pop_front() {
+            let live = it.ped > 0x10000
+                && trainer::is_entity_live_in_pool(base, rvas, rvas.ped_pool, it.ped);
+            if !live {
+                to_release.push(it.state);
+                if let Some(prev) = it.prev_state_to_release {
+                    to_release.push(prev);
+                }
+            } else if it.ticks_left == 0 {
+                ready_to_apply.push(it);
+            } else {
+                remaining.push_back(it);
+            }
+        }
+        *q = remaining;
+        q_empty = q.is_empty();
+    }
+
+    // Prune stale dead-ped items from `METAPED_ITEM_QUEUE` without invoking undocumented RVAs.
+    let mut item_q_empty = true;
+    if let Ok(mut iq) = METAPED_ITEM_QUEUE.try_lock() {
+        iq.retain(|it| {
+            it.target_ped == 0
+                || (it.target_ped > 0x10000
+                    && trainer::is_entity_live_in_pool(base, rvas, rvas.ped_pool, it.target_ped))
+        });
+        METAPED_QUEUE_LEN.store(iq.len(), Ordering::Relaxed);
+        item_q_empty = iq.is_empty();
+    }
+    if q_empty && item_q_empty {
+        HAS_METAPED_WORK.store(false, Ordering::Release);
+    }
+
+    for entry in ready_to_apply {
+        if rvas.fn_apply_metaped_outfit_direct != 0
+            && trainer::is_entity_live_in_pool(base, rvas, rvas.ped_pool, entry.ped)
+        {
+            let oh = MetaPedOutfitHandle {
+                outfit_hash: u32::from_le_bytes([
+                    entry.handle12b[0],
+                    entry.handle12b[1],
+                    entry.handle12b[2],
+                    entry.handle12b[3],
+                ]),
+                metaped_key: u32::from_le_bytes([
+                    entry.handle12b[4],
+                    entry.handle12b[5],
+                    entry.handle12b[6],
+                    entry.handle12b[7],
+                ]),
+                flags: u32::from_le_bytes([
+                    entry.handle12b[8],
+                    entry.handle12b[9],
+                    entry.handle12b[10],
+                    entry.handle12b[11],
+                ]),
+            };
+            let zero_a = AlignedZero32::default();
+            let zero_b = AlignedZero32::default();
+            let direct_apply: extern "system" fn(
+                u64,
+                *const MetaPedOutfitHandle,
+                u8,
+                u32,
+                *const AlignedZero32,
+                *const AlignedZero32,
+            ) -> u8 = unsafe {
+                std::mem::transmute((base + rvas.fn_apply_metaped_outfit_direct) as usize)
+            };
+            let _ = direct_apply(entry.ped, &oh, 2, 0, &zero_a, &zero_b);
+            if let Ok(mut states) = COMPOSED_STRIP_STATES.try_lock() {
+                states.retain(|&(p, old_st, _)| {
+                    if p == entry.ped {
+                        if old_st != entry.state {
+                            to_release.push(old_st);
+                        }
+                        false
+                    } else {
+                        true
+                    }
+                });
+                let cap = compute_composed_strip_cache_cap(0);
+                while states.len() >= cap {
+                    let (_, ev_st, _) = states.remove(0);
+                    to_release.push(ev_st);
+                }
+                states.push((entry.ped, entry.state, entry.is_stripped));
+            } else {
+                to_release.push(entry.state);
+            }
+            if let Some(prev) = entry.prev_state_to_release {
+                to_release.push(prev);
+            }
+        } else {
+            to_release.push(entry.state);
+            if let Some(prev) = entry.prev_state_to_release {
+                to_release.push(prev);
+            }
+        }
+    }
+
+    if let Ok(mut states) = COMPOSED_STRIP_STATES.try_lock() {
+        states.retain(|&(p, st, _)| {
+            if p > 0x10000 && trainer::is_entity_live_in_pool(base, rvas, rvas.ped_pool, p) {
+                true
+            } else {
+                to_release.push(st);
+                false
+            }
+        });
+    }
+    if let Some(rel) = rel_fn {
+        for st in to_release {
+            if st != 0 {
+                rel(st);
+            }
+        }
+    }
+}
+
+fn step_pending_veh_and_prop_queues(base: u64, rvas: &RvaTable) {
+    if HAS_PENDING_SPAWN.load(Ordering::Acquire)
+        && let Ok(mut p) = PENDING_SPAWN.try_lock()
+        && let Some(mut job) = p.take()
+    {
+        let loaded = if rvas.fn_has_model_loaded != 0 {
+            let has_loaded: extern "system" fn(*const u32) -> u8 =
+                unsafe { std::mem::transmute((base + rvas.fn_has_model_loaded) as usize) };
+            has_loaded(&job.token) != 0
+        } else {
+            true
+        };
+        if loaded {
+            let _ = finish_vehicle_spawn_now(
+                base,
+                rvas,
+                job.hash64,
+                job.prev_handle,
+                job.keep_prev,
+                job.warp_inside,
+                job.post,
+                &mut job.token,
+            );
+            release_str_request(base, rvas, &mut job.token);
+            HAS_PENDING_SPAWN.store(false, Ordering::Release);
+        } else if job.retries_left == 0 {
+            release_str_request(base, rvas, &mut job.token);
+            HAS_PENDING_SPAWN.store(false, Ordering::Release);
+        } else {
+            job.retries_left -= 1;
+            *p = Some(job);
+            HAS_PENDING_SPAWN.store(true, Ordering::Release);
+        }
+    }
+
+    if HAS_PENDING_VEH_DROP.load(Ordering::Acquire)
+        && let Ok(mut d) = PENDING_VEH_DROP.try_lock()
+        && let Some(mut drop_job) = d.take()
+    {
+        let done = try_complete_veh_drop(
+            base,
+            rvas,
+            drop_job.req_seq,
+            drop_job.prev_handle,
+            drop_job.keep_prev,
+            drop_job.warp_inside,
+            drop_job.post,
+        );
+        if done || drop_job.ticks_left == 0 {
+            release_str_request(base, rvas, &mut drop_job.token);
+            HAS_PENDING_VEH_DROP.store(false, Ordering::Release);
+        } else {
+            drop_job.ticks_left -= 1;
+            *d = Some(drop_job);
+            HAS_PENDING_VEH_DROP.store(true, Ordering::Release);
+        }
+    }
+
+    if HAS_PENDING_VEH_WARP.load(Ordering::Acquire)
+        && let Ok(mut w) = PENDING_VEH_WARP.try_lock()
+        && let Some((veh, seat_idx, ticks_left)) = *w
+    {
+        if veh <= 0x10000
+            || !trainer::is_entity_live_in_pool(base, rvas, rvas.vehicle_pool, veh)
+            || read_current_vehicle(base, rvas) == Some(veh)
+        {
+            if read_current_vehicle(base, rvas) == Some(veh) {
+                ensure_warped_vehicle_ready(base, rvas, veh);
+            }
+            *w = None;
+            HAS_PENDING_VEH_WARP.store(false, Ordering::Release);
+        } else if ticks_left == 0 {
+            *w = None;
+            HAS_PENDING_VEH_WARP.store(false, Ordering::Release);
+        } else {
+            let _ = warp_local_ped_into_vehicle(base, rvas, veh, seat_idx);
+            *w = Some((veh, seat_idx, ticks_left - 1));
+            HAS_PENDING_VEH_WARP.store(true, Ordering::Release);
+        }
+    }
+
+    if HAS_PENDING_SPAWNED_VEH_UNLOCK.load(Ordering::Acquire)
+        && let Ok(mut u) = PENDING_SPAWNED_VEH_UNLOCK.try_lock()
+        && let Some((veh, ticks_left)) = *u
+    {
+        if veh <= 0x10000 || !trainer::is_entity_live_in_pool(base, rvas, rvas.vehicle_pool, veh) {
+            *u = None;
+            HAS_PENDING_SPAWNED_VEH_UNLOCK.store(false, Ordering::Release);
+        } else if ticks_left == 0 {
+            let _ = bypass_vehicle_immobilizer_ex(base, rvas, veh, true, true);
+            let _ = disarm_vehicle_theft_alarm_and_tracker(base, rvas, veh, true);
+            *u = None;
+            HAS_PENDING_SPAWNED_VEH_UNLOCK.store(false, Ordering::Release);
+        } else {
+            *u = Some((veh, ticks_left - 1));
+            HAS_PENDING_SPAWNED_VEH_UNLOCK.store(true, Ordering::Release);
+        }
+    }
+
+    if HAS_PENDING_PROP_LOCATE.load(Ordering::Acquire)
+        && let Ok(mut q) = PENDING_PROP_LOCATE.try_lock()
+    {
+        let mut remaining = VecDeque::with_capacity(q.len());
+        while let Some(mut job) = q.pop_front() {
+            let attached = try_attach_spawned_prop(
+                base,
+                rvas,
+                job.hash64,
+                job.spawn_pos,
+                job.dynamic,
+                job.invincible,
+                &job.pre_existing,
+                job.attach_spec.clone(),
+                job.preview_gen,
+            );
+            if !attached && job.retries_left > 0 {
+                job.retries_left -= 1;
+                remaining.push_back(job);
+            }
+        }
+        *q = remaining;
+        HAS_PENDING_PROP_LOCATE.store(!q.is_empty(), Ordering::Release);
+    }
+}
+
+fn pump_darner_deferred_queues(base: u64, rvas: &RvaTable, tick: u64) {
+    step_recent_spawned_ped_pins(base, rvas);
+    let suspended = crate::menu::BRIDGE.world_suspended.load(Ordering::Acquire)
+        || is_world_transition_or_loading_live(base, rvas);
+    if suspended {
+        return;
+    }
+    step_pending_wp_settle(base, rvas);
+    step_pending_ped_spawn(base, rvas);
+    step_pending_npc_equips(base, rvas);
+    step_composed_outfit_queue(base, rvas);
+    step_pending_veh_and_prop_queues(base, rvas);
+    if (LOOP_MASK_EX.load(Ordering::Relaxed) & LOOP_EX_TIMED_RANDOMIZER) != 0 {
+        step_timed_randomizer(base, rvas, true, tick);
     }
 }
 

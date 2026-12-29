@@ -2578,6 +2578,15 @@
     "setting.full_reflections.label": "Odbicia w pełnej jakości",
     "setting.full_reflections.about": "Śledzi odbicia na wodzie, szkle i mokrym podłożu dla każdego piksela przy dowolnym poziomie jakości, tak jak gra robi to tylko na najwyższym. Obniża wydajność.",
     "look.start.rt_far_objects.label": "Odległe odbicia RT",
-    "look.start.rt_far_objects.about": "Uwzględnia poruszające się pojazdy i pieszych w odbiciach ray tracing z większej odległości na każdym poziomie jakości (opcjonalne; zwiększa obciążenie CPU). Działa od następnego uruchomienia."
+    "look.start.rt_far_objects.about": "Uwzględnia poruszające się pojazdy i pieszych w odbiciach ray tracing z większej odległości na każdym poziomie jakości (opcjonalne; zwiększa obciążenie CPU). Działa od następnego uruchomienia.",
+    "online.reconnect": "Połącz ponownie z sesją",
+    "online.reconnect.about": "Ponownie dołącza do poprzedniego pokoju lub serwera po utracie połączenia.",
+    "online.story_sync": "Synchronizacja fabuły",
+    "online.story_sync.about": "Udostępnia postęp misji, przerywniki, cele i zdarzenia świata z hostem.",
+    "online.proximity_traffic": "Synchronizuj ruch i NPC",
+    "online.proximity_traffic.about": "Synchronizuje pobliskie pojazdy i przechodniów wokół graczy z hostem.",
+    "online.session_hud": "Górny pasek sesji",
+    "online.session_hud.about": "Wyświetla kompaktowy pasek stanu na górze ekranu podczas aktywnej sesji.",
+    "online.done.reconnecting": "Ponowne łączenie z poprzednią sesją..."
   }
 }

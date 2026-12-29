@@ -554,14 +554,17 @@ struct Panels {
     figures: u8,
     load: Option<Load>,
     overlay: overlay::Overlay,
+    online_hud: overlay::online_hud::OnlineHud,
+    online_hud_tick: Option<Instant>,
+    was_online_hud: bool,
     next: Option<Instant>,
     notices: Notices,
     /// What limits the frames is painted.
     limits: bool,
     /// The frame rate is, while there are no figures.
     rate: Option<overlay::line::Line>,
-    /// The panels as they were painted last: the menu, the figures, a notice, what limits the frames, the achievements' page or the frame rate.
-    painted: [Option<Arc<Pane>>; 6],
+    /// The panels as they were painted last: the menu, the figures, a notice, what limits the frames, the achievements' page, the frame rate or the online pill.
+    painted: [Option<Arc<Pane>>; 7],
     /// The size of the picture they were painted for.
     picture: [u32; 2],
     failed: bool,
@@ -578,7 +581,7 @@ impl Panels {
     fn run(mut self, heard: &Receiver<Event>) {
         loop {
             let look = if open() { Self::OPEN } else { Self::CLOSED };
-            let next = self.next.into_iter().chain(self.notices.until()).chain(self.map_tick).min();
+            let next = self.next.into_iter().chain(self.notices.until()).chain(self.map_tick).chain(self.online_hud_tick).min();
             let wait = next.map_or(look, |next| next.saturating_duration_since(Instant::now()).min(look));
             let event = heard.recv_timeout(wait);
             let event = match event {
@@ -703,7 +706,15 @@ impl Panels {
         let menu_changed = !map_open && !curtain_active && (std::mem::replace(&mut self.menu, menu) != menu || another && open() || returning_from_map);
         // (Without a picture nobody would see it: it waits.)
         let notice_changed = picture[0] != 0 && (self.notices.turn(now) || another);
-        if !curtain_toggled && !(curtain_active && another) && !menu_changed && !awards_changed && !map_changed && !start_changed && !returning_from_map && !figures_due && !notice_changed && !another_kind {
+        let online_on = picture[0] != 0
+            && !map_open
+            && !start_open
+            && !curtain_active
+            && crate::online::active()
+            && darner_coop::coop::should_draw_session_bar();
+        let online_toggled = online_on != std::mem::replace(&mut self.was_online_hud, online_on);
+        let online_due = online_on && (online_toggled || another || start_toggled || returning_from_map || self.online_hud_tick.is_none_or(|t| now >= t));
+        if !curtain_toggled && !(curtain_active && another) && !menu_changed && !awards_changed && !map_changed && !start_changed && !returning_from_map && !figures_due && !notice_changed && !online_toggled && !online_due && !another_kind {
             return;
         }
         (self.figures, self.limits) = (figures, limits);
@@ -739,6 +750,13 @@ impl Panels {
         }
         if notice_changed {
             self.painted[2] = self.notices.page().and_then(|page| self.paint(&page, 1.0, Place::Below));
+        }
+        if !online_on {
+            self.painted[6] = None;
+            self.online_hud_tick = None;
+        } else if online_due {
+            self.online_hud_tick = Some(now + Duration::from_millis(500));
+            self.painted[6] = self.online_hud.pane(picture);
         }
         if figures == 0 {
             (self.painted[1], self.overlay) = (None, Default::default());

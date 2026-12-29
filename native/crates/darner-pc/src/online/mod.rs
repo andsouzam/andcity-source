@@ -77,10 +77,36 @@ pub fn settings() -> Option<&'static Path> {
 fn tick() {
     if ATTACHED.load(Ordering::Acquire) {
         one_at_a_time(|| {
+            use darner_coop::menu::BRIDGE;
             let now = darner_input::shown_now();
+            let paused = darner_input::paused();
+            BRIDGE.menu_open.store(crate::panels::open() || paused, Ordering::Relaxed);
+            BRIDGE.world_suspended.store(crate::trainer::landing_in_progress() || paused, Ordering::Relaxed);
+            BRIDGE.aim_held.store(now.left_trigger >= 0.35, Ordering::Relaxed);
             pad(now.buttons, now.left_trigger, now.right_trigger);
             hook::darner_tick();
+            flush_toasts(true);
         });
+    }
+}
+
+fn flush_toasts(show_banner: bool) {
+    let mut batch = coop::drain_async_toasts();
+    batch.extend(hook::drain_hook_toasts());
+    if batch.is_empty() {
+        return;
+    }
+    let pt = darner_core::i18n::language().starts_with("pt");
+    let mut notes = NOTES.lock().unwrap_or_else(|e| e.into_inner());
+    for (title, body) in batch {
+        let loc_body = darner_coop::display_pt::localize_text(body, pt);
+        if notes.len() == NOTES_KEPT {
+            notes.pop_front();
+        }
+        notes.push_back(format!("{title}: {loc_body}"));
+        if show_banner {
+            crate::panels::notice(title, loc_body);
+        }
     }
 }
 
@@ -127,10 +153,31 @@ pub fn join(settings: &Path, text: &str, name: &str) -> Result<(), String> {
     coop::start_join_smart_async(text.to_owned(), name.to_owned()).then_some(()).ok_or_else(|| "already connecting".to_owned())
 }
 
+/// One-click reconnect to the last session target preserved after an unintentional drop.
+pub fn reconnect(settings: &Path, name: &str) -> Result<(), String> {
+    attach(settings)?;
+    coop::reconnect_last_session_async(name.to_owned()).then_some(()).ok_or_else(|| "nothing to reconnect or busy".to_owned())
+}
+
 /// Leaves the session; other players' characters go on the next step.
 pub fn leave() {
     if ATTACHED.load(Ordering::Acquire) {
         coop::leave_lobby_and_queue_despawns();
+    }
+}
+
+/// Leaves on explicit user choice, clearing the remembered reconnect target too.
+pub fn leave_user() {
+    if ATTACHED.load(Ordering::Acquire) {
+        let ptrs = coop::leave_lobby_and_clear_reconnect();
+        coop::queue_pending_despawns(ptrs);
+    }
+}
+
+/// Nonblocking session & embedded-relay teardown invoked during process exit.
+pub fn leave_on_shutdown() {
+    if ATTACHED.load(Ordering::Acquire) {
+        coop::shutdown_cleanly_nonblocking();
     }
 }
 
@@ -171,13 +218,8 @@ pub fn chat() -> Vec<String> {
     if !ATTACHED.load(Ordering::Acquire) {
         return Vec::new();
     }
-    let mut notes = NOTES.lock().unwrap_or_else(|e| e.into_inner());
-    for (title, body) in coop::drain_async_toasts() {
-        if notes.len() == NOTES_KEPT {
-            notes.pop_front();
-        }
-        notes.push_back(format!("{title}: {body}"));
-    }
+    flush_toasts(false);
+    let notes = NOTES.lock().unwrap_or_else(|e| e.into_inner());
     let mut out: Vec<String> = notes.iter().cloned().collect();
     out.extend(coop::recent_chat_history().into_iter().map(|m| format!("{}: {}", m.sender, m.text)));
     out

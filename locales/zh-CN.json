@@ -2582,6 +2582,15 @@
     "setting.full_reflections.label": "全分辨率反射",
     "setting.full_reflections.about": "在任意画质下为每个像素追踪水面、玻璃和湿地反射，如同游戏仅在最高画质下的效果。会降低帧率。",
     "look.start.rt_far_objects.label": "远距光追反射",
-    "look.start.rt_far_objects.about": "在任意画质下将更远处的移动车辆与行人纳入光追反射（可选；会增加 CPU 负载）。下次启动时生效。"
+    "look.start.rt_far_objects.about": "在任意画质下将更远处的移动车辆与行人纳入光追反射（可选；会增加 CPU 负载）。下次启动时生效。",
+    "online.reconnect": "重新连接上次会话",
+    "online.reconnect.about": "在断线或崩溃后重新加入上一次的房间或服务器。",
+    "online.story_sync": "故事模式同步",
+    "online.story_sync.about": "与主机共享任务进度、过场动画、目标及世界事件。",
+    "online.proximity_traffic": "同步周围交通与 NPC",
+    "online.proximity_traffic.about": "与主机同步玩家附近的车辆与行人。",
+    "online.session_hud": "顶部会话状态栏",
+    "online.session_hud.about": "在会话进行期间于屏幕顶部显示简洁的状态栏。",
+    "online.done.reconnecting": "正在重新连接上次会话..."
   }
 }

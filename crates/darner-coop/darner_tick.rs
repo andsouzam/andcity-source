@@ -6,6 +6,17 @@
 /// Hands the co-op engine the title's image base and address table, once. Afterwards the engine
 /// treats the main thread as attached: its commands queue and [`darner_tick`] runs them.
 pub fn darner_attach(base: u64, rvas: RvaTable) {
+    if base > 0x10000
+        && let Some(e_lfanew) = trainer::safe_read::<i32>((base + 0x3C) as usize)
+        && e_lfanew > 0
+        && e_lfanew < 0x1000
+        && let Some(img_sz) =
+            trainer::safe_read::<u32>((base + (e_lfanew as u64) + 0x50) as usize)
+        && img_sz >= 0x10000
+    {
+        let lo = base as usize;
+        trainer::set_safe_mem_image_bounds(lo, lo.saturating_add(img_sz as usize));
+    }
     let mut guard = HOOK_STATE.lock().unwrap_or_else(|e| e.into_inner());
     if guard.is_some() {
         return;
@@ -36,7 +47,7 @@ pub fn darner_tick() {
     let _reentrancy_guard = MainTickReentrancyGuard;
     let tick = MAIN_TICKS_SEQ.fetch_add(1, Ordering::Relaxed) + 1;
     trainer::note_safe_mem_tick(tick);
-    if tick % 1800 == 0 {
+    if tick % 300 == 0 {
         trainer::bump_safe_mem_epoch();
     }
     let has_coop = crate::coop::is_active()
@@ -69,6 +80,7 @@ pub fn darner_tick() {
         run_cmd_on_main_thread(base, &rvas, cmd);
         CMDS_EXECUTED.fetch_add(1, Ordering::Relaxed);
     }
+    pump_darner_deferred_queues(base, &rvas, tick);
     if has_coop {
         step_coop_main_tick(base, &rvas, tick);
     }

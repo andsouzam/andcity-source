@@ -2581,6 +2581,15 @@
     "setting.full_reflections.label": "全解析度反射",
     "setting.full_reflections.about": "在任意畫質下為每個像素追蹤水面、玻璃與濕地反射，如同遊戲僅在最高畫質下的效果。會降低幀率。",
     "look.start.rt_far_objects.label": "遠距光追反射",
-    "look.start.rt_far_objects.about": "在任意畫質下將更遠處的移動車輛與行人納入光追反射（可選；會增加 CPU 負載）。下次啟動時生效。"
+    "look.start.rt_far_objects.about": "在任意畫質下將更遠處的移動車輛與行人納入光追反射（可選；會增加 CPU 負載）。下次啟動時生效。",
+    "online.reconnect": "重新連線至上次工作階段",
+    "online.reconnect.about": "在斷線或當機後重新加入先前的房間或伺服器。",
+    "online.story_sync": "故事模式同步",
+    "online.story_sync.about": "與主機共享任務進度、過場動畫、目標與世界事件。",
+    "online.proximity_traffic": "同步周圍交通與 NPC",
+    "online.proximity_traffic.about": "與主機同步玩家附近的車輛與行人。",
+    "online.session_hud": "頂部工作階段列",
+    "online.session_hud.about": "在工作階段進行時於畫面頂部顯示精簡的狀態列。",
+    "online.done.reconnecting": "正在重新連線至先前的工作階段..."
   }
 }

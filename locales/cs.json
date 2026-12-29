@@ -2578,6 +2578,15 @@
     "setting.full_reflections.label": "Odrazy v plném rozlišení",
     "setting.full_reflections.about": "Sleduje odrazy na vodě, skle a mokrém povrchu pro každý pixel na jakékoli kvalitě, stejně jako na nejvyšším nastavení hry. Snižuje snímkovou frekvenci.",
     "look.start.rt_far_objects.label": "Vzdálené RT odrazy",
-    "look.start.rt_far_objects.about": "Zahrnuje jedoucí vozidla a chodce do odrazů ray tracingu na větší vzdálenost u všech úrovní kvality (volitelné; zvyšuje zátěž CPU). Platí od příštího spuštění."
+    "look.start.rt_far_objects.about": "Zahrnuje jedoucí vozidla a chodce do odrazů ray tracingu na větší vzdálenost u všech úrovní kvality (volitelné; zvyšuje zátěž CPU). Platí od příštího spuštění.",
+    "online.reconnect": "Znovu připojit relaci",
+    "online.reconnect.about": "Znovu se připojí k předchozí místnosti nebo serveru po výpadku spojení.",
+    "online.story_sync": "Synchronizovat příběh",
+    "online.story_sync.about": "Sdílí postup misí, filmečky, cíle a události světa s hostitelem.",
+    "online.proximity_traffic": "Synchronizovat provoz a NPC",
+    "online.proximity_traffic.about": "Synchronizuje okolní vozidla a chodce kolem hráčů s hostitelem.",
+    "online.session_hud": "Horní lišta relace",
+    "online.session_hud.about": "Zobrazuje kompaktní stavový štítek nahoře na obrazovce při aktivní relaci.",
+    "online.done.reconnecting": "Opětovné připojování k předchozí relaci..."
   }
 }

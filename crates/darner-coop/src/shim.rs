@@ -28,6 +28,7 @@ pub mod menu {
         pub pad_lt_u8: AtomicU32,
         pub pad_rt_u8: AtomicU32,
         pub aim_held: AtomicBool,
+        pub world_suspended: AtomicBool,
     }
     pub static BRIDGE: LiveBridge = LiveBridge {
         menu_open: AtomicBool::new(false),
@@ -35,6 +36,7 @@ pub mod menu {
         pad_lt_u8: AtomicU32::new(0),
         pad_rt_u8: AtomicU32::new(0),
         aim_held: AtomicBool::new(false),
+        world_suspended: AtomicBool::new(false),
     };
     #[derive(Clone, Debug)]
     pub struct SavedCoord {

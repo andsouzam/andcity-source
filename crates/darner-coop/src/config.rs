@@ -1069,6 +1069,8 @@ pub struct MenyooConfig {
     pub coop_accept_summons: bool,
     pub coop_friendly_fire: bool,
     pub coop_story_sync: bool,
+    pub coop_empty_world: bool,
+    pub coop_proximity_traffic_sync: bool,
     pub coop_show_compass: bool,
     pub coop_show_chat: bool,
     /// v3.4.0 Multiplayer Free-Roam HUD & Public Lobby settings (`[coop]`).
@@ -1446,6 +1448,8 @@ impl Default for MenyooConfig {
             coop_accept_summons: true,
             coop_friendly_fire: false,
             coop_story_sync: true,
+            coop_empty_world: false,
+            coop_proximity_traffic_sync: true,
             coop_show_compass: true,
             coop_show_chat: true,
             coop_show_session_bar: true,
@@ -2405,6 +2409,13 @@ impl MenyooConfig {
                 ("coop", "story_sync") => {
                     cfg.coop_story_sync = b();
                 }
+                ("coop", "empty_world") | ("settings", "coop_empty_world") => {
+                    cfg.coop_empty_world = b();
+                }
+                ("coop", "proximity_traffic_sync")
+                | ("settings", "coop_proximity_traffic_sync") => {
+                    cfg.coop_proximity_traffic_sync = b();
+                }
                 ("coop", "show_compass") => {
                     cfg.coop_show_compass = b();
                 }
@@ -3187,6 +3198,8 @@ impl MenyooConfig {
              veh_sync_cap = {}\n\
              coop_relay_region = {}\n\
              coop_story_sync_wanted = {}\n\
+             empty_world = {}\n\
+             proximity_traffic_sync = {}\n\
              recent_relays = {}\n\n\
              [general]\n\
              developer_mode = {}\n\
@@ -3519,6 +3532,8 @@ impl MenyooConfig {
                 self.coop_relay_region.trim()
             },
             b(self.coop_story_sync_wanted),
+            b(self.coop_empty_world),
+            b(self.coop_proximity_traffic_sync),
             self.coop_recent_relays
                 .iter()
                 .filter_map(|s| {

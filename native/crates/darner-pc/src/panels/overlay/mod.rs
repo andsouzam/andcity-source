@@ -8,6 +8,7 @@
 mod draw;
 pub(super) mod line;
 mod look;
+pub(super) mod online_hud;
 mod small;
 mod specs;
 mod stats;

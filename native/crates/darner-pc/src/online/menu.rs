@@ -48,6 +48,7 @@ pub enum Row {
     HostStory,
     PartySize,
     HostFreeRoam,
+    Reconnect,
     CopyInvite,
     CopyLan,
     Leave,
@@ -83,6 +84,9 @@ pub enum Row {
     SharedWanted,
     AcceptSummons,
     Traffic,
+    StorySync,
+    ProximityTraffic,
+    SessionHud,
     // CHAT.
     Say,
     Quick(u8),
@@ -302,6 +306,9 @@ pub fn rows(settings: &Path) -> Vec<Row> {
                 out.push(Row::Leave);
             } else {
                 out.extend([Row::HostStory, Row::PartySize, Row::HostFreeRoam]);
+                if coop::has_last_session_target().is_some() {
+                    out.push(Row::Reconnect);
+                }
             }
             if crate::online::attached() && coop::last_connection_error().is_some() {
                 out.push(Row::Error);
@@ -349,6 +356,9 @@ pub fn rows(settings: &Path) -> Vec<Row> {
             Row::SharedWanted,
             Row::AcceptSummons,
             Row::Traffic,
+            Row::StorySync,
+            Row::ProximityTraffic,
+            Row::SessionHud,
             Row::Open(Page::Chat),
             Row::Open(Page::Party),
             Row::Open(Page::Net),
@@ -396,6 +406,7 @@ fn key(row: Row) -> &'static str {
         Row::HostStory => "online.host_story",
         Row::PartySize => "online.party_size",
         Row::HostFreeRoam => "online.host_free_roam",
+        Row::Reconnect => "online.reconnect",
         Row::CopyInvite => "online.copy_invite",
         Row::CopyLan => "online.copy_lan",
         Row::Leave => "online.leave",
@@ -434,6 +445,9 @@ fn key(row: Row) -> &'static str {
         Row::SharedWanted => "online.shared_wanted",
         Row::AcceptSummons => "online.accept_summons",
         Row::Traffic => "online.traffic",
+        Row::StorySync => "online.story_sync",
+        Row::ProximityTraffic => "online.proximity_traffic",
+        Row::SessionHud => "online.session_hud",
         Row::Say => "online.say",
         Row::Quick(_) => "online.quick",
         Row::Chaos => "online.chaos",
@@ -521,6 +535,9 @@ pub fn switch(settings: &Path, row: Row) -> Option<bool> {
         Row::Passive => st().passive_mode,
         Row::SharedWanted => st().shared_wanted,
         Row::AcceptSummons => with(settings, |c| c.coop_accept_summons),
+        Row::StorySync => with(settings, |c| c.coop_story_sync),
+        Row::ProximityTraffic => with(settings, |c| c.coop_proximity_traffic_sync && !c.coop_empty_world),
+        Row::SessionHud => with(settings, |c| c.coop_show_session_bar),
         Row::FairPlay => with(settings, |c| c.coop_fair_play),
         Row::AutoTp => with(settings, |c| c.coop_auto_tp_host),
         Row::LocalRelay => coop::embedded_relay_port().is_some(),
@@ -556,6 +573,7 @@ pub fn value(settings: &Path, row: Row) -> String {
             format!("{size}{unit} · {}{pw}", t(if public { "online.v.public" } else { "online.v.private" }))
         }
         Row::PartySize => t(if with(settings, |c| c.coop_story_party_size >= 4) { "online.v.squad" } else { "online.v.duo" }).to_owned(),
+        Row::Reconnect => loc(coop::has_last_session_target().unwrap_or_default()),
         Row::CopyInvite => coop::status().room_code,
         Row::CopyLan => coop::status().lan_ipv4_display,
         Row::CopyV6 => coop::status().ipv6_display,
@@ -730,6 +748,7 @@ pub fn commit(settings: &Path, field: Field, text: &str) -> String {
             coop::push_recent_custom_relay(text);
             change(settings, |c| {
                 c.coop_relay_addr = text.to_owned();
+                c.coop_relay_region = "custom".to_owned();
                 c.coop_recent_relays = coop::recent_custom_relays();
                 apply(c);
             });
@@ -790,14 +809,18 @@ pub fn run(settings: &Path, row: Row, step: i32) -> Done {
             if let Err(e) = crate::online::attach(settings) {
                 return Done::Note(e);
             }
-            let max = with(settings, |c| c.coop_lobby_max_players.clamp(2, 16));
-            if coop::start_host_free_roam(me, coop::status().empty_world) {
+            let (max, empty) = with(settings, |c| (c.coop_lobby_max_players.clamp(2, 16), c.coop_empty_world));
+            if coop::start_host_free_roam(me, empty) {
                 coop::set_lobby_max_players(max);
                 note("online.done.starting")
             } else {
                 note("online.done.busy")
             }
         }
+        Row::Reconnect => match crate::online::reconnect(settings, &me) {
+            Ok(()) => note("online.done.reconnecting"),
+            Err(e) => Done::Note(e),
+        },
         Row::CopyInvite => {
             let st = coop::status();
             let text = if st.embedded_relay_active && !st.lan_ipv4_display.is_empty() { format!("{} {}", st.lan_ipv4_display, st.room_code) } else { st.room_code };
@@ -814,7 +837,7 @@ pub fn run(settings: &Path, row: Row, step: i32) -> Done {
                 coop::set_session_mode(coop::CoopSessionMode::SharedWorld);
                 density(1.0);
             }
-            crate::online::leave();
+            crate::online::leave_user();
             set_page(Page::Root);
             note("online.done.left")
         }
@@ -981,13 +1004,51 @@ pub fn run(settings: &Path, row: Row, step: i32) -> Done {
             if coop::coop_world_policy_status().0 {
                 return note("online.done.host_controls");
             }
-            if coop::status().empty_world {
-                coop::set_session_mode(coop::CoopSessionMode::SharedWorld);
-                density(1.0);
-            } else {
+            with(settings, |_| {});
+            let next_empty = !coop::effective_empty_world();
+            change(settings, |c| {
+                c.coop_empty_world = next_empty;
+                if next_empty {
+                    c.coop_proximity_traffic_sync = false;
+                }
+            });
+            if next_empty {
                 coop::set_session_mode(coop::CoopSessionMode::EmptyWorld);
                 density(0.0);
+            } else {
+                coop::set_session_mode(coop::CoopSessionMode::SharedWorld);
+                density(1.0);
             }
+            Done::Quiet
+        }
+        Row::StorySync => {
+            change(settings, |c| {
+                c.coop_story_sync = !c.coop_story_sync;
+                coop::set_story_sync(c.coop_story_sync);
+            });
+            Done::Quiet
+        }
+        Row::ProximityTraffic => {
+            if coop::coop_world_policy_status().0 {
+                return note("online.done.host_controls");
+            }
+            change(settings, |c| {
+                c.coop_proximity_traffic_sync = !c.coop_proximity_traffic_sync;
+                if c.coop_proximity_traffic_sync {
+                    c.coop_empty_world = false;
+                }
+                coop::set_proximity_traffic_sync(c.coop_proximity_traffic_sync);
+            });
+            if coop::proximity_traffic_sync_enabled() {
+                density(1.0);
+            }
+            Done::Quiet
+        }
+        Row::SessionHud => {
+            change(settings, |c| {
+                c.coop_show_session_bar = !c.coop_show_session_bar;
+                coop::set_show_session_bar(c.coop_show_session_bar);
+            });
             Done::Quiet
         }
         Row::Quick(i) => match darner_coop::display_pt::quick_chat_preset(usize::from(i), is_pt()) {
@@ -1100,7 +1161,6 @@ pub fn run(settings: &Path, row: Row, step: i32) -> Done {
                 Ok(port) => {
                     let addr = format!("127.0.0.1:{port}");
                     coop::set_relay_addr(&addr);
-                    change(settings, |c| c.coop_relay_addr = addr.clone());
                     Done::Note(tf("online.done.set", &[&addr]))
                 }
                 Err(e) => Done::Note(e),
@@ -1111,10 +1171,7 @@ pub fn run(settings: &Path, row: Row, step: i32) -> Done {
                 return Done::Note(e);
             }
             match coop::start_local_relay_and_create_room(&me) {
-                Ok((code, relay)) => {
-                    change(settings, |c| c.coop_relay_addr = relay.clone());
-                    Done::Note(copy(&format!("{relay} {code}")))
-                }
+                Ok((code, relay)) => Done::Note(copy(&format!("{relay} {code}"))),
                 Err(e) => Done::Note(e),
             }
         }
@@ -1235,7 +1292,7 @@ mod tests {
         );
         set_page(Page::Session);
         let session = rows(&s);
-        assert_eq!(session.len(), 15);
+        assert_eq!(session.len(), 18);
         assert!(session.ends_with(&[Row::Open(Page::Chat), Row::Open(Page::Party), Row::Open(Page::Net)]));
         set_page(Page::Players);
         assert_eq!(rows(&s), [Row::NoSession]);

@@ -2582,6 +2582,15 @@
     "setting.full_reflections.label": "Reflets en qualité maximale",
     "setting.full_reflections.about": "Trace les reflets sur l'eau, le verre et le sol mouillé pour chaque pixel à tout niveau de qualité, comme le jeu ne le fait qu'au maximum. Coûte des images par seconde.",
     "look.start.rt_far_objects.label": "Reflets RT lointains",
-    "look.start.rt_far_objects.about": "Inclut les véhicules en mouvement et les piétons dans les reflets en ray tracing à plus grande distance à tout niveau de qualité (optionnel ; augmente la charge CPU). Prend effet au prochain démarrage."
+    "look.start.rt_far_objects.about": "Inclut les véhicules en mouvement et les piétons dans les reflets en ray tracing à plus grande distance à tout niveau de qualité (optionnel ; augmente la charge CPU). Prend effet au prochain démarrage.",
+    "online.reconnect": "Reconnecter la dernière session",
+    "online.reconnect.about": "Rejoint à nouveau le salon ou serveur précédent après une coupure ou un plantage.",
+    "online.story_sync": "Synchroniser mode histoire",
+    "online.story_sync.about": "Partage les missions, cinématiques, objectifs et événements avec l’hôte.",
+    "online.proximity_traffic": "Synchroniser trafic et PNJ",
+    "online.proximity_traffic.about": "Synchronise les véhicules et piétons proches entre joueurs avec l’hôte.",
+    "online.session_hud": "Barre supérieure de session",
+    "online.session_hud.about": "Affiche un bandeau discret en haut de l’écran pendant une session active.",
+    "online.done.reconnecting": "Reconnexion à la session précédente..."
   }
 }

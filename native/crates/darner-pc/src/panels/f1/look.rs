@@ -3065,11 +3065,20 @@ fn client_to_output((cx, cy): (i32, i32), (cw, ch): (i32, i32), (width, height):
     Some((x.min(width - 1), y.min(height - 1)))
 }
 
+static ONLINE_PARENT_ROWS: std::sync::Mutex<Vec<(online::Page, usize)>> = std::sync::Mutex::new(Vec::new());
+
 /// From a page of the Online or Trainer tab to the one it was opened from; whether `tab` (called `name`) shows such a page.
 fn page_up(s: &mut State, tab: usize, name: &str) -> bool {
     let row = if name == ONLINE && let Some(up) = online::parent(online::page()) {
         online::set_page(up);
-        0
+        let restored = ONLINE_PARENT_ROWS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .pop()
+            .filter(|&(p, _)| p == up)
+            .map_or(0, |(_, r)| r);
+        let max = online::rows(&s.path).len().saturating_sub(1);
+        restored.min(max)
     } else if name == TRAINER && let Some(k) = super::trainer::page() {
         // (On its card.)
         super::trainer::set_page(None);
@@ -3431,14 +3440,28 @@ pub(super) fn act_on(s: &mut State, act: u32) {
                 if act & RESET == 0 {
                     let step = if act & CONFIRM != 0 { 0 } else if back { -1 } else { 1 };
                     let page = online::page();
+                    let prev_row = s.menu.look.row.get(tab).copied().unwrap_or(0);
                     match online::run(&s.path, r, step) {
                         online::Done::Note(n) => s.menu.note = (!n.is_empty()).then_some(n),
                         online::Done::Type(f) => open_text_box(s, f),
                         online::Done::Quiet => {}
                     }
-                    if online::page() != page {
+                    let new_page = online::page();
+                    if new_page != page {
+                        if online::parent(new_page) == Some(page) {
+                            let mut st = ONLINE_PARENT_ROWS.lock().unwrap_or_else(|e| e.into_inner());
+                            st.push((page, prev_row));
+                        } else if new_page == online::Page::Root {
+                            ONLINE_PARENT_ROWS.lock().unwrap_or_else(|e| e.into_inner()).clear();
+                        }
                         s.menu.look.row[tab] = 0;
                         s.menu.look.top = None;
+                    } else {
+                        let new_len = online::rows(&s.path).len();
+                        if new_len > 0 && s.menu.look.row[tab] >= new_len {
+                            s.menu.look.row[tab] = new_len - 1;
+                            s.menu.look.top = None;
+                        }
                     }
                 }
             }
@@ -5011,6 +5034,10 @@ pub(super) fn open_map_tab(s: &mut State) {
 
 pub(super) fn on_map_tab(s: &State) -> bool {
     tabs(s).get(s.menu.look.tab).is_some_and(|t| t.name == MAP) && !searching(s)
+}
+
+pub(super) fn on_online_tab(s: &State) -> bool {
+    tabs(s).get(s.menu.look.tab).is_some_and(|t| t.name == ONLINE) && !searching(s)
 }
 
 /// Shows the menu as it stands in the new look, from the next present on.
