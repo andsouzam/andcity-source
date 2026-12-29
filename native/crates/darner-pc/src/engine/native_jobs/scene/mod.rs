@@ -1,5 +1,4 @@
 ﻿mod ages;
-mod writeback;
 
 use darner_loader::replace::ReplaceError;
 
@@ -24,6 +23,5 @@ fn global(first: u32, local: u32) -> u32 {
 }
 
 pub(super) fn install() -> Result<(), ReplaceError> {
-    ages::install()?;
-    writeback::install()
+    ages::install()
 }

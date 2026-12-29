@@ -3,13 +3,14 @@
     [string]$Title = "",
     [string]$Notes = "",
     [string]$Repo = "andsouzam/gtavi-releases",
-    [string]$SetupExe = (Join-Path $PSScriptRoot "out\GTAVI-ClickAndPlay-Setup.exe"),
+    [string]$SetupExe = "",
     [switch]$AllowOverwrite
 )
 
 $ErrorActionPreference = "Stop"
 $pkgDir = $PSScriptRoot
 $outDir = Join-Path $pkgDir "out"
+if (-not $SetupExe) { $SetupExe = Join-Path $outDir "GTAVI-ClickAndPlay-Setup.exe" }
 $updateZip = Join-Path $outDir "GTAVI-Update.zip"
 $sumsFile = Join-Path $outDir "SHA256SUMS.txt"
 
@@ -21,6 +22,8 @@ if (-not $Title) { $Title = "GTAVI (AndCity) $ReleaseTag" }
 if (-not $Notes) {
     $Notes = @'
 Atualizacao __TAG__ do GTAVI (AndCity):
+- **Correcao Critica de Inicializacao (Hotfix `v2026.12.29.04`):**
+  - Corrigida colisao entre o patch `engine::native_jobs::scene::writeback` e o hook `written_back` (`render::hooks` em `0x4e4b670`) que impedia o jogo de abrir (`exit code: 1`).
 - **Otimizacoes de Motor, CPU, GPU e VRAM (Portes Seletivos PengVIn para Windows + NVIDIA `1.0.2.1`):**
   - **Caminhos Nativos AVX2/FMA & Lock-Free (`engine::native_jobs`, `DARNER_NATIVE_JOBS=0` desativa):** aceleracao SIMD de culling e selecao de visibilidade (`visibility` / `visible` com 10 submodulos), fila de simulacao/transformacoes (`simulation`), cache geracional de materiais/tabelas/extensoes ligado ao pool de streaming (`prepare::assets`), ordenacao radix e juncao de draws (`draws::order`), lookup lock-free de indices (`0x4_7DC0`), reciclagem vetorizada de buckets (`0x55A_E100`), dependencia de jobs em AVX2 (`0x4e5_4025`), além de otimizacoes em `body`, `decide`, `single`, `chores`, `alone`, `scene` e `sweeps::purge`.
   - **Escalonamento Windows, Topologia L3 & Audio (`MMCSS`):** prioridade **MMCSS (`Pro Audio`)** para audio e workers (`darner-sound` / `darner-pc`), ajuste a topologia real de cache L3/CCD no Windows, reducao de spins/polls (`fence_polls`, `spin_fixes`, `tupdate`) e melhorias em `render::objects`/`submit`.
