@@ -121,6 +121,11 @@ fn answers() -> [Result<u32, String>; 3] {
     })
 }
 
+/// How many pictures each DLSS provider in this process reports (with MFG unlocker applied).
+pub(crate) fn dlss_offered_max() -> Option<u32> {
+    answers()[0].as_ref().ok().copied()
+}
+
 /// What its library says of this card.
 pub(super) fn offered(who: Generator, most: Result<u32, String>) {
     match &most {

@@ -359,3 +359,127 @@ fn a_small_card_starts_as_the_smaller_console_unless_the_player_chose() {
     assert_eq!(of(None, 0), None);
     assert_eq!(of(Some("series-s"), 24576).as_deref(), Some("series-s"));
 }
+
+#[test]
+fn frame_generation_restart_matrix_handles_rtx_20_30_40_50() {
+    use crate::render::mfg::Arch;
+
+    let ampere_no_sl = FgRuntime {
+        arch: Arch::AmpereTuring,
+        streamline_live: false,
+        unlocker_loaded: false,
+        ada_ready: false,
+        streamline_most: 1,
+        dlss_offered_max: None,
+    };
+    assert_eq!(fg_when_with(Some("2x"), Some("xess"), ampere_no_sl), When::Now);
+    assert!(matches!(fg_when_with(Some("2x"), Some("dlss"), ampere_no_sl), When::Start(REASON_STREAMLINE)));
+    assert!(matches!(fg_when_with(Some("3x"), Some("dlss"), ampere_no_sl), When::Start(REASON_STREAMLINE)));
+    assert!(matches!(fg_when_with(Some("auto"), None, ampere_no_sl), When::Start(REASON_STREAMLINE)));
+    assert_eq!(fg_when_with(Some("off"), Some("dlss"), ampere_no_sl), When::Now);
+
+    let ampere_sl_mfg = FgRuntime {
+        arch: Arch::AmpereTuring,
+        streamline_live: true,
+        unlocker_loaded: true,
+        ada_ready: false,
+        streamline_most: 5,
+        dlss_offered_max: Some(1),
+    };
+    assert_eq!(fg_when_with(Some("3x"), Some("dlss"), ampere_sl_mfg), When::Now);
+    assert_eq!(fg_when_with(Some("4x"), None, ampere_sl_mfg), When::Now);
+    assert_eq!(fg_when_with(Some("2x"), Some("dlss"), ampere_sl_mfg), When::Now);
+    assert!(matches!(fg_when_with(Some("2x"), Some("xess"), ampere_sl_mfg), When::Start(REASON_GENERATOR_SWITCH)));
+
+    // Only INT8 proxy (no external MFGUnlocker): 2x works live, 3x+ must restart with unlocker.
+    let ampere_int8_only = FgRuntime {
+        arch: Arch::AmpereTuring,
+        streamline_live: true,
+        unlocker_loaded: false,
+        ada_ready: false,
+        streamline_most: 5,
+        dlss_offered_max: Some(1),
+    };
+    assert_eq!(fg_when_with(Some("2x"), Some("dlss"), ampere_int8_only), When::Now);
+    assert!(matches!(fg_when_with(Some("3x"), Some("dlss"), ampere_int8_only), When::Start(REASON_STREAMLINE)));
+
+    // RTX 40 (Ada): Streamline caps at 2x; Darner own path + patched gate supports 3x+ live.
+    let ada_streamline = FgRuntime {
+        arch: Arch::Ada,
+        streamline_live: true,
+        unlocker_loaded: false,
+        ada_ready: false,
+        streamline_most: 1,
+        dlss_offered_max: Some(1),
+    };
+    assert_eq!(fg_when_with(Some("2x"), Some("dlss"), ada_streamline), When::Now);
+    assert!(matches!(fg_when_with(Some("3x"), Some("dlss"), ada_streamline), When::Start(REASON_ADA_UNLOCKER)));
+
+    let ada_patched = FgRuntime {
+        arch: Arch::Ada,
+        streamline_live: false,
+        unlocker_loaded: false,
+        ada_ready: true,
+        streamline_most: 1,
+        dlss_offered_max: Some(5),
+    };
+    assert_eq!(fg_when_with(Some("3x"), Some("dlss"), ada_patched), When::Now);
+}
+
+#[test]
+fn selecting_3x_with_dlss_auto_arms_mfg_unlocker_and_keeps_running_snapshot() {
+    let dir = std::env::temp_dir().join(format!("andcity-fg-arm-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let ini = dir.join("settings.ini");
+    std::fs::write(&ini, "[picture]\nframe_generation = 2x\nframe_generator = xess\n").unwrap();
+
+    let opt_idx = |key: &str| SETTINGS.iter().position(|def| def.key == key).unwrap();
+    let fg_idx = opt_idx("frame_generation");
+    let gen_idx = opt_idx("frame_generator");
+    let choice_idx = |idx: usize, name: &str| SETTINGS[idx].choices.iter().position(|c| c.text == name).unwrap();
+
+    let opts: Vec<Opt> = SETTINGS
+        .iter()
+        .map(|def| {
+            let wanted = match def.key {
+                "frame_generation" => Some(choice_idx(fg_idx, "2x")),
+                "frame_generator" => Some(choice_idx(gen_idx, "xess")),
+                _ => None,
+            };
+            Opt { def, wanted, running: wanted, title: None, env: None, ready: true }
+        })
+        .collect();
+    let mut s = State {
+        file: file::File::parse("[picture]\nframe_generation = 2x\nframe_generator = xess\n"),
+        path: ini.clone(),
+        opts,
+        menu: menu::Menu::default(),
+        live: true,
+    };
+    s.menu.running_starts = (0..extra::STARTS.len()).map(|i| extra::current(&s, i)).collect();
+
+    // Switching from XeSS 2x to DLSS 3x must keep `running` frozen at startup values and auto-enable mfg_unlocker.
+    s.opts[gen_idx].wanted = Some(choice_idx(gen_idx, "dlss"));
+    s.opts[fg_idx].wanted = Some(choice_idx(fg_idx, "3x"));
+    menu::ensure_mfg_unlocker_with(&mut s, true);
+
+    assert_eq!(s.opts[gen_idx].running, Some(choice_idx(gen_idx, "xess")));
+    assert_eq!(s.opts[fg_idx].running, Some(choice_idx(fg_idx, "2x")));
+    let mfg_idx = extra::start("mfg_unlocker").unwrap();
+    assert_eq!(extra::current(&s, mfg_idx), 1);
+    assert!(std::fs::read_to_string(dir.join("menu_style.ini")).unwrap().contains("mfg_unlocker = 1"));
+
+    let no_sl = FgRuntime {
+        arch: crate::render::mfg::Arch::AmpereTuring,
+        streamline_live: false,
+        unlocker_loaded: false,
+        ada_ready: false,
+        streamline_most: 1,
+        dlss_offered_max: None,
+    };
+    assert!(matches!(s.opt_when_with(fg_idx, no_sl), When::Start(REASON_STREAMLINE)));
+    assert!(matches!(s.opt_when_with(gen_idx, no_sl), When::Start(REASON_STREAMLINE)));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

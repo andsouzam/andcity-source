@@ -490,22 +490,26 @@ fn settle_unlocker_metering(
     darner_home: Option<&Path>,
 ) -> Option<PathBuf> {
     let dir = find_unlocker_dir(beside, var("DARNER_MFG_UNLOCKER_DLL").as_deref(), darner_home);
+    let mfg_env = var("DARNER_MFG_UNLOCKER");
+    let mfg_ini = settings.and_then(|s| darner_hle::settings::menu_value(s, "mfg_unlocker"));
+    let force_env = var("DARNER_FORCE_MFG_RTX40");
+    let force_ini = settings.and_then(|s| darner_hle::settings::menu_value(s, "force_mfg_rtx40"));
+    let frame_gen = settings.and_then(|s| darner_hle::settings::layer_value(s, "frame_generation"));
+    let frame_generator = settings.and_then(|s| darner_hle::settings::layer_value(s, "frame_generator"));
     let enabled = var("DARNER_MFG_UNLOCKER_DLL").is_some_and(|s| !s.trim().is_empty())
-        || is_on(
-            var("DARNER_MFG_UNLOCKER").as_deref(),
-            settings.and_then(|s| darner_hle::settings::menu_value(s, "mfg_unlocker")).as_deref(),
-        )
-        || is_on(
-            var("DARNER_FORCE_MFG_RTX40").as_deref(),
-            settings.and_then(|s| darner_hle::settings::menu_value(s, "force_mfg_rtx40")).as_deref(),
+        || is_on(mfg_env.as_deref(), mfg_ini.as_deref())
+        || is_on(force_env.as_deref(), force_ini.as_deref())
+        || darner_core::mfg_ui::wants_auto_mfg_unlocker(
+            frame_gen.as_deref(),
+            frame_generator.as_deref(),
+            mfg_ini.as_deref(),
+            mfg_env.as_deref(),
         );
     let distinct = enabled
         && darner_core::mfg_ui::wants_rtx30_distinct_from_ini(
-            settings.and_then(|s| darner_hle::settings::layer_value(s, "frame_generation")).as_deref(),
-            settings.and_then(|s| darner_hle::settings::layer_value(s, "frame_generator")).as_deref(),
-            var("DARNER_FORCE_MFG_RTX40")
-                .or_else(|| settings.and_then(|s| darner_hle::settings::menu_value(s, "force_mfg_rtx40")))
-                .as_deref(),
+            frame_gen.as_deref(),
+            frame_generator.as_deref(),
+            force_env.or(force_ini).as_deref(),
             var("DARNER_MFG_RTX30_DISTINCT").as_deref(),
         );
     let env_dir = var("RTX_MFG_CONFIG_PATH")
@@ -744,6 +748,13 @@ mod tests {
         settle_unlocker_metering(&beside, Some(&settings), |_| None, None);
         let cleaned = std::fs::read_to_string(mfg_dir.join(darner_core::mfg_ui::UI_FILE)).unwrap();
         assert!(!cleaned.contains("Rtx30FlipMetering=0"), "{cleaned}");
+
+        // Without an explicit mfg_unlocker entry in menu_style.ini, 3x+ on DLSS still arms Rtx30FlipMetering=0.
+        std::fs::remove_file(settings.with_file_name("menu_style.ini")).unwrap();
+        std::fs::write(&settings, "[picture]\nframe_generation = 3x\n").unwrap();
+        settle_unlocker_metering(&beside, Some(&settings), |_| None, None);
+        let auto_ui = std::fs::read_to_string(mfg_dir.join(darner_core::mfg_ui::UI_FILE)).unwrap();
+        assert!(auto_ui.contains("Rtx30FlipMetering=0"), "{auto_ui}");
     }
 
     #[test]

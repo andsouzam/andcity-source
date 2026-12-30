@@ -871,10 +871,41 @@ fn act_on(s: &mut State, act: u32) {
 
 
 
+/// Automatically enables `mfg_unlocker` when the user selects 3x+ / auto frame generation with DLSS
+/// (or default) on an NVIDIA card capable of multi-frame generation.
+pub(super) fn ensure_mfg_unlocker_with(s: &mut State, mfg_supported_on_card: bool) {
+    if !mfg_supported_on_card {
+        return;
+    }
+    let fg = super::opt_effective_text(s, "frame_generation");
+    let generator = super::opt_effective_text(s, "frame_generator");
+    if !darner_core::mfg_ui::wants_mfg_for_selection(fg.as_deref(), generator.as_deref()) {
+        return;
+    }
+    if let Some(idx) = super::extra::start("mfg_unlocker")
+        && !super::extra::fixed(idx)
+        && super::extra::current(s, idx) != 1
+    {
+        super::extra::set(s, idx, 1);
+    }
+}
+
+fn ensure_mfg_unlocker_for_selection(s: &mut State) {
+    let supported = match crate::render::mfg::arch() {
+        crate::render::mfg::Arch::AmpereTuring => crate::mods::unlocker().is_some(),
+        crate::render::mfg::Arch::Ada => true,
+        _ => false,
+    };
+    ensure_mfg_unlocker_with(s, supported);
+}
+
 /// The file's value of option `o` becomes `to`: written to the file at
 /// once, and given to the title at once or at the next start.
 pub(super) fn change(s: &mut State, o: usize, to: Pick) {
     super::choose(s, o, to, true);
+    if matches!(s.opts.get(o).map(|opt| opt.def.key), Some("frame_generation" | "frame_generator")) {
+        ensure_mfg_unlocker_for_selection(s);
+    }
 }
 
 /// Preview and measurement only. Never write temporary values into the settings file.

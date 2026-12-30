@@ -43,6 +43,101 @@ pub(in crate::panels) use textbox as f1_textbox;
 /// An option's value: one of its choices, or none, which is what it is by itself.
 type Pick = Option<usize>;
 
+/// Reasons why changing frame generation settings waits for the next start.
+pub(super) const REASON_STREAMLINE: &str = "Streamline and the MFG Unlocker are loaded once at start";
+pub(super) const REASON_GENERATOR_SWITCH: &str = "the active frame generator cannot switch while Streamline owns the window";
+pub(super) const REASON_ADA_UNLOCKER: &str = "more than 2x on RTX 40 needs MFG Unlocker active from start (without Streamline)";
+
+/// Runtime capability state needed to tell whether frame generation changes can apply live or need a restart.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct FgRuntime {
+    pub(super) arch: crate::render::mfg::Arch,
+    pub(super) streamline_live: bool,
+    pub(super) unlocker_loaded: bool,
+    pub(super) ada_ready: bool,
+    pub(super) streamline_most: u32,
+    pub(super) dlss_offered_max: Option<u32>,
+}
+
+impl FgRuntime {
+    pub(super) fn current() -> Self {
+        Self {
+            arch: crate::render::mfg::arch(),
+            streamline_live: crate::render::streamline::live(),
+            unlocker_loaded: crate::mods::unlocker_loaded(),
+            ada_ready: crate::render::mfg::ada_ready(),
+            streamline_most: crate::render::streamline::most_offered(),
+            dlss_offered_max: crate::render::generate::dlss_offered_max(),
+        }
+    }
+}
+
+/// Evaluates whether a changed `frame_generation` / `frame_generator` choice can take effect live
+/// given the currently running startup path (`rt`) and sibling choices.
+pub(super) fn fg_when_with(fg_text: Option<&str>, gen_text: Option<&str>, rt: FgRuntime) -> When {
+    use crate::render::mfg::Arch;
+
+    let asked = darner_core::mfg_ui::parse_frame_gen_count(fg_text);
+    if asked == 0 {
+        return When::Now;
+    }
+    let dlss_wanted = darner_core::mfg_ui::is_dlss_or_default_generator(gen_text);
+    if rt.streamline_live && !dlss_wanted {
+        return When::Start(REASON_GENERATOR_SWITCH);
+    }
+    if dlss_wanted {
+        match rt.arch {
+            Arch::AmpereTuring => {
+                if !rt.streamline_live || (asked >= 2 && (!rt.unlocker_loaded || rt.streamline_most < 2)) {
+                    return When::Start(REASON_STREAMLINE);
+                }
+            }
+            Arch::Ada => {
+                let ada_live_3x = (!rt.streamline_live && rt.ada_ready)
+                    || (rt.streamline_live && rt.unlocker_loaded && rt.streamline_most >= 2);
+                if asked >= 2 && !ada_live_3x {
+                    return When::Start(REASON_ADA_UNLOCKER);
+                }
+            }
+            Arch::Blackwell => {
+                if !rt.streamline_live
+                    && rt.dlss_offered_max.is_some_and(|cap| cap < asked.min(5))
+                {
+                    return When::Start(REASON_STREAMLINE);
+                }
+            }
+            Arch::Other => {}
+        }
+    }
+    When::Now
+}
+
+/// Effective value string of option `key` from `State` (respecting any active env override).
+fn opt_effective_text(s: &State, key: &str) -> Option<String> {
+    let opt = s.opts.iter().find(|o| o.def.key == key)?;
+    opt.env
+        .as_ref()
+        .map(|(text, _)| text.clone())
+        .or_else(|| opt.wanted.map(|i| opt.def.choices[i].text.to_owned()))
+}
+
+impl State {
+    /// When changes to `s.opts[idx]` take effect, accounting for startup-locked frame generation paths.
+    pub(super) fn opt_when(&self, idx: usize) -> When {
+        self.opt_when_with(idx, FgRuntime::current())
+    }
+
+    pub(super) fn opt_when_with(&self, idx: usize, rt: FgRuntime) -> When {
+        let opt = &self.opts[idx];
+        if self.live && matches!(opt.def.key, "frame_generation" | "frame_generator") {
+            let fg = opt_effective_text(self, "frame_generation");
+            let generator = opt_effective_text(self, "frame_generator");
+            return fg_when_with(fg.as_deref(), generator.as_deref(), rt);
+        }
+        opt.when(self.live)
+    }
+}
+
 struct Opt {
     def: &'static Setting,
     /// What the player chose.
@@ -213,7 +308,7 @@ fn renew(s: &mut State) {
         };
         o.ready = true;
         o.wanted = is.pick;
-        if !matches!(o.def.when, When::Start(_)) {
+        if !matches!(o.def.when, When::Start(_)) && !matches!(o.def.key, "frame_generation" | "frame_generator") {
             o.running = is.pick;
         }
         o.title = o.def.choices.iter().find(|c| c.text == is.usual).map(|c| c.value).or_else(|| is.usual.parse().ok());

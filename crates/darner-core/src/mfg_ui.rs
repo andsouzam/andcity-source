@@ -82,6 +82,33 @@ pub fn needs_rtx30_distinct(asked_generated: u32, forced_3x: bool, dlss_or_auto:
     dlss_or_auto && (asked_generated >= 2 || (asked_generated == 1 && forced_3x))
 }
 
+/// Returns whether a frame-generator value resolves to DLSS (explicit `"dlss"`/`"1"` or default/auto).
+pub fn is_dlss_or_default_generator(value: Option<&str>) -> bool {
+    !matches!(
+        value.map(|v| v.trim().to_ascii_lowercase()).as_deref(),
+        Some("fsr" | "2" | "mvfg" | "3" | "ditto" | "4" | "xess" | "5")
+    )
+}
+
+/// Returns whether picking `(frame_gen, frame_generator)` requests multi-frame generation (`3x`..`6x` or `auto`)
+/// through DLSS (`"dlss"` or default), which relies on the MFG Unlocker on RTX 20/30/40.
+pub fn wants_mfg_for_selection(frame_gen: Option<&str>, frame_generator: Option<&str>) -> bool {
+    parse_frame_gen_count(frame_gen) >= 2 && is_dlss_or_default_generator(frame_generator)
+}
+
+/// Returns whether MFG Unlocker should engage implicitly at startup when neither `DARNER_MFG_UNLOCKER`
+/// nor `menu_style.ini`'s `mfg_unlocker` was explicitly set (`None`), yet `settings.ini` asks for `3x+`/`auto`
+/// with DLSS (or default) frame generation.
+pub fn wants_auto_mfg_unlocker(
+    frame_gen: Option<&str>,
+    frame_generator: Option<&str>,
+    explicit_menu_value: Option<&str>,
+    env_override: Option<&str>,
+) -> bool {
+    let unset = |v: Option<&str>| v.map(str::trim).is_none_or(str::is_empty);
+    unset(env_override) && unset(explicit_menu_value) && wants_mfg_for_selection(frame_gen, frame_generator)
+}
+
 /// Parses INI strings (`frame_generation`, `frame_generator`, `force_mfg_rtx40`) before engine startup
 /// to decide whether [`needs_rtx30_distinct`] applies.
 pub fn wants_rtx30_distinct_from_ini(
@@ -90,17 +117,17 @@ pub fn wants_rtx30_distinct_from_ini(
     force_mfg_rtx40: Option<&str>,
     override_env: Option<&str>,
 ) -> bool {
-    let asked_generated = parse_frame_gen(frame_gen);
-    let dlss_or_auto = !frame_generator
-        .map(str::trim)
-        .is_some_and(|v| v.eq_ignore_ascii_case("fsr") || v.eq_ignore_ascii_case("xess"));
+    let asked_generated = parse_frame_gen_count(frame_gen);
+    let dlss_or_auto = is_dlss_or_default_generator(frame_generator);
     let forced_3x = force_mfg_rtx40
         .map(str::trim)
         .is_some_and(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "on" | "yes"));
     needs_rtx30_distinct(asked_generated, forced_3x, dlss_or_auto, override_env)
 }
 
-fn parse_frame_gen(value: Option<&str>) -> u32 {
+/// Parses a `frame_generation` choice or env value into generated-frame count
+/// (`0` = off/default, `1` = 2x, `2..=5` = 3x..6x, `6` = auto/adaptive).
+pub fn parse_frame_gen_count(value: Option<&str>) -> u32 {
     let Some(raw) = value.map(str::trim) else {
         return 0;
     };
@@ -108,7 +135,7 @@ fn parse_frame_gen(value: Option<&str>) -> u32 {
     if matches!(lower.as_str(), "auto" | "adaptive") {
         return 6;
     }
-    if matches!(lower.as_str(), "" | "0" | "off" | "false" | "no") {
+    if matches!(lower.as_str(), "" | "0" | "off" | "false" | "no" | "default") {
         return 0;
     }
     let digits = lower.trim_end_matches('x');
@@ -165,7 +192,22 @@ mod tests {
         assert!(wants_rtx30_distinct_from_ini(Some("4x"), None, Some("0"), None));
         assert!(wants_rtx30_distinct_from_ini(Some("auto"), Some("dlss"), Some("0"), None));
         assert!(!wants_rtx30_distinct_from_ini(Some("4x"), Some("xess"), Some("1"), None));
+        assert!(!wants_rtx30_distinct_from_ini(Some("4x"), Some("5"), Some("1"), None));
+        assert!(!wants_rtx30_distinct_from_ini(Some("4x"), Some("fsr"), Some("1"), None));
         assert!(!wants_rtx30_distinct_from_ini(Some("4x"), Some("dlss"), Some("0"), Some("0")));
         assert!(wants_rtx30_distinct_from_ini(Some("2x"), Some("xess"), Some("0"), Some("1")));
+    }
+
+    #[test]
+    fn auto_mfg_unlocker_engages_only_when_unset_and_requesting_dlss_multiframe() {
+        assert!(wants_auto_mfg_unlocker(Some("3x"), None, None, None));
+        assert!(wants_auto_mfg_unlocker(Some("3x"), Some("dlss"), None, None));
+        assert!(wants_auto_mfg_unlocker(Some("auto"), Some("default"), None, None));
+        assert!(!wants_auto_mfg_unlocker(Some("2x"), Some("dlss"), None, None));
+        assert!(!wants_auto_mfg_unlocker(Some("3x"), Some("xess"), None, None));
+        assert!(!wants_auto_mfg_unlocker(Some("3x"), Some("fsr"), None, None));
+        // Explicit user/env setting of mfg_unlocker keeps control with the user.
+        assert!(!wants_auto_mfg_unlocker(Some("3x"), Some("dlss"), Some("0"), None));
+        assert!(!wants_auto_mfg_unlocker(Some("3x"), Some("dlss"), None, Some("0")));
     }
 }

@@ -100,6 +100,19 @@ pub(crate) fn rows(settings: &Path) {
             give(variable, &said(i, value), &format!("{row} is kept"));
         }
     }
+    let mfg_env = std::env::var("DARNER_MFG_UNLOCKER").ok();
+    let mfg_ini = kept.get("mfg_unlocker").map(String::as_str);
+    if mfg_ini.is_none()
+        && mfg_env.as_deref().map(str::trim).is_none_or(str::is_empty)
+        && let Ok(settings_text) = std::fs::read_to_string(settings)
+    {
+        let parsed = super::super::file::File::parse(&settings_text);
+        let fg = parsed.entries().filter(|e| e.key == "frame_generation").map(|e| e.value).last();
+        let generator = parsed.entries().filter(|e| e.key == "frame_generator").map(|e| e.value).last();
+        if darner_core::mfg_ui::wants_auto_mfg_unlocker(fg, generator, mfg_ini, mfg_env.as_deref()) {
+            give("DARNER_MFG_UNLOCKER", "1", "frame_generation >= 3x wants mfg_unlocker");
+        }
+    }
     let controls = kept.get("controls").and_then(|value| CONTROLS.iter().find(|(of, _)| of == value));
     for (variable, value) in controls.map_or(&[][..], |(_, all)| all) {
         give(variable, value, "controls is kept");

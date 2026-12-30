@@ -156,7 +156,7 @@ pub(super) fn dlss_fg_unlocker_active() -> bool {
 /// Highest generated-frame count reported by Streamline for this card.
 /// When a non-native unlocker is active on RTX 20/30, exposes `generate::MOST` (or the last
 /// stepped-down cap) unless `DARNER_MFG_STREAMLINE_MOST=1` restricts it to the driver query.
-pub(super) fn most_offered() -> u32 {
+pub(crate) fn most_offered() -> u32 {
     most_offered_with(
         dlss_fg_unlocker_active(),
         std::env::var("DARNER_MFG_STREAMLINE_MOST").ok().as_deref(),
@@ -219,8 +219,13 @@ fn dlss_int8_dir() -> Option<PathBuf> {
     [exe_dir, darner_dir].into_iter().flatten().find(|dir| has_files(dir))
 }
 
+fn skip_auto_int8_for_mfg(explicit_env: bool, ampere_turing: bool, unlocker_asked: bool, has_unlocker_dll: bool, sl_fg_asked: u32) -> bool {
+    !explicit_env && ampere_turing && unlocker_asked && has_unlocker_dll && sl_fg_asked > 0
+}
+
 /// Loads `dlss-int8\dlssg_sm86.dll` before Streamline or NGX initializes.
-/// Auto-detects the package on `Arch::AmpereTuring` when present unless `DARNER_DLSS_INT8=off`.
+/// Auto-detects the package on `Arch::AmpereTuring` when present unless `DARNER_DLSS_INT8=off`
+/// or the external MFG Unlocker is configured for DLSS multi-frame generation.
 pub(super) fn load_dlss_int8(ampere_turing: bool) {
     static LOAD: std::sync::Once = std::sync::Once::new();
     LOAD.call_once(|| {
@@ -229,6 +234,16 @@ pub(super) fn load_dlss_int8(ampere_turing: bool) {
             return;
         }
         let env_val = std::env::var_os("DARNER_DLSS_INT8").or_else(|| std::env::var_os("LARNER_DLSS_INT8")).or_else(|| std::env::var_os("LARP_DLSS_INT8"));
+        if skip_auto_int8_for_mfg(
+            env_val.is_some(),
+            ampere_turing,
+            mfg::others_asked(),
+            crate::mods::unlocker().is_some(),
+            generate::asked_of_streamline(),
+        ) {
+            tracing::info!("DLSS INT8: skipped on RTX 20/30 so MFG Unlocker can unlock Streamline 2x-6x");
+            return;
+        }
         let (sr_mode, rr_mode, auto_detected) = match env_val {
             Some(value) => match value.to_str().ok_or(()).and_then(dlss_int8_modes) {
                 Ok(Some((sr, rr))) => (sr, rr, false),

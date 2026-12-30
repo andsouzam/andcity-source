@@ -943,6 +943,9 @@ pub(super) fn current(s: &State, i: usize) -> usize {
         let run = if crate::panels::f1::base::gpu::ray_tracing_off() { "off" } else { "hardware" };
         return o.values.iter().position(|(v, _)| *v == run).unwrap_or(0);
     }
+    if o.key == "mfg_unlocker" && menu::value(s, o.key).is_none() && crate::render::mfg::enabled() {
+        return o.values.iter().position(|(v, _)| *v == "1").unwrap_or(0);
+    }
     let kept = match o.store {
         Store::Menu => menu::value(s, o.key),
         Store::Controls => match o.key {

@@ -885,7 +885,7 @@ fn set_row(s: &mut State, key: &str, value: Option<&str>) -> bool {
         None => None,
     };
     menu::change(s, o, pick);
-    matches!(s.opts[o].when(s.live), crate::panels::f1::base::game::settings::When::Start(_))
+    matches!(s.opt_when(o), crate::panels::f1::base::game::settings::When::Start(_))
 }
 
 /// AUTO-DETECT: RUN AGAIN: looks at the PC (DXGI, the registry and a display query, all local and

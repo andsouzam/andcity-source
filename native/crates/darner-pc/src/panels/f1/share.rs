@@ -460,18 +460,25 @@ fn controls_need_restart(c: &ControlsImport, running_keyboard_driving: bool, aut
 pub(super) fn apply(s: &mut State, mut plan: Plan) -> Outcome {
     let mut applied = 0;
     let mut restart = false;
-    for (i, pick) in std::mem::take(&mut plan.settings) {
-        let key = SETTINGS[i].key;
-        if let Some(var) = s.opts[i].def.env.filter(|_| s.opts[i].env.is_some()) {
-            plan.skipped.push((format!("{SETTINGS_SECTION}.{key}"), format!("fixed by {var} in the environment")));
-            continue;
+    let settings_had_mfg_change = {
+        let before = super::extra::start("mfg_unlocker").map(|idx| super::extra::current(s, idx));
+        for (i, pick) in std::mem::take(&mut plan.settings) {
+            let key = SETTINGS[i].key;
+            if let Some(var) = s.opts[i].def.env.filter(|_| s.opts[i].env.is_some()) {
+                plan.skipped.push((format!("{SETTINGS_SECTION}.{key}"), format!("fixed by {var} in the environment")));
+                continue;
+            }
+            let changed = s.opts[i].wanted != pick;
+            menu::change(s, i, pick);
+            if changed && matches!(s.opt_when(i), When::Start(_)) {
+                restart = true;
+            }
+            applied += 1;
         }
-        if s.opts[i].wanted != pick && matches!(s.opts[i].when(s.live), When::Start(_)) {
-            restart = true;
-        }
-        menu::change(s, i, pick);
-        applied += 1;
-    }
+        let after = super::extra::start("mfg_unlocker").map(|idx| super::extra::current(s, idx));
+        after.is_some() && after != before
+    };
+    restart |= settings_had_mfg_change;
     for set in std::mem::take(&mut plan.menu) {
         match set {
             MenuSet::See(v) => menu::set_see(s, v),

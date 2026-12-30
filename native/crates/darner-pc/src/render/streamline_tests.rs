@@ -313,3 +313,14 @@ fn stream_line_most_offered_exposes_unlocker_cap_unless_restricted_by_env() {
     assert_eq!(most_offered_with(true, Some("1"), 0, 1), 1);
     assert_eq!(most_offered_with(true, Some("1"), 0, 3), 3);
 }
+
+#[test]
+fn auto_dlss_int8_defers_to_mfg_unlocker_when_dlss_fg_is_asked() {
+    assert!(skip_auto_int8_for_mfg(false, true, true, true, 2));
+    // Explicit DARNER_DLSS_INT8 always wins; without unlocker / without DLSS FG / on non-Ampere, keep auto detection.
+    assert!(!skip_auto_int8_for_mfg(true, true, true, true, 2));
+    assert!(!skip_auto_int8_for_mfg(false, false, true, true, 2));
+    assert!(!skip_auto_int8_for_mfg(false, true, false, true, 2));
+    assert!(!skip_auto_int8_for_mfg(false, true, true, false, 2));
+    assert!(!skip_auto_int8_for_mfg(false, true, true, true, 0));
+}

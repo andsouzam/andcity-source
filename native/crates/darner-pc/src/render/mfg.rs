@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 
 /// NVIDIA GPU architecture class used for MFG unlocker policy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Arch {
+pub(crate) enum Arch {
     Blackwell,
     Ada,
     AmpereTuring,
@@ -76,7 +76,7 @@ fn parse_enabled(value: Option<&str>) -> bool {
 }
 
 /// Whether the player asks for it. (The other row, "Force 3x", asks for this one too.)
-pub(super) fn enabled() -> bool {
+pub(crate) fn enabled() -> bool {
     parse_enabled(std::env::var("DARNER_MFG_UNLOCKER").ok().as_deref()) || forced()
 }
 
@@ -130,7 +130,7 @@ pub(super) fn card_is(device: &windows::Win32::Graphics::Direct3D12::ID3D12Devic
     ARCH.store(kind.to_u8(), Ordering::Release);
 }
 
-pub(super) fn arch() -> Arch {
+pub(crate) fn arch() -> Arch {
     Arch::from_u8(ARCH.load(Ordering::Acquire)).unwrap_or(Arch::Other)
 }
 
@@ -642,6 +642,11 @@ pub(super) fn most(native: u32) -> u32 {
 
 fn most_with(native: u32, patched: Option<u32>) -> u32 {
     patched.map_or(native, |most| native.max(most)).clamp(1, super::generate::MOST)
+}
+
+/// Whether the Ada `ngx_mfg_gate` multi-frame patch has succeeded in this run.
+pub(crate) fn ada_ready() -> bool {
+    GATE_PATCHED.load(Ordering::Acquire)
 }
 
 /// Whether the card is one of those the unlockers are made for, ours or the other maker's.

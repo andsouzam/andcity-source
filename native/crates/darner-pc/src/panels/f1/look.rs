@@ -120,10 +120,10 @@ fn restart_pending_signature(s: &State) -> Option<u64> {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     let mut count = 0usize;
 
-    for o in &s.opts {
+    for (idx, o) in s.opts.iter().enumerate() {
         if o.env.is_none()
             && o.wanted != o.running
-            && matches!(o.when(s.live), When::Start(_))
+            && matches!(s.opt_when(idx), When::Start(_))
         {
             count += 1;
             1u8.hash(&mut hasher);
@@ -4150,7 +4150,7 @@ fn view(s: &State) -> View {
                                 Some(i) if texts == ["off", "on"] => Control::Switch(i == 1),
                                 _ => Control::Choice,
                             };
-                            let pending = opt.wanted != opt.running && matches!(opt.when(s.live), When::Start(_));
+                            let pending = opt.wanted != opt.running && matches!(s.opt_when(o), When::Start(_));
                             pending_any |= pending;
                             let values: Vec<String> = values.into_iter().enumerate().map(|(j, v)| with_size(s, opt, j.checked_sub(1), v)).collect();
                             let value = if !s.menu.look.expert && opt.wanted.is_none() {
@@ -4508,7 +4508,7 @@ fn view(s: &State) -> View {
             match (&opt.env, opt.def.env) {
                 (Some((text, _)), Some(var)) => notes.push(crate::panels::f1::base::core::i18n::format("menu.effect.env", &[&var, text])),
                 _ => {
-                    let when = opt.when(s.live);
+                    let when = s.opt_when(o);
                     let soon = matches!(when, When::Now | When::Reset);
                     let running = if opt.wanted != opt.running && !soon {
                         crate::panels::f1::base::core::i18n::format("menu.status.this_run", &[&opt.display_text(opt.running)])
@@ -4677,7 +4677,7 @@ fn view(s: &State) -> View {
         shortcut: s.menu.look.shortcut,
         phase: s.menu.look.studio.phase,
         preview: !s.menu.look.fullscreen && !s.menu.look.expert && !studio::active(s) && !super::tools::list_open()
-            && s.menu.look.choosing.is_none() && matches!(subject,Some(Item::Opt(o)) if matches!(s.opts[o].when(s.live),When::Now|When::Reset)),
+            && s.menu.look.choosing.is_none() && matches!(subject,Some(Item::Opt(o)) if matches!(s.opt_when(o),When::Now|When::Reset)),
         scale: s.menu.look.studio.scale.max(1),
         graph: if s.menu.look.expert && menu_graphs(s) {s.menu.look.studio.graph.clone()}else{vec![]},
         compact: !s.menu.look.expert && (s.menu.look.footer_menu || s.menu.look.bar.is_none() && s.menu.look.open.is_none()),
@@ -4880,7 +4880,7 @@ fn waiting_card(s: &State, tabs: &[Tab], chinese: bool) -> Option<dmenu::Waiting
         let pending = match item {
             Item::Opt(o) => {
                 let opt = &s.opts[o];
-                opt.env.is_none() && opt.wanted != opt.running && matches!(opt.when(s.live), When::Start(_))
+                opt.env.is_none() && opt.wanted != opt.running && matches!(s.opt_when(o), When::Start(_))
             }
             Item::Heap => {
                 let read = super::extra::heap();

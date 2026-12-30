@@ -1351,7 +1351,7 @@ pub(in crate::panels::f1) fn shortcuts(s: &mut State, keys: &[u8], fresh: &[u8])
         if fresh.contains(&66)
             && let Some(old) = ui(s).undo.last()
         {
-            let live:Snapshot=old.iter().copied().filter(|&(i,_)|matches!(i,Item::Opt(o) if matches!(s.opts[o].when(s.live),When::Now))).collect();
+            let live:Snapshot=old.iter().copied().filter(|&(i,_)|matches!(i,Item::Opt(o) if matches!(s.opt_when(o),When::Now))).collect();
             let current = snapshot(s);
             edit(s).preview = Some(
                 current

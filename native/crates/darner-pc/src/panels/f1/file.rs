@@ -183,6 +183,9 @@ fn localize_start_reason(why: &str) -> &str {
         "the title makes its window and back buffers at this size once, at start" => "setting.start_reason.resolution",
         "no hook of the condition of the settings manager's update" => "setting.start_reason.no_update_hook",
         "neither DLSS nor FSR is there, or no hook of the title's frame reset" => "setting.start_reason.no_upscaler_or_reset",
+        super::REASON_STREAMLINE => "setting.start_reason.frame_gen_streamline",
+        super::REASON_GENERATOR_SWITCH => "setting.start_reason.frame_gen_generator_switch",
+        super::REASON_ADA_UNLOCKER => "setting.start_reason.frame_gen_ada_unlocker",
         super::RESET_CAN_FREEZE => "setting.start_reason.reset_can_freeze",
         _ => return why,
     };
